@@ -5,6 +5,21 @@ import types
 import table
 import proj
 import cache
+import ir
+import support
+
+// CheckedCacheState：函数级 check 缓存的一次会话状态（单例 g_checked_cache）。
+struct CheckedCacheState {
+    check_in *ir.IRFunctionCacheSet
+    env u64
+    keys *u8
+    keys_n int
+    type_first *int
+    str_first *int
+    static_first *int
+}
+
+let g_checked_cache CheckedCacheState
 
 // ============================================================================
 // checked_key.yh —— pass2b 前的函数 check 键（LA3.3 C3）
@@ -122,3 +137,158 @@ fn checked_gen_decl_facts(key *cache.Key) int {
     return 0
 }
 
+// checked_gen_function_key：pass2b 前的函数 check 键；成功返回 0 并写 out。
+// 输出是 64 位十六进制 + 结尾零（CACHE_ID_TEXT 字节）。
+pub fn checked_gen_function_key(decl_row int, out *u8) int {
+    let v ast.AstView
+    ast.ast_view(&v)
+    if (out == 0 || decl_row < 0 || decl_row >= v.decl_count) { return -1 }
+    let decl ast.AstDecl = v.decl_nodes[decl_row]
+    if (decl.kind != token.TK_FN || decl.file_id < 0
+        || decl.file_id >= proj.file_count()) { return -1 }
+    let rel_path [1024]u8
+    if (proj.file_rel_path(decl.file_id, &rel_path[0], 1024) < 0) { return -1 }
+    let target_key int = ir.ir_target_key(proj.cfg().target.triple)
+    if (target_key < 0) { return -1 }
+    let file_p *proj.PFile = proj.file(decl.file_id)
+    let file proj.PFile = file_p[0]
+    let inputs cache.CacheInputs
+    inputs.target_key = target_key
+    inputs.pointer_bits = proj.cfg().target.pointer_bits
+    inputs.layout_version = proj.cfg().target.layout_version
+    inputs.abi = proj.cfg().target.abi
+    inputs.opt_level = proj.module_opt_level(file.mod)
+    inputs.trimpath = proj.cfg().trimpath
+    let key cache.Key
+    if (cache.key_init_function(&key, cache.ACTION_CHECK, g_checked_cache.env,
+            &inputs, support.arr_cstr(&rel_path[0])) != 0) { return -1 }
+    if (checked_gen_layout(&key) != 0) { return -1 }
+    if (checked_gen_symbol_facts(&key) != 0) { return -1 }
+    if (checked_gen_decl_facts(&key) != 0) { return -1 }
+    // 数据标签（字符串/静态数据）是模块级绝对计数，受检切片按标签号引用它们。
+    // 本模块增删或改写任何字面量都会让后续标签漂移，旧切片再被接受就会把
+    // 标签映射到别的字面量/静态对象（表现为丢字面量或模块校验失败）。
+    // 键里混入当前标签总数：布局一变，本模块全部函数切片保守失效。
+    if (cache.key_mix_int(&key, support.data_label()) != 0) { return -1 }
+    if (checked_gen_mix_decl_tokens(decl, &key) != 0) { return -1 }
+    return cache.key_finish_hex(&key, out)
+}
+
+// checked_check_cache_begin：挂接本轮只读 check 缓存；0 表示禁用。
+pub fn checked_check_cache_begin(cache_in *ir.IRFunctionCacheSet, env_key u64) void {
+    let v ast.AstView
+    ast.ast_view(&v)
+    g_checked_cache.check_in = cache_in
+    g_checked_cache.env = env_key
+    g_checked_cache.keys_n = v.decl_count > 0 ? v.decl_count : 0
+    if (g_checked_cache.keys_n > 0) {
+        g_checked_cache.keys = checked_zero_rows(g_checked_cache.keys_n,
+            ir.IR_FUNCTION_CACHE_KEY_SIZE).to_type(*u8)
+        g_checked_cache.type_first = checked_zero_rows(g_checked_cache.keys_n,
+            sizeof(int)).to_type(*int)
+        g_checked_cache.str_first = checked_zero_rows(g_checked_cache.keys_n,
+            sizeof(int)).to_type(*int)
+        g_checked_cache.static_first = checked_zero_rows(g_checked_cache.keys_n,
+            sizeof(int)).to_type(*int)
+        let i int = 0
+        for i < g_checked_cache.keys_n {
+            g_checked_cache.type_first[i] = -1
+            g_checked_cache.str_first[i] = -1
+            g_checked_cache.static_first[i] = -1
+            i += 1
+        }
+    }
+}
+
+// checked_check_cache_end：解除挂接；集合仍由 cmd 所有者释放。
+pub fn checked_check_cache_end() void {
+    g_checked_cache.check_in = 0
+    g_checked_cache.env = 0
+    // 键表保留到本 worker 的 capture 结束；worker 是短生命周期进程，不在此释放。
+}
+
+// checked_check_store_key：保存 pass2b 前的函数键（供 capture 使用）。
+pub fn checked_check_store_key(decl_row int, key *u8) void {
+    if (key == 0 || decl_row < 0 || decl_row >= g_checked_cache.keys_n
+        || g_checked_cache.keys == 0) { return }
+    let base int = decl_row * ir.IR_FUNCTION_CACHE_KEY_SIZE
+    // v3：同一时刻记录模块表规模，capture 用差值判断能否复用切片。
+    if (g_checked_cache.type_first != 0 && g_checked_cache.str_first != 0
+        && g_checked_cache.static_first != 0) {
+        g_checked_cache.type_first[decl_row] = table.ty_count()
+        g_checked_cache.str_first[decl_row] = table.data_str_count()
+        g_checked_cache.static_first[decl_row] = table.static_data_count()
+    }
+    let i int = 0
+    for i < ir.IR_FUNCTION_CACHE_KEY_SIZE {
+        g_checked_cache.keys[base + i] = key[i]
+        i += 1
+    }
+}
+
+// checked_check_cache_active：parser 判断是否启用 check 缓存。
+pub fn checked_check_cache_active() int {
+    return g_checked_cache.check_in != 0 ? 1 : 0
+}
+
+// checked_check_cache_lookup：按键取记录；命中返回 1 并借出 data/size，未命中 0。
+pub fn checked_check_cache_lookup(key *char, out_data **u8, out_size *int) int {
+    if (g_checked_cache.check_in == 0 || key == 0) { return 0 }
+    let entry *ir.IRFunctionCacheEntry = ir.ir_function_cache_set_find(
+        g_checked_cache.check_in, key)
+    if (entry == 0 || entry.data == 0 || entry.size <= 0) {
+        // 本地索引/记录缺失时查全局 content store；check 键同时是 ActionID。
+        let global_data *u8 = 0
+        let global_size int = 0
+        let global_hit int = cache.store_lookup(cache.store_task(), key,
+            cache.OUTPUT_CHECK, &global_data, &global_size)
+        if (global_hit == 1) {
+            if (ir.ir_function_cache_set_add(g_checked_cache.check_in, key,
+                    global_data, global_size) != 0) {
+                free(global_data.to_type(*void))
+            }
+            entry = ir.ir_function_cache_set_find(g_checked_cache.check_in, key)
+        }
+    }
+    if (entry == 0 || entry.data == 0 || entry.size <= 0) { return 0 }
+    out_data[0] = entry.data
+    out_size[0] = entry.size
+    return 1
+}
+
+// checked_check_cache_capture：从已验证快照 capture 全部函数的 check 切片。
+// 含模板等暂不支持的函数跳过；内部错误返回 -1。
+pub fn checked_check_cache_capture(unit *CheckedModule,
+    out *ir.IRFunctionCacheSet, env_key u64) int {
+    if (unit == 0 || unit.storage == 0 || out == 0) { return -1 }
+    let store *CheckedStorage = unit.storage.to_type(*CheckedStorage)
+    let i int = 0
+    let total_size int = 0
+    for i < store.function_n {
+        let key [ir.IR_FUNCTION_CACHE_KEY_SIZE]u8
+        let decl_row int = store.functions[i].decl_row
+        if (checked_check_key_for_decl(decl_row, &key[0]) != 0) {
+            // 例如 CT 函数或未启用 check 缓存时：不写记录，下次仍完整检查。
+            i += 1
+            continue
+        }
+        let data *u8 = 0
+        let size int = 0
+        let captured int = checked_slice_capture(unit, i, &data, &size)
+        if (captured == 0) {
+            if (total_size + size > 16777216) {
+                free(data.to_type(*void))
+            } else if (ir.ir_function_cache_set_add(out, support.arr_cstr(&key[0]),
+                    data, size) != 0) {
+                free(data.to_type(*void))
+                return -1
+            } else {
+                total_size += size
+            }
+        } else if (captured < 0) {
+            return -1
+        }
+        i += 1
+    }
+    return 0
+}

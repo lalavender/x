@@ -1,0 +1,382 @@
+module proj
+import errors
+import support
+
+// ============================================================================
+// project_resolve.yh —— 项目发现/索引/解析
+// 自 parse_decl.yh 按完整函数边界拆分（ADR-0007 P4）；行为不变。
+// ============================================================================
+
+// pj_import_dir：点分导入 A.B.C → 相对路径 A/B/C，再拼到源码根并归一化。
+// 用 canon（源码根可能是 "." 或 "src"，相对路径要按同一规则解析）。
+// 出参 off/len 指向名字池里的目录串；返回 0；失败 -1。
+fn pj_import_dir(pj int, path_off int, path_len int, off *int, len *int) int {
+    if (path_len + 1 >= 900) {
+        return errors.fail("导入路径过长")
+    }
+    let rel [900]u8
+    let n int = 0
+    let i int = 0
+    for i < path_len {
+        let c u8 = support.pool_ctx().data[path_off + i]
+        rel[n] = (c == '.' ? '/'.to_type(u8) : c)
+        n += 1
+        i += 1
+    }
+    rel[n] = 0
+    return canon(proj_at(pj).src_off, proj_at(pj).src_len,
+        support.arr_cstr(&rel[0]), off, len)
+}
+
+// imp_msg：拼「前缀 + 名字池区间」诊断并输出；总是返回 -1。
+fn imp_msg(i int, prefix *char, off int, olen int) int {
+    let buf [256]u8
+    let n int = 0
+    n = support.append_str_cap(buf, 256, n, prefix)
+    n = support.append_np_cap(buf, 256, n, off, olen)
+    let mo int = support.tml_intern_str(buf, 0, n)
+    if (mo < 0) {
+        return -1
+    }
+    return imp_diag(i, support.np_cstr(mo))
+}
+
+// imp_diag：导入相关诊断——路径/行列取自 import 登记表，故走 err_path_pos
+// （不画片段：导入所在的文件未必是当前源码槽里的文件）。
+fn imp_diag(i int, msg *char) int {
+    let f int = import_at(i).file
+    return errors.err_path_pos(pool_str(file(f).path_off),
+        import_at(i).line, import_at(i).col, msg)
+}
+
+// —— topo 排序与环路诊断 ——
+let pj_pathstk *int = 0    // 访问路径栈（环诊断）
+let pj_pathstk_n int = 0
+fn pj_mod_edge(m int, e int) int {
+    let seen int = 0
+    let fi int = 0
+    for fi < mod_file_count(m) {
+        let f int = mod_file_at(m, fi)
+        let ii int = 0
+        for ii < import_count() {
+            if (import_at(ii).file == f && import_at(ii).mod >= 0) {
+                let target int = import_at(ii).mod
+                // 是否已作为更早的边出现过
+                let done int = 0
+                let fi2 int = 0
+                for fi2 < mod_file_count(m) {
+                    let f2 int = mod_file_at(m, fi2)
+                    let ii2 int = 0
+                    for ii2 < import_count() {
+                        if (import_at(ii2).file == f2 && import_at(ii2).mod == target) {
+                            if (ii2 < ii || fi2 < fi) {
+                                done = 1
+                            }
+                            break
+                        }
+                        ii2 += 1
+                    }
+                    if (done != 0) {
+                        break
+                    }
+                    fi2 += 1
+                }
+                if (done == 0) {
+                    if (seen == e) {
+                        return target
+                    }
+                    seen += 1
+                }
+            }
+            ii += 1
+        }
+        fi += 1
+    }
+    return -1
+}
+
+fn pj_dfs(m int) int {
+    if (mark_at(m) == 2) {
+        return 0
+    }
+    if (mark_at(m) == 1) {
+        // 环：路径栈中从 m 开始的链
+        let buf [512]u8
+        let n int = 0
+        n = support.append_str(buf, n, "模块导入环: ")
+        let start int = 0
+        for start < pj_pathstk_n {
+            if (pj_pathstk[start] == m) {
+                break
+            }
+            start += 1
+        }
+        let k int = start
+        for k < pj_pathstk_n {
+            n = support.append_np(buf, n, mod_at(pj_pathstk[k]).name_off, mod_at(pj_pathstk[k]).name_len)
+            n = support.append_str(buf, n, " -> ")
+            k += 1
+        }
+        n = support.append_np(buf, n, mod_at(m).name_off, mod_at(m).name_len)
+        let mo int = support.tml_intern_str(buf, 0, n)
+        if (mo < 0) {
+            return -1
+        }
+        // 环没有单一行列可指：落点取当前模块目录（仍是可定位的路径级诊断）
+        return errors.err_path_pos(pool_str(mod_at(m).dir_off), 0, 0,
+            support.np_cstr(mo))
+    }
+    mark_set(m, 1)
+    pj_pathstk[pj_pathstk_n] = m
+    pj_pathstk_n += 1
+    let e int = 0
+    for 1 {
+        let target int = pj_mod_edge(m, e)
+        if (target < 0) {
+            break
+        }
+        if (pj_dfs(target) != 0) {
+            return -1
+        }
+        e += 1
+    }
+    pj_pathstk_n -= 1
+    mark_set(m, 2)
+    if (order_push(m) != 0) {
+        return -1
+    }
+    return 0
+}
+
+// pj_check_mod_tags：全模块扫描「同产物标签、不同项目」。
+// 必须跑在**任何 tag 被用于缓存键、对象路径或符号名之前**（pj_topo 的第一行）：
+// 两个同名项目会让 `<tag>.o` 与 `__pj__mod` 符号后缀相同，链接器只报
+// duplicate symbol（ld64 甚至静默通过、运行期串符号）。这里在装载期就把它变成
+// 一条带位置的结构诊断，指出两个项目根，让用户改 project.name 或去掉重复依赖。
+fn pj_check_mod_tags() int {
+    let m int = 0
+    for m < mod_count() {
+        let other int = mod_tag_conflict(m)
+        if (other >= 0) {
+            let t_off int = 0
+            let t_len int = 0
+            if (mod_tag(m, &t_off, &t_len) != 0) { return -1 }
+            let buf [1024]u8
+            let n int = 0
+            n = support.append_str(buf, n, "模块产物标签冲突: ")
+            n = support.append_np(buf, n, t_off, t_len)
+            n = support.append_str(buf, n, "（两个同名项目 → 改 project.name 或去掉重复依赖：")
+            n = support.append_str(buf, n,
+                pool_str(proj_at(mod_at(m).proj).root_off))
+            n = support.append_str(buf, n, " / ")
+            n = support.append_str(buf, n,
+                pool_str(proj_at(mod_at(other).proj).root_off))
+            n = support.append_str(buf, n, "）")
+            let mo int = support.tml_intern_str(buf, 0, n)
+            if (mo < 0) { return -1 }
+            return errors.err_path_pos(pool_str(mod_at(m).dir_off), 0, 0,
+                support.np_cstr(mo))
+        }
+        m += 1
+    }
+    return 0
+}
+
+pub fn pj_topo(root int) int {
+    // 产物标签冲突要在建序（进而缓存键/对象路径）之前拦下，见 pj_check_mod_tags。
+    if (pj_check_mod_tags() != 0) {
+        return -1
+    }
+    // 标记表按模块数重建；路径栈按需扩容
+    if (mod_count() > 0) {
+        if (mark_reset(mod_count()) != 0) {
+            return -1
+        }
+        let stk *int = malloc((mod_count() * sizeof(int)).to_type(u64)).to_type(*int)
+        if (stk == 0) {
+            return errors.fail("内存分配失败")
+        }
+        if (pj_pathstk != 0) {
+            free(pj_pathstk)
+        }
+        pj_pathstk = stk
+    }
+    order_reset()
+    pj_pathstk_n = 0
+    if (pj_dfs(root) != 0) {
+        return -1
+    }
+    return order_count()
+}
+
+pub fn pj_topo_multi(pj int) int {
+    if (pj_topo(pproj_mod_at(pj, 0)) < 0) {
+        return -1
+    }
+    let i int = 1
+    for i < pproj_mod_count(pj) {
+        if (mark_at(pproj_mod_at(pj, i)) != 2) {
+            if (pj_dfs(pproj_mod_at(pj, i)) != 0) {
+                return -1
+            }
+        }
+        i += 1
+    }
+    return order_count()
+}
+
+pub fn pj_bind_imports() int {
+    let i int = 0
+    for i < import_count() {
+        let f int = import_at(i).file
+        let pj int = mod_at(file(f).mod).proj
+        // 生产构建跳过 test 专用导入；测试模式只对目标项目绑定它们。
+        // 依赖/标准库的测试与测试专用依赖不进入本轮测试图。
+        if (import_at(i).test_only != 0
+            && (support.session().test_mode == 0 || pj != ctx().test_project)) {
+            i += 1
+            continue
+        }
+        let off int = import_at(i).off
+        let olen int = import_at(i).len
+        let path_off int = import_at(i).path_off
+        let path_len int = import_at(i).path_len
+        // 点分导入（path 比末段长）：两段先试跨项目依赖键，未命中再按本项目
+        // 目录路径解析（A.B.C → 目录 <source>/A/B/C，末段是模块名）。
+        if (path_len > olen) {
+            let koff int = import_at(i).key_off
+            let klen int = import_at(i).key_len
+            let dk int = -1
+            let di int = 0
+            if (koff >= 0) {
+                for di < pproj_dep_count(pj) {
+                    if (pj_same_np(pproj_dep_at(pj, di).key_off,
+                        pproj_dep_at(pj, di).key_len, koff, klen) != 0) {
+                        dk = pproj_dep_at(pj, di).proj
+                        break
+                    }
+                    di += 1
+                }
+            }
+            if (dk >= 0) {
+                let km int = module_in_project(dk, off, olen)
+                if (km < 0 || mod_at(km).is_entry != 0) {
+                    return imp_msg(i, "依赖项目没有可导入的该模块: ", off, olen)
+                }
+                import_at(i).mod = km
+                i += 1
+                continue
+            }
+            let dir_off int = -1
+            let dir_len int = 0
+            if (pj_import_dir(pj, path_off, path_len, &dir_off, &dir_len) != 0) {
+                return -1
+            }
+            let dm int = module_at_dir(pj, off, olen, dir_off, dir_len)
+            if (dm < 0) {
+                return imp_msg(i, "模块不存在（路径导入与目录不匹配）: ", path_off, path_len)
+            }
+            if (mod_at(dm).is_entry != 0) {
+                return imp_msg(i, "入口模块不可作为库导入: ", off, olen)
+            }
+            import_at(i).mod = dm
+            i += 1
+            continue
+        }
+        // 单段：本项目按名字查；同一项目内多个目录同名 = 歧义（要改用路径导入）。
+        let cnt int = module_count_in_project(pj, off, olen)
+        if (cnt > 1) {
+            return imp_msg(i, "模块名歧义（本项目多个目录声明同名模块，请用路径导入区分）: ", off, olen)
+        }
+        // 第 1 层：本项目
+        let m int = module_in_project(pj, off, olen)
+        if (m >= 0) {
+            if (mod_at(m).is_entry != 0) {
+                return imp_msg(i, "入口模块不可作为库导入: ", off, olen)
+            }
+            import_at(i).mod = m
+            i += 1
+            continue
+        }
+        // 第 2 层：标准库
+        if (ctx().stdlib >= 0) {
+            m = module_in_project(ctx().stdlib, off, olen)
+            if (m >= 0) {
+                import_at(i).mod = m
+                i += 1
+                continue
+            }
+        }
+        // 第 3 层：直接依赖（排除其入口模块；多个候选 = 歧义）
+        let found int = -1
+        let count int = 0
+        let di int = 0
+        for di < pproj_dep_count(pj) {
+            let dp int = pproj_dep_at(pj, di).proj
+            let cm int = module_in_project(dp, off, olen)
+            if (cm >= 0 && mod_at(cm).is_entry == 0) {
+                count += 1
+                found = cm
+            }
+            di += 1
+        }
+        if (count > 1) {
+            let buf3 [256]u8
+            let n3 int = 0
+            n3 = support.append_str(buf3, n3, "模块名歧义（多个直接依赖提供）: ")
+            n3 = support.append_np(buf3, n3, off, olen)
+            let mo3 int = support.tml_intern_str(buf3, 0, n3)
+            if (mo3 < 0) {
+                return -1
+            }
+            return imp_diag(i, support.np_cstr(mo3))
+        }
+        if (count == 1) {
+            import_at(i).mod = found
+            i += 1
+            continue
+        }
+        let buf2 [192]u8
+        let n2 int = 0
+        n2 = support.append_str(buf2, n2, "模块不存在: ")
+        n2 = support.append_np(buf2, n2, off, olen)
+        n2 = support.append_str(buf2, n2, "（已搜索 本项目 → 标准库 → 直接依赖）")
+        let mo2 int = support.tml_intern_str(buf2, 0, n2)
+        if (mo2 < 0) {
+            return -1
+        }
+        return imp_diag(i, support.np_cstr(mo2))
+    }
+    return 0
+}
+
+// pj_dir_prefix_len：路径的目录前缀长度（最后一个 '/' 之前；无 '/' 为 0）。
+pub fn pj_dir_prefix_len(off int, plen int) int {
+    let last int = -1
+    let i int = 0
+    for i < plen {
+        if (support.pool_ctx().data[off + i] == '/') {
+            last = i
+        }
+        i += 1
+    }
+    if (last < 0) {
+        return 0
+    }
+    return last
+}
+
+// pj_same_np：名字池两段字节相等。
+pub fn pj_same_np(o1 int, l1 int, o2 int, l2 int) int {
+    if (l1 != l2) {
+        return 0
+    }
+    let j int = 0
+    for j < l1 {
+        if (support.pool_ctx().data[o1 + j] != support.pool_ctx().data[o2 + j]) {
+            return 0
+        }
+        j += 1
+    }
+    return 1
+}

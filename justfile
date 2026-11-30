@@ -436,6 +436,9 @@ test: stage-yh
     {{ py }} "{{ root }}/tests/selfhost/cache/llvm-global-cache.py" --compiler-path "{{ yh_run }}"
     YH_CACHE=off {{ py }} "{{ root }}/tests/tools/yh-code-stats/check.py"
     YH_CACHE=off {{ py }} "{{ root }}/tests/tools/yh-codeflow/check.py"
+    YH_CACHE=off {{ py }} "{{ root }}/tests/tools/arch-audit/check.py"
+    {{ py }} "{{ root }}/tests/tools/docs-links/check.py"
+    {{ py }} "{{ root }}/tests/tools/version-check/check.py"
     {{ py }} "{{ root }}/tests/tools/front-coupling/check.py"
     YH_CACHE=off {{ py }} "{{ root }}/tests/tools/front-syntax/check.py" --compiler "{{ yh_run }}"
     YH_CACHE=off {{ py }} "{{ root }}/tests/tools/front-full/check.py" --compiler "{{ yh_run }}"
@@ -456,6 +459,7 @@ quick: stage-yh
 # 缺 *.test.yh 的库只提示、不阻断（2026-10-25 决策 D9）。
 # test-libs-core：跨平台标准库核心门（test 块 O0 + O2）。CI 的 Windows 端只跑这一半。
 test-libs-core: stage-yh
+    YH_CACHE=off {{ py }} "{{ root }}/tests/tools/libs-audit/check.py"
     @cd "{{ root }}/libs" && for d in */; do case "$d" in tmp/) continue;; esac; ls "$d"*.test.yh >/dev/null 2>&1 || echo "提示：libs/${d%/} 还没有测试文件（*.test.yh）"; done
     @cd "{{ root }}/libs" && YH_CACHE=off "{{ yh_run }}" test --timeout 60
     @rm -rf "{{ root }}/tmp/libs-o2"
@@ -661,6 +665,30 @@ run-windows-corpus:
 # explorer：启动 yh Compiler Explorer（本地浏览器图形界面）。
 explorer:
     {{ py }} "{{ root }}/tools/yh-explorer.py"
+
+# version-check：检查版本号三处来源一致。
+version-check:
+    {{ py }} "{{ root }}/tools/version-check.py"
+
+# docs-check：检查当前设计文档/README 的相对链接。
+docs-check:
+    {{ py }} "{{ root }}/tools/docs-links.py" --check
+
+# libs-audit：打印标准库规模/依赖/目录报告。
+libs-audit:
+    {{ py }} "{{ root }}/tools/libs-audit.py"
+
+# libs-check：标准库守卫（无环、目录=模块名、无 >1000 行文件）。
+libs-check:
+    {{ py }} "{{ root }}/tools/libs-audit.py" --check
+
+# arch-report：打印架构度量（模块/依赖边/导出面/预算），Markdown 到 stdout。
+arch-report:
+    {{ py }} "{{ root }}/tools/arch-audit.py"
+
+# arch-check：架构守卫（依赖环/越界/目录归位/pub/let/大文件预算），失败退出 1。
+arch-check:
+    {{ py }} "{{ root }}/tools/arch-audit.py" --check
 
 # code-stats：统计 compiler/ 下 yh 源码规模；独立运行，不依赖编译器构建。
 code-stats:

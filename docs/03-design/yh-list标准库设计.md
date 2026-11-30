@@ -46,12 +46,12 @@
 | 事实 | 结论 | 证据 |
 | --- | --- | --- |
 | 无泛型/接口/方法接收者 | 只能做「运行时元素宽度的无类型字节容器」，调用方 `to_type(*T)` 定型；与 `libc.qsort(base, count, width, compare)` 同款路线 | [io 设计](yh-io标准库设计.md) §语言现状；[memory 设计](yh-memory标准库设计.md) §3 |
-| 切片只能从数组或切片构造；`p[0..n]`（`p *T`）被拒 | 不提供 `items() []T`；元素地址只能以 `*void` 暴露 | [`sem_expr.yh`](../../compiler/check/sem_expr.yh) 的 `sem_slice`：`切片表达式需要数组或切片`；实测 `tmp/slice-probe1.yh` |
+| 切片只能从数组或切片构造；`p[0..n]`（`p *T`）被拒 | 不提供 `items() []T`；元素地址只能以 `*void` 暴露 | [`sem_value.yh`](../../compiler/check/sem_value.yh) 的 `sem_slice`：`切片表达式需要数组或切片`；实测 `tmp/slice-probe1.yh` |
 | `*u8` 不能 `to_type([]u8)` | 上述限制没有转换绕过路径 | 实测 `tmp/slice-probe2.yh`：`该转换不支持（标量之间或指针/整数）` |
 | `*T` 支持 `u64` 下标与字段读写 | 推荐使用形态：`let items *T = xs.data.to_type(*T)` 后 `items[i].field` | 实测 `tmp/index-probe.yh` |
 | `sizeof(T)` 是按类型对齐补齐的字节宽度（`{u8, i64}` = 16，`{u8, u8}` = 2） | 步长取 `sizeof(T)` 时，`malloc` 的 16 字节对齐 + 补齐后的步长保证每个元素对齐 | 实测 `tmp/sizeof-probe.yh`；布局补齐见 [`symbols.yh`](../../compiler/check/symbols.yh) 的 `rpad` |
 | `malloc` 结果 ≥16 字节对齐、`alloc(0)` 非空、`free(0)` 无操作 | 容量为 0 的列表不分配，释放后清零可重复释放 | [memory 设计](yh-memory标准库设计.md) §2 |
-| `memory` 只有 `alloc`/`release`/`copy`，无 `realloc`；`memory.reallocate` 仍是设计（T1，未实施） | 扩容 = 新分配 + 复制 + 释放，不依赖未实施 API | [`memory.yh`](../../libs/memory/memory.yh) |
+| `memory` 只有 `alloc`/`release`/`copy`，无 `realloc`；`memory.reallocate` 仍是设计（T1，未实施） | 扩容 = 新分配 + 复制 + 释放，不依赖未实施 API | [`memory/api.yh`](../../libs/memory/api.yh) |
 | `libc.memmove` 是 `@[extern]` 的 C ABI 函数，但在 Windows 零 CRT 上与 prelude 的运行时符号重复定义 | 插入/删除的移位改为模块内 `list_copy_overlap`（约 20 行，按方向逐字节） | 实测 lld-link `duplicate symbol: memmove/memset`（list 同时 import memory 与 libc） |
 | 区间 `for i in 0..count` 接受 `u64` 上界 | 元素个数与下标统一 `u64`，与 `string` 的长度口径一致 | 实测 `tmp/range-probe.yh` |
 

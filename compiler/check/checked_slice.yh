@@ -3,6 +3,8 @@ import ast
 import table
 import ir
 import proj
+import support
+import token
 
 // ============================================================================
 // checked_slice.yh —— 函数级受检 AST 切片（LA3.3 C2）
@@ -270,251 +272,6 @@ fn checked_slice_local_ok(id int, count int) int {
     return id == -1 || (id >= 0 && id < count) ? 1 : 0
 }
 
-// checked_slice_parse：反序列化并校验局部 ID；0 成功、1 损坏、-1 内部错误。
-fn checked_slice_parse(data *u8, size int, slice *CheckedFunctionSlice) int {
-    slice.expr_n = 0; slice.stmt_n = 0; slice.edge_n = 0; slice.binding_n = 0
-    slice.exprs = 0.to_type(*ast.AstExpr); slice.stmts = 0.to_type(*ast.AstStmt)
-    slice.edges = 0.to_type(*ast.AstStmtExpr); slice.bindings = 0.to_type(*ast.AstBinding)
-    slice.file_path = 0.to_type(*char); slice.file_path_len = 0
-    slice.symbols = 0.to_type(*CheckedSliceSymbol); slice.symbol_n = 0
-    slice.strings = 0.to_type(*CheckedSliceString); slice.string_n = 0
-    slice.string_bytes = 0
-    if (data == 0 || size < CHECKED_SLICE_HEAD_WORDS * 8) { return 1 }
-    let cursor int = 0
-    if (checked_slice_get_u64(data, &cursor) != CHECKED_SLICE_MAGIC
-        || checked_slice_get_u64(data, &cursor) != CHECKED_SLICE_VERSION.to_type(u64)) {
-        return 1
-    }
-    slice.expr_n = checked_slice_get_int(data, &cursor)
-    slice.stmt_n = checked_slice_get_int(data, &cursor)
-    slice.edge_n = checked_slice_get_int(data, &cursor)
-    slice.binding_n = checked_slice_get_int(data, &cursor)
-    slice.symbol_n = checked_slice_get_int(data, &cursor)
-    let symbol_name_bytes int = checked_slice_get_int(data, &cursor)
-    let path_size int = checked_slice_get_int(data, &cursor)
-    slice.owner_decl = checked_slice_get_int(data, &cursor)
-    slice.decl_row = checked_slice_get_int(data, &cursor)
-    slice.token_first = checked_slice_get_int(data, &cursor)
-    slice.token_after = checked_slice_get_int(data, &cursor)
-    slice.body_stmt = checked_slice_get_int(data, &cursor)
-    slice.string_n = checked_slice_get_int(data, &cursor)
-    slice.string_bytes = checked_slice_get_int(data, &cursor)
-    if (checked_slice_size(slice.expr_n, slice.stmt_n, slice.edge_n,
-            slice.binding_n, slice.symbol_n, symbol_name_bytes,
-            slice.string_n, slice.string_bytes, path_size) != size) { return 1 }
-    slice.file_path = malloc(path_size.to_type(u64)).to_type(*char)
-    if (slice.file_path == 0) { return -1 }
-    let pi int = 0
-    for pi < path_size {
-        slice.file_path[pi] = data[cursor + pi].to_type(char)
-        pi += 1
-    }
-    cursor += path_size
-    if (slice.file_path[path_size - 1] != 0) {
-        checked_slice_release(slice); return 1
-    }
-    slice.file_path_len = path_size - 1
-    if (!checked_slice_local_ok(slice.body_stmt, slice.stmt_n)
-        || slice.body_stmt < 0) { return 1 }
-    slice.exprs = checked_zero_rows(slice.expr_n, sizeof(ast.AstExpr)).to_type(*ast.AstExpr)
-    slice.stmts = checked_zero_rows(slice.stmt_n, sizeof(ast.AstStmt)).to_type(*ast.AstStmt)
-    slice.edges = checked_zero_rows(slice.edge_n, sizeof(ast.AstStmtExpr)).to_type(*ast.AstStmtExpr)
-    slice.bindings = checked_zero_rows(slice.binding_n, sizeof(ast.AstBinding)).to_type(*ast.AstBinding)
-    if ((slice.expr_n > 0 && slice.exprs == 0)
-        || (slice.stmt_n > 0 && slice.stmts == 0)
-        || (slice.edge_n > 0 && slice.edges == 0)
-        || (slice.binding_n > 0 && slice.bindings == 0)) {
-        checked_slice_release(slice); return -1
-    }
-    let i int = 0
-    for i < slice.expr_n {
-        let node *ast.AstExpr = &slice.exprs[i]
-        node.kind = checked_slice_get_int(data, &cursor)
-        node.op = checked_slice_get_int(data, &cursor)
-        node.first = checked_slice_get_int(data, &cursor)
-        node.after = checked_slice_get_int(data, &cursor)
-        node.token_count = checked_slice_get_int(data, &cursor)
-        node.file_id = checked_slice_get_int(data, &cursor)
-        node.type_id = checked_slice_get_int(data, &cursor)
-        node.owner_decl = checked_slice_get_int(data, &cursor)
-        node.sym_id = checked_slice_get_int(data, &cursor)
-        node.sym_name_off = checked_slice_get_int(data, &cursor)
-        node.sym_name_len = checked_slice_get_int(data, &cursor)
-        node.binding_row = checked_slice_get_int(data, &cursor)
-        node.sym_type_id = checked_slice_get_int(data, &cursor)
-        node.sym_kind = checked_slice_get_int(data, &cursor)
-        node.sym_flags = checked_slice_get_int(data, &cursor)
-        node.sym_offset = checked_slice_get_int(data, &cursor)
-        node.is_const = checked_slice_get_int(data, &cursor)
-        node.const_bits = checked_slice_get_u64(data, &cursor).to_type(i64)
-        node.is_lit = checked_slice_get_int(data, &cursor)
-        node.lit_big = checked_slice_get_int(data, &cursor)
-        node.fval_bits = checked_slice_get_u64(data, &cursor).to_type(i64)
-        node.layout_type_id = checked_slice_get_int(data, &cursor)
-        node.child0 = checked_slice_get_int(data, &cursor)
-        node.child1 = checked_slice_get_int(data, &cursor)
-        node.child2 = checked_slice_get_int(data, &cursor)
-        if (!checked_slice_local_ok(node.child0, slice.expr_n)
-            || !checked_slice_local_ok(node.child1, slice.expr_n)
-            || !checked_slice_local_ok(node.child2, slice.expr_n)
-            || !checked_slice_local_ok(node.binding_row, slice.binding_n)) {
-            checked_slice_release(slice); return 1
-        }
-        i += 1
-    }
-    i = 0
-    for i < slice.stmt_n {
-        let node *ast.AstStmt = &slice.stmts[i]
-        node.kind = checked_slice_get_int(data, &cursor)
-        node.op = checked_slice_get_int(data, &cursor)
-        node.first = checked_slice_get_int(data, &cursor)
-        node.after = checked_slice_get_int(data, &cursor)
-        node.token_count = checked_slice_get_int(data, &cursor)
-        node.file_id = checked_slice_get_int(data, &cursor)
-        node.parent = checked_slice_get_int(data, &cursor)
-        node.first_child = checked_slice_get_int(data, &cursor)
-        node.last_child = checked_slice_get_int(data, &cursor)
-        node.next_sibling = checked_slice_get_int(data, &cursor)
-        node.root_next = checked_slice_get_int(data, &cursor)
-        node.first_expr = checked_slice_get_int(data, &cursor)
-        node.last_expr = checked_slice_get_int(data, &cursor)
-        node.first_binding = checked_slice_get_int(data, &cursor)
-        node.last_binding = checked_slice_get_int(data, &cursor)
-        if (!checked_slice_local_ok(node.parent, slice.stmt_n)
-            || !checked_slice_local_ok(node.first_child, slice.stmt_n)
-            || !checked_slice_local_ok(node.last_child, slice.stmt_n)
-            || !checked_slice_local_ok(node.next_sibling, slice.stmt_n)
-            || !checked_slice_local_ok(node.root_next, slice.stmt_n)
-            || !checked_slice_local_ok(node.first_expr, slice.edge_n)
-            || !checked_slice_local_ok(node.last_expr, slice.edge_n)
-            || !checked_slice_local_ok(node.first_binding, slice.binding_n)
-            || !checked_slice_local_ok(node.last_binding, slice.binding_n)) {
-            checked_slice_release(slice); return 1
-        }
-        i += 1
-    }
-    i = 0
-    for i < slice.edge_n {
-        let edge *ast.AstStmtExpr = &slice.edges[i]
-        edge.expr_id = checked_slice_get_int(data, &cursor)
-        edge.next = checked_slice_get_int(data, &cursor)
-        if (!checked_slice_local_ok(edge.expr_id, slice.expr_n)
-            || !checked_slice_local_ok(edge.next, slice.edge_n)) {
-            checked_slice_release(slice); return 1
-        }
-        i += 1
-    }
-    i = 0
-    for i < slice.binding_n {
-        let binding *ast.AstBinding = &slice.bindings[i]
-        binding.id = checked_slice_get_int(data, &cursor)
-        binding.sym_id = checked_slice_get_int(data, &cursor)
-        binding.sym_type_id = checked_slice_get_int(data, &cursor)
-        binding.sym_kind = checked_slice_get_int(data, &cursor)
-        binding.sym_flags = checked_slice_get_int(data, &cursor)
-        binding.sym_offset = checked_slice_get_int(data, &cursor)
-        binding.file_id = checked_slice_get_int(data, &cursor)
-        binding.owner_decl = checked_slice_get_int(data, &cursor)
-        binding.stmt_id = checked_slice_get_int(data, &cursor)
-        binding.name_token = checked_slice_get_int(data, &cursor)
-        binding.is_param = checked_slice_get_int(data, &cursor)
-        binding.next = checked_slice_get_int(data, &cursor)
-        if (!checked_slice_local_ok(binding.stmt_id, slice.stmt_n)
-            || !checked_slice_local_ok(binding.next, slice.binding_n)) {
-            checked_slice_release(slice); return 1
-        }
-        i += 1
-    }
-    slice.symbols = checked_zero_rows(slice.symbol_n,
-        sizeof(CheckedSliceSymbol)).to_type(*CheckedSliceSymbol)
-    if (slice.symbol_n > 0 && slice.symbols == 0) {
-        checked_slice_release(slice); return -1
-    }
-    i = 0
-    for i < slice.symbol_n {
-        let sym *CheckedSliceSymbol = &slice.symbols[i]
-        sym.old_id = checked_slice_get_int(data, &cursor)
-        sym.name_len = checked_slice_get_int(data, &cursor)
-        sym.kind = checked_slice_get_int(data, &cursor)
-        sym.type_id = checked_slice_get_int(data, &cursor)
-        sym.offset = checked_slice_get_int(data, &cursor)
-        sym.flags = checked_slice_get_int(data, &cursor)
-        sym.cval = checked_slice_get_u64(data, &cursor).to_type(i64)
-        sym.const_ready = checked_slice_get_int(data, &cursor)
-        sym.const_expr_off = checked_slice_get_int(data, &cursor)
-        sym.const_expr_len = checked_slice_get_int(data, &cursor)
-        sym.const_expr_kind = checked_slice_get_int(data, &cursor)
-        sym.def_line = checked_slice_get_int(data, &cursor)
-        sym.def_col = checked_slice_get_int(data, &cursor)
-        sym.ast_binding_row = checked_slice_get_int(data, &cursor)
-        if (sym.name_len <= 0 || sym.name_len > 65536
-            || sym.old_id < 0 || sym.type_id < 0
-            || cursor + sym.name_len > size) {
-            checked_slice_release(slice); return 1
-        }
-        sym.name = malloc(sym.name_len.to_type(u64)).to_type(*u8)
-        if (sym.name == 0) { checked_slice_release(slice); return -1 }
-        let j int = 0
-        for j < sym.name_len {
-            sym.name[j] = data[cursor + j]
-            j += 1
-        }
-        cursor += sym.name_len
-        i += 1
-    }
-    if (slice.string_n > 0) {
-        slice.strings = checked_zero_rows(slice.string_n,
-            sizeof(CheckedSliceString)).to_type(*CheckedSliceString)
-        if (slice.strings == 0) { checked_slice_release(slice); return -1 }
-        i = 0
-        for i < slice.string_n {
-            let item *CheckedSliceString = &slice.strings[i]
-            item.label = checked_slice_get_int(data, &cursor)
-            item.len = checked_slice_get_int(data, &cursor)
-            item.quoted = checked_slice_get_int(data, &cursor)
-            if (item.label <= 0 || item.len < 0 || size - cursor < item.len) {
-                checked_slice_release(slice); return 1
-            }
-            item.name = malloc(item.len.to_type(u64)).to_type(*u8)
-            if (item.len > 0 && item.name == 0) {
-                checked_slice_release(slice); return -1
-            }
-            let j2 int = 0
-            for j2 < item.len {
-                item.name[j2] = data[cursor + j2]
-                j2 += 1
-            }
-            cursor += item.len
-            i += 1
-        }
-    }
-    if (cursor != size) { checked_slice_release(slice); return 1 }
-    return 0
-}
-
-// checked_slice_find_file：按项目相对路径查找当前文件下标；找不到返回 -1。
-fn checked_slice_find_file(path *char) int {
-    let v ast.AstView
-    ast.ast_view(&v)
-    let path_len int = 0
-    for path[path_len] != 0 { path_len += 1 }
-    let rel [1024]u8
-    let i int = 0
-    for i < proj.file_count() {
-        let rel_len int = proj.file_rel_path(i, &rel[0], 1024)
-        if (rel_len == path_len) {
-            let j int = 0
-            for j < path_len {
-                if (rel[j] != path[j].to_type(u8)) { break }
-                j += 1
-            }
-            if (j == path_len) { return i }
-        }
-        i += 1
-    }
-    return -1
-}
-
 // ============================================================================
 // C3：check 缓存查询与 capture 钩子
 //
@@ -523,27 +280,287 @@ fn checked_slice_find_file(path *char) int {
 // CheckedModule 快照 capture 本轮记录（命中/未命中都重写同一内容）。
 // ============================================================================
 
-let checked_check_cache_in *ir.IRFunctionCacheSet = 0
-let checked_check_cache_env u64 = 0
-let checked_check_keys *u8 = 0
-let checked_check_keys_n int = 0
 // pass2b 前的模块表规模快照（v3）：类型与静态数据不随切片携带，只有「本函数
 // 没有新建」时复用切片才安全；字符串则按这里的差值随记录携带。s
-let checked_check_type_first *int = 0
-let checked_check_str_first *int = 0
-let checked_check_static_first *int = 0
 
 // checked_check_key_for_decl：取 pass2b 前保存的键；未保存返回 1。
 fn checked_check_key_for_decl(decl_row int, out *u8) int {
-    if (out == 0 || decl_row < 0 || decl_row >= checked_check_keys_n
-        || checked_check_keys == 0) { return 1 }
+    if (out == 0 || decl_row < 0 || decl_row >= g_checked_cache.keys_n
+        || g_checked_cache.keys == 0) { return 1 }
     let base int = decl_row * ir.IR_FUNCTION_CACHE_KEY_SIZE
-    if (checked_check_keys[base] == 0) { return 1 }
+    if (g_checked_cache.keys[base] == 0) { return 1 }
     let i int = 0
     for i < ir.IR_FUNCTION_CACHE_KEY_SIZE {
-        out[i] = checked_check_keys[base + i]
+        out[i] = g_checked_cache.keys[base + i]
         i += 1
     }
     return 0
 }
 
+// checked_slice_capture：把快照中的一个函数编码为字节串。
+// 成功返回 0 并交出 data/size；含模板或越界引用返回 1（跳过缓存）；内部错误 -1。
+pub fn checked_slice_capture(unit *CheckedModule, function_index int,
+    out_data **u8, out_size *int) int {
+    if (unit == 0 || unit.storage == 0 || out_data == 0 || out_size == 0) {
+        return -1
+    }
+    out_data[0] = 0; out_size[0] = 0
+    let store *CheckedStorage = unit.storage.to_type(*CheckedStorage)
+    if (function_index < 0 || function_index >= store.function_n) { return -1 }
+    let ctx CheckedFunction = store.functions[function_index]
+    // CT 函数正文参与全局布局/CT 求值，初期不进入 check 缓存。
+    if (ctx.decl_row >= 0 && ctx.decl_row < store.declaration_n) {
+        let decl ast.AstDecl = store.declarations[ctx.decl_row]
+        if (decl.sym_id >= 0 && decl.sym_id < store.symbol_n
+            && (store.symbols[decl.sym_id].flags & table.F_COMPTIME) != 0) {
+            return 1
+        }
+    }
+    // v3：类型与静态数据不随记录携带 —— 只有「本函数没有新建」才允许复用切片。
+    let snap_row int = ctx.decl_row
+    if (snap_row < 0 || snap_row >= g_checked_cache.keys_n
+        || g_checked_cache.type_first == 0 || g_checked_cache.str_first == 0
+        || g_checked_cache.static_first == 0) { return 1 }
+    let type_first int = g_checked_cache.type_first[snap_row]
+    let str_first int = g_checked_cache.str_first[snap_row]
+    let static_first int = g_checked_cache.static_first[snap_row]
+    if (type_first < 0 || str_first < 0 || static_first < 0
+        || table.ty_count() != type_first
+        || table.static_data_count() != static_first) { return 1 }
+    let expr_n int = ctx.expr_after - ctx.expr_first
+    let stmt_n int = ctx.stmt_after - ctx.stmt_first
+    let edge_n int = ctx.edge_after - ctx.edge_first
+    let binding_n int = ctx.binding_after - ctx.binding_first
+    if (ctx.expr_first < 0 || ctx.expr_after > store.expression_n
+        || ctx.stmt_first < 0 || ctx.stmt_after > store.statement_n
+        || ctx.edge_first < 0 || ctx.edge_after > store.edge_n
+        || ctx.binding_first < 0 || ctx.binding_after > store.binding_n) {
+        return -1
+    }
+    if (checked_slice_validate(store, &ctx) != 0) { return 1 }
+    // 字符串：本函数 expr 行引用到的数据标签（lowering 只用 expr.const_bits 查字符串），
+    // 按标签去重后随记录携带；不依赖「哪个阶段登记」。
+    let string_n int = 0
+    let string_bytes int = 0
+    let ei int = 0
+    for ei < expr_n {
+        let node ast.AstExpr = store.expressions[ctx.expr_first + ei]
+        let slbl int = 0
+        let soff int = 0
+        let slen int = 0
+        let squoted int = 0
+        if (table.data_str_lookup(node.const_bits.to_type(int), &soff, &slen, &squoted) != 0
+            && soff >= 0 && slen >= 0 && store.name_n - soff >= slen) {
+            string_n += 1
+            string_bytes += slen
+        }
+        ei += 1
+    }
+    if (ctx.file_id < 0 || ctx.file_id >= store.file_n) { return -1 }
+    // 记录按项目相对路径保存：同源码搬目录后 check 切片仍能按当前文件找到。
+    let rel_path [1024]u8
+    let path_len int = proj.file_rel_path(ctx.file_id, &rel_path[0], 1024)
+    if (path_len < 0) { return -1 }
+    let path *char = support.arr_cstr(&rel_path[0])
+    let path_size int = path_len + 1
+    let symbol_used *u8 = malloc(store.symbol_n.to_type(u64)).to_type(*u8)
+    let symbol_order *int = malloc((store.symbol_n * sizeof(int)).to_type(u64)).to_type(*int)
+    if (symbol_used == 0 || symbol_order == 0) {
+        if (symbol_used != 0) { free(symbol_used.to_type(*void)) }
+        if (symbol_order != 0) { free(symbol_order.to_type(*void)) }
+        return -1
+    }
+    let si_zero int = 0
+    for si_zero < store.symbol_n { symbol_used[si_zero] = 0; si_zero += 1 }
+    let symbol_n int = 0
+    let symbol_name_bytes int = 0
+    let symbol_status int = checked_slice_collect_symbols(store, &ctx, symbol_used,
+        symbol_order, &symbol_n, &symbol_name_bytes)
+    if (symbol_status != 0) {
+        free(symbol_used.to_type(*void)); free(symbol_order.to_type(*void))
+        return symbol_status
+    }
+    let size int = checked_slice_size(expr_n, stmt_n, edge_n, binding_n,
+        symbol_n, symbol_name_bytes, string_n, string_bytes, path_size)
+    if (size < 0 || size > CHECKED_SLICE_CACHE_MAX) {
+        free(symbol_used.to_type(*void)); free(symbol_order.to_type(*void))
+        return 1
+    }
+    let data *u8 = malloc(size.to_type(u64)).to_type(*u8)
+    if (data == 0) { return -1 }
+    let cursor int = 0
+    checked_slice_put_u64(data, &cursor, CHECKED_SLICE_MAGIC)
+    checked_slice_put_u64(data, &cursor, CHECKED_SLICE_VERSION.to_type(u64))
+    checked_slice_put_int(data, &cursor, expr_n)
+    checked_slice_put_int(data, &cursor, stmt_n)
+    checked_slice_put_int(data, &cursor, edge_n)
+    checked_slice_put_int(data, &cursor, binding_n)
+    checked_slice_put_int(data, &cursor, symbol_n)
+    checked_slice_put_int(data, &cursor, symbol_name_bytes)
+    checked_slice_put_int(data, &cursor, path_size)
+    checked_slice_put_int(data, &cursor, ctx.owner_decl)
+    checked_slice_put_int(data, &cursor, ctx.decl_row)
+    checked_slice_put_int(data, &cursor, ctx.token_first)
+    checked_slice_put_int(data, &cursor, ctx.token_after)
+    checked_slice_put_int(data, &cursor,
+        checked_slice_loc(ctx.body_stmt, ctx.stmt_first, stmt_n))
+    checked_slice_put_int(data, &cursor, string_n)
+    checked_slice_put_int(data, &cursor, string_bytes)
+    let i int = 0
+    for i < path_size {
+        data[cursor] = i < path_len ? path[i].to_type(u8) : 0
+        cursor += 1
+        i += 1
+    }
+    i = 0
+    for i < expr_n {
+        let node ast.AstExpr = store.expressions[ctx.expr_first + i]
+        checked_slice_put_int(data, &cursor, node.kind)
+        checked_slice_put_int(data, &cursor, node.op)
+        checked_slice_put_int(data, &cursor, node.first)
+        checked_slice_put_int(data, &cursor, node.after)
+        checked_slice_put_int(data, &cursor, node.token_count)
+        checked_slice_put_int(data, &cursor, node.file_id)
+        checked_slice_put_int(data, &cursor, node.type_id)
+        checked_slice_put_int(data, &cursor, node.owner_decl)
+        let local_binding int = checked_slice_loc(node.binding_row,
+            ctx.binding_first, binding_n)
+        checked_slice_put_int(data, &cursor,
+            local_binding >= 0 ? local_binding : node.sym_id)
+        checked_slice_put_int(data, &cursor, node.sym_name_off)
+        checked_slice_put_int(data, &cursor, node.sym_name_len)
+        checked_slice_put_int(data, &cursor,
+            checked_slice_loc(node.binding_row, ctx.binding_first, binding_n))
+        checked_slice_put_int(data, &cursor, node.sym_type_id)
+        checked_slice_put_int(data, &cursor, node.sym_kind)
+        checked_slice_put_int(data, &cursor, node.sym_flags)
+        checked_slice_put_int(data, &cursor, node.sym_offset)
+        checked_slice_put_int(data, &cursor, node.is_const)
+        checked_slice_put_u64(data, &cursor, node.const_bits.to_type(u64))
+        checked_slice_put_int(data, &cursor, node.is_lit)
+        checked_slice_put_int(data, &cursor, node.lit_big)
+        checked_slice_put_u64(data, &cursor, node.fval_bits.to_type(u64))
+        checked_slice_put_int(data, &cursor, node.layout_type_id)
+        checked_slice_put_int(data, &cursor,
+            checked_slice_loc(node.child0, ctx.expr_first, expr_n))
+        checked_slice_put_int(data, &cursor,
+            checked_slice_loc(node.child1, ctx.expr_first, expr_n))
+        checked_slice_put_int(data, &cursor,
+            checked_slice_loc(node.child2, ctx.expr_first, expr_n))
+        i += 1
+    }
+    i = 0
+    for i < stmt_n {
+        let node ast.AstStmt = store.statements[ctx.stmt_first + i]
+        checked_slice_put_int(data, &cursor, node.kind)
+        checked_slice_put_int(data, &cursor, node.op)
+        checked_slice_put_int(data, &cursor, node.first)
+        checked_slice_put_int(data, &cursor, node.after)
+        checked_slice_put_int(data, &cursor, node.token_count)
+        checked_slice_put_int(data, &cursor, node.file_id)
+        checked_slice_put_int(data, &cursor,
+            checked_slice_loc(node.parent, ctx.stmt_first, stmt_n))
+        checked_slice_put_int(data, &cursor,
+            checked_slice_loc(node.first_child, ctx.stmt_first, stmt_n))
+        checked_slice_put_int(data, &cursor,
+            checked_slice_loc(node.last_child, ctx.stmt_first, stmt_n))
+        checked_slice_put_int(data, &cursor,
+            checked_slice_loc(node.next_sibling, ctx.stmt_first, stmt_n))
+        checked_slice_put_int(data, &cursor,
+            checked_slice_root_loc(node.root_next, ctx.stmt_first, stmt_n))
+        checked_slice_put_int(data, &cursor,
+            checked_slice_loc(node.first_expr, ctx.edge_first, edge_n))
+        checked_slice_put_int(data, &cursor,
+            checked_slice_loc(node.last_expr, ctx.edge_first, edge_n))
+        checked_slice_put_int(data, &cursor,
+            checked_slice_loc(node.first_binding, ctx.binding_first, binding_n))
+        checked_slice_put_int(data, &cursor,
+            checked_slice_loc(node.last_binding, ctx.binding_first, binding_n))
+        i += 1
+    }
+    i = 0
+    for i < edge_n {
+        let edge ast.AstStmtExpr = store.edges[ctx.edge_first + i]
+        checked_slice_put_int(data, &cursor,
+            checked_slice_loc(edge.expr_id, ctx.expr_first, expr_n))
+        checked_slice_put_int(data, &cursor,
+            checked_slice_loc(edge.next, ctx.edge_first, edge_n))
+        i += 1
+    }
+    i = 0
+    for i < binding_n {
+        let binding ast.AstBinding = store.bindings[ctx.binding_first + i]
+        let bfile proj.PFile = store.files[binding.file_id]
+        let btok token.Tok = bfile.tokens[binding.name_token]
+        checked_slice_put_int(data, &cursor, binding.id)
+        checked_slice_put_int(data, &cursor, binding.sym_id)
+        checked_slice_put_int(data, &cursor, binding.sym_type_id)
+        checked_slice_put_int(data, &cursor, binding.sym_kind)
+        checked_slice_put_int(data, &cursor, binding.sym_flags)
+        checked_slice_put_int(data, &cursor, binding.sym_offset)
+        checked_slice_put_int(data, &cursor, binding.file_id)
+        checked_slice_put_int(data, &cursor, binding.owner_decl)
+        checked_slice_put_int(data, &cursor,
+            checked_slice_loc(binding.stmt_id, ctx.stmt_first, stmt_n))
+        checked_slice_put_int(data, &cursor, binding.name_token)
+        checked_slice_put_int(data, &cursor, binding.is_param)
+        checked_slice_put_int(data, &cursor,
+            checked_slice_loc(binding.next, ctx.binding_first, binding_n))
+        i += 1
+    }
+    // 符号闭包：名字字节单独存放，导入时重新 intern 并追加局部符号。
+    i = 0
+    for i < symbol_n {
+        let sym table.CSym = store.symbols[symbol_order[i]]
+        checked_slice_put_int(data, &cursor, symbol_order[i])
+        checked_slice_put_int(data, &cursor, sym.name_len)
+        checked_slice_put_int(data, &cursor, sym.kind)
+        checked_slice_put_int(data, &cursor, sym.type_id)
+        checked_slice_put_int(data, &cursor, sym.offset)
+        checked_slice_put_int(data, &cursor, sym.flags)
+        checked_slice_put_u64(data, &cursor, sym.cval.to_type(u64))
+        checked_slice_put_int(data, &cursor, sym.const_ready)
+        checked_slice_put_int(data, &cursor, sym.const_expr_off)
+        checked_slice_put_int(data, &cursor, sym.const_expr_len)
+        checked_slice_put_int(data, &cursor, sym.const_expr_kind)
+        checked_slice_put_int(data, &cursor, sym.def_line)
+        checked_slice_put_int(data, &cursor, sym.def_col)
+        checked_slice_put_int(data, &cursor, sym.ast_binding_row)
+        let j int = 0
+        for j < sym.name_len {
+            data[cursor] = store.names[sym.name_off + j]
+            cursor += 1
+            j += 1
+        }
+        i += 1
+    }
+    // 字符串段（v3）：命中时按 label 恢复登记，lowering 才能查到字节。
+    i = 0
+    for i < expr_n {
+        let node ast.AstExpr = store.expressions[ctx.expr_first + i]
+        let slbl int = 0
+        let soff int = 0
+        let slen int = 0
+        let squoted int = 0
+        // 与计数循环用**同一个**谓词：任一条件不满足就不是可携带的字符串，
+        // 否则发射字节数会超出按计数分配的空间（曾导致堆破坏与自旋）。
+        if (table.data_str_lookup(node.const_bits.to_type(int), &soff, &slen, &squoted) == 0
+            || soff < 0 || slen < 0 || store.name_n - soff < slen) {
+            i += 1
+            continue
+        }
+        checked_slice_put_int(data, &cursor, node.const_bits.to_type(int))
+        checked_slice_put_int(data, &cursor, slen)
+        checked_slice_put_int(data, &cursor, squoted)
+        let j2 int = 0
+        for j2 < slen {
+            data[cursor] = store.names[soff + j2]
+            cursor += 1
+            j2 += 1
+        }
+        i += 1
+    }
+    out_data[0] = data; out_size[0] = cursor
+    free(symbol_used.to_type(*void)); free(symbol_order.to_type(*void))
+    return 0
+}

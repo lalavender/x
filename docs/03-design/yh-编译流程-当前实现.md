@@ -1,13 +1,14 @@
 # yh 当前编译流程（`yh build` 参考）
 
-修改时间：2026-11-11（刷新 §5.6 与 §11：S4-4 收官后的表达式语义路径）
+修改时间：2026-11-29（同步模块数、架构守卫与目录归一）
 
 状态：**当前实现参考**，不是目标架构。
-基线：`llvm` 分支 0.0.12 + C0–C6 + GEN1–GEN4 + F4，19 个 yh 模块（`gen` 已于 2026-11-07 删除；`types` 于 2026-11-10 从 support 拆出），LLVM 唯一后端。
+基线：`llvm` 分支 0.0.16 之后，20 个模块 / 219 个 `.yh` / 110 条 import 边
+（`just arch-report` 2026-11-29）；目录名 = 模块名，LLVM 唯一后端。
 用途：作为调整编译流程时的逐阶段对照表；目标架构见
 [架构设计](yh-架构设计.md) 与 `docs/todo.md` 的 S1–S4（前端两遍化切片）/
 GEN0–GEN4（`gen` 拆分，已完成）。原 F0–F7 计划已于 2026-11-08 重估，见
-[重新分析](../02-plan/yh-前端两遍化-重新分析-2026-11-08.md)。
+[重新分析](../01-finished/yh-前端两遍化-重新分析-2026-11-08.md)。
 
 > 本文只描述 `yh build`（项目构建）。`yh check`、`yh run`、`yh test`、
 > 单文件编译的差异见 §10；自举流水线见 §13。
@@ -52,15 +53,15 @@ yh build
 | 命令 | `cmd/yh/cmd_build.yh::api_build` | `build.cmd_build(...)` 调用 |
 | 会话 | `cmd/yh/common.yh::cmd_session_init` | `support.session()`/`proj`/target/argv0/envp |
 | 项目 | `build/module_build.yh::cmd_build` | `proj.ProjectCtx` 表 |
-| 装载 | `build/project_index.yh::load_project` | 项目/模块/文件/依赖 |
-| 导入 | `build/project_resolve.yh::pj_bind_imports` | `imp_mod[]` 绑定 |
+| 装载 | `build/project_load.yh::load_project`（索引在 `build/project_index.yh`） | 项目/模块/文件/依赖 |
+| 导入 | `proj/project_resolve.yh::pj_bind_imports` | `imp_mod[]` 绑定 |
 | 拓扑 | `pj_topo` / `pj_topo_multi` | `proj.ctx().order[]` |
 | 调度 | `build/build_scheduler.yh::mb_schedule_modules` | worker 状态/接口就绪 |
 | 单模块 | `build/module_worker.yh::mb_emit_indexed_module` | `.o` / `.s.i` / `.s.ct` / manifest |
 | lower | `build/llvm_pipeline.yh::llvm_prepare_module_cached` | `ir.IRModule` |
 | 后端 | `backend.llvm_emit_module` | LLVM 文本 |
 | 桥 | `llvm_emit_publish` | `obj/<tag>.o` |
-| 链接 | `link/link_cache.yh::mb_link` | 可执行文件 + `link.manifest` |
+| 链接 | `link/api.yh::mb_link` → `link/link_plan.yh` 六阶段 | 可执行文件 + `link.manifest` |
 
 ---
 
@@ -131,7 +132,7 @@ api_build(req)
    「找不到 project.toml」照旧报错。此后函数体内一律使用规范身份。
 1. `proj.find_project_root()`：重复装载/依赖环检测（按规范身份逐字节比较）。
 2. `proj.add_project()`：登记项目。
-3. 读 `<root>/project.toml`，`build/toml.yh` 解析。
+3. 读 `<root>/project.toml`，`proj/toml.yh` 解析。
 4. 校验 `[project]`：
    - `name` 必填且为标识符；
    - `source` 默认 `src`；
@@ -150,7 +151,7 @@ api_build(req)
 
 ### 3.3 `pj_bind_imports`
 
-`compiler/build/project_resolve.yh`：
+`compiler/proj/project_resolve.yh`：
 
 - 第 0 层：`KEY.MOD` 跨项目限定导入；
 - 第 1 层：本项目；
@@ -458,7 +459,7 @@ worker 成功后父进程：
 
 ### 6.3 `link.mb_link`
 
-`compiler/link/link_cache.yh` 六段：
+`compiler/link/link_plan.yh` 六段（`LinkPlan` 结构在 `link/api.yh`）：
 
 1. **prepare**
    - 选链接器；
@@ -572,14 +573,14 @@ C4 起 `YH_CACHE` 指向全局 content store（默认平台缓存目录，`off` 
 | 边界 | 当前事实 | 调整时看这里 |
 | --- | --- | --- |
 | 前端阶段 | `parse` 边解析边做语义动作并写 AST；**表达式语义（S4-4）与语句语义（S4-2 语句侧）自 2026-11-11 由 `check` 的分层 eval 入口计算**（守卫 `表达式内联=0`、`parse_stmt` 直调内核=0） | `parse_*`、`check.sem_eval_*`（表达式 `full.yh` / 语句 `stmt_eval.yh`）、`check.sem_*`（声明/类型级）、`ast.ast_expr_finish_pending`/`set_semantics` |
-| `check` | 语义内核 + 表达式/语句驱动入口 + 影子门 + 结构复核（2026-11-11 S4-4/S4-2） | `check/api.yh`（`sem_*` 内核）、`check/eval.yh` 与 `check/stmt_eval.yh`（`sem_eval_*` 驱动入口）、`check/full.yh`（影子门重算）、`check/verify.yh`、`mb_emit_indexed_module` 的 verify 段 |
+| `check` | 语义内核 + 表达式/语句驱动入口 + 影子门 + 结构复核（2026-11-11 S4-4/S4-2） | `check/sem_value.yh`/`sem_decl.yh`/`sem_flow.yh`/`sem_literal.yh`/`sem_call.yh`（`sem_*` 内核）、`check/eval.yh` 与 `check/stmt_eval.yh`（`sem_eval_*` 驱动入口）、`check/full.yh`（影子门重算）、`check/verify.yh`、`mb_emit_indexed_module` 的 verify 段 |
 | CT 展开 | 在 parse 文件子遍中完成 | `parse_comptime`、`parse_ct_layout`、`mb_pass2_file` mode 2–4 |
-| `gen` 耦合 | 已消除（2026-11-07 `gen` 删除）：token/类型/状态/基础设施/target 分散到 `support`/`check`；越界靠评审（`arch-check` 2026-11-09 已删除） | `support/*`、`check/symbols`、`check/ct_bind` |
-| 状态 | `TaskCtx` 字段 0；会话状态集中在 `support.session()`（`SessionCtx`），模块级可变 `let` 203 | `support/base.yh`、`state_init`、worker 初始化 |
+| 模块边界 | `gen` 已删除（2026-11-07）；依赖矩阵由 `just arch-check` 校验（2026-11-29 恢复） | `tools/arch-audit.py`、`check/symbols`、`check/ct_facts` |
+| 状态 | `TaskCtx` 字段 0；会话状态集中在 `support.session()`（`SessionCtx`），模块级可变 `let` 221（`just arch-report`） | `support/api.yh`、`support/source.yh::state_init`、worker 初始化 |
 | 接口 | `.s.i`/`.s.ct` 读写仍在 `parse` | `parse/iface*`、`mb_*_emit` |
-| 项目模型 | `proj` 只读；`build` 负责装载/扫描 | `build/project_index`、`proj_*` |
+| 项目模型 | `proj` 负责清单/表/绑定/link 配置；`build` 负责需 lex/parse 的扫描与装载 | `proj/*`、`build/project_index`、`build/project_load` |
 | 缓存 | 模块/函数 check/函数 IR/链接分散 | `build/module_cache`、`function_ir_cache`、`link/link_cache` |
-| 平台 | 平台文件按后缀复制 | `clock.*`、`project_dir.*`、`argv.*`、`console.*` |
+| 平台 | 平台文件按后缀复制 | `proj/project_dir.*`、`argv.*`、`console.*`、`llvm_bind.*`、`*_runtime.*` |
 
 ---
 
@@ -587,7 +588,7 @@ C4 起 `YH_CACHE` 指向全局 content store（默认平台缓存目录，`off` 
 
 2026-11-08 已把前端两遍化重估为 S1–S4。本表按原计划保留作历史对照；
 现行切片、规模与验收见 `docs/todo.md` 与
-[重新分析](../02-plan/yh-前端两遍化-重新分析-2026-11-08.md)。
+[重新分析](../01-finished/yh-前端两遍化-重新分析-2026-11-08.md)。
 
 | 调整 | 会动的阶段 | 对应 todo |
 | --- | --- | --- |
@@ -637,8 +638,8 @@ cc3 build compiler/ → cc4
 8. 每个行为变更补 `tests/yh-run/` 或 `tests/modules/` 用例。
 9. 每阶段 `just` + `just test` + `just selfhost-native`；纯移动阶段要求
    `.s`/`.s.i` 逐字节一致。
-10. 新增/变更模块依赖必须同步更新 `docs/03-design/yh-架构设计.md` §3.1 的允许边
-   （原 `ALLOWED` 表随 `tools/arch-check.py` 于 2026-11-09 删除）。
+10. 新增/变更模块依赖必须同步更新 `tools/arch-audit.py` 的 `ALLOWED` 与
+   `docs/03-design/yh-架构设计.md` §3.1，并让 `just arch-check` 保持 0 环。
 
 ---
 
@@ -647,13 +648,13 @@ cc3 build compiler/ → cc4
 | 内容 | 文件 |
 | --- | --- |
 | CLI/分派 | `compiler/cmd/yh/`（`yh.yh`、`cmd_base.yh`、`cmd_build.yh`、`common.yh`） |
-| 项目装载 | `compiler/build/project_index.yh`、`project_resolve.yh`、`toml.yh`、`proj/` |
+| 项目装载 | `compiler/build/project_index.yh`、`project_load.yh`；`compiler/proj/`（表/绑定/toml/link） |
 | 调度 | `compiler/build/build_scheduler.yh` |
 | 模块构建 | `compiler/build/module_build.yh`、`module_emit.yh`、`module_worker.yh` |
 | 模块缓存 | `compiler/build/module_cache.yh`、`function_ir_cache.yh` |
 | LLVM 流水线 | `compiler/build/llvm_pipeline.yh`、`llvm_emit.yh`、`backend/` |
 | 语言 IR | `compiler/ir/`、`compiler/lower/` |
 | 结构校验 | `compiler/check/verify.yh` |
-| 链接 | `compiler/link/link_cache.yh`、`link_inputs.yh`、`darwin_link.yh`、`windows_link.yh` |
-| 测试 | `compiler/testkit/test_cmd.yh` |
+| 链接 | `compiler/link/link_plan.yh`、`link_cache.yh`、`link_inputs.yh`、`darwin_link.yh`、`windows_link.yh` |
+| 测试 | `compiler/testkit/test_run.yh`、`test_discover.yh`、`test_project.yh` |
 | 架构目标 | [yh-架构设计.md](yh-架构设计.md) |

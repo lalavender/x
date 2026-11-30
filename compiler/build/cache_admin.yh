@@ -5,6 +5,8 @@ import link
 import cache
 import libs.os
 import libs.list
+import errors
+import hash
 
 // ============================================================================
 // cache_admin.yh —— C6：全局缓存的 info/clean/trim/verify
@@ -293,3 +295,274 @@ fn admin_byte_text(buf *u8, n int, value u64) int {
     return n
 }
 
+// mb_cache_info：打印根、开关、大小与条目数；0 = 成功。
+fn mb_cache_info() int {
+    mb_cache_init()
+    let store *cache.CacheStore = &bc().cache_store
+    let root *char = support.arr_cstr(&store.root[0])
+    if (cache.store_enabled(store) == 0) {
+        admin_out("YH_CACHE: disabled")
+        return 0
+    }
+    let actions list.List = list.make(sizeof(CacheFile).to_type(u64))
+    admin_list_dir(store, "v1/actions", &actions)
+    let outs list.List = list.make(sizeof(CacheFile).to_type(u64))
+    admin_list_dir(store, "v1/outputs", &outs)
+    let action_count int = actions.count.to_type(int)
+    let out_count int = outs.count.to_type(int)
+    let total u64 = admin_sum_size(&outs) + admin_sum_size(&actions)
+    let buf [cache.CACHE_ROOT_MAX + 512]u8
+    let n int = 0
+    n = support.append_str(&buf[0], n, "YH_CACHE: ")
+    n = support.append_str(&buf[0], n, root)
+    n = support.append_str(&buf[0], n, "\nactions: ")
+    n = support.append_int(&buf[0], n, action_count)
+    n = support.append_str(&buf[0], n, "\noutputs: ")
+    n = support.append_int(&buf[0], n, out_count)
+    n = support.append_str(&buf[0], n, "\nsize: ")
+    n = admin_byte_text(&buf[0], n, total)
+    n = support.append_str(&buf[0], n, "\nmax: ")
+    n = admin_byte_text(&buf[0], n, store.max_size)
+    buf[n] = 0
+    admin_out(support.arr_cstr(&buf[0]))
+    list.release(&actions)
+    list.release(&outs)
+    return 0
+}
+
+// mb_cache_clean：清空 actions/outputs/tmp，保留目录与 lock。
+fn mb_cache_clean() int {
+    mb_cache_init()
+    let store *cache.CacheStore = &bc().cache_store
+    if (cache.store_enabled(store) == 0) {
+        admin_out("YH_CACHE: disabled")
+        return 0
+    }
+    let lock_fd int = cache.store_begin_write(store)
+    if (lock_fd < 0) {
+        admin_out("YH_CACHE: 无法取得写锁")
+        return 1
+    }
+    admin_unlink_dir(store, "v1/actions")
+    admin_unlink_dir(store, "v1/outputs")
+    admin_unlink_dir(store, "v1/tmp")
+    cache.store_end_write(lock_fd)
+    admin_out("YH_CACHE: clean 完成")
+    return 0
+}
+
+// mb_cache_trim：按 mtime 从旧到新删除未被 action 引用的 output，直到 <= 上限。
+fn mb_cache_trim() int {
+    mb_cache_init()
+    let store *cache.CacheStore = &bc().cache_store
+    if (cache.store_enabled(store) == 0) {
+        admin_out("YH_CACHE: disabled")
+        return 0
+    }
+    let lock_fd int = cache.store_begin_write(store)
+    if (lock_fd < 0) {
+        admin_out("YH_CACHE: 无法取得写锁")
+        return 1
+    }
+    let outs list.List = list.make(sizeof(CacheFile).to_type(u64))
+    admin_list_dir(store, "v1/outputs", &outs)
+    let count int = outs.count.to_type(int)
+    let outs_base *CacheFile = list.first(&outs).to_type(*CacheFile)
+    let total u64 = admin_sum_size(&outs)
+    if (total <= store.max_size) {
+        let buf [512]u8
+        let n int = 0
+        n = support.append_str(&buf[0], n, "YH_CACHE: 已在上限内，")
+        n = admin_byte_text(&buf[0], n, total)
+        buf[n] = 0
+        admin_out(support.arr_cstr(&buf[0]))
+        list.release(&outs)
+        cache.store_end_write(lock_fd)
+        return 0
+    }
+    let refs IdSet
+    let probe_actions list.List = list.make(sizeof(CacheFile).to_type(u64))
+    admin_list_dir(store, "v1/actions", &probe_actions)
+    let probe_count int = probe_actions.count.to_type(int)
+    list.release(&probe_actions)
+    if (idset_init(&refs, probe_count * 16) != 0
+        || admin_collect_refs(store, &refs) != 0) {
+        idset_release(&refs)
+        list.release(&outs)
+        cache.store_end_write(lock_fd)
+        admin_out("YH_CACHE: 引用集分配失败，放弃 trim")
+        return 1
+    }
+    // 按 mtime 插入排序（旧在前）；trim 是低频运维命令，不用引入排序库。
+    let i int = 1
+    for i < count {
+        let current CacheFile = outs_base[i]
+        let j int = i
+        for j > 0 && outs_base[j - 1].mtime > current.mtime {
+            outs_base[j] = outs_base[j - 1]
+            j -= 1
+        }
+        outs_base[j] = current
+        i += 1
+    }
+    let removed u64 = 0
+    let removed_count int = 0
+    i = 0
+    for i < count && total > store.max_size {
+        if (idset_has(&refs, &outs_base[i].name[0]) == 0) {
+            let path [cache.CACHE_ROOT_MAX + 256]u8
+            if (admin_join(support.arr_cstr(&store.root[0]), "v1/outputs",
+                    &outs_base[i].name[0], cache.CACHE_ID_HEX, &path[0],
+                    cache.CACHE_ROOT_MAX + 256) == 0) {
+                unlink(support.arr_cstr(&path[0]))
+                if (total >= outs_base[i].size) {
+                    total -= outs_base[i].size
+                } else {
+                    total = 0
+                }
+                removed += outs_base[i].size
+                removed_count += 1
+            }
+        }
+        i += 1
+    }
+    let buf [512]u8
+    let n int = 0
+    n = support.append_str(&buf[0], n, "YH_CACHE: trim 删除 ")
+    n = support.append_int(&buf[0], n, removed_count)
+    n = support.append_str(&buf[0], n, " 个 output，")
+    n = admin_byte_text(&buf[0], n, removed)
+    n = support.append_str(&buf[0], n, "，剩余 ")
+    n = admin_byte_text(&buf[0], n, total)
+    buf[n] = 0
+    admin_out(support.arr_cstr(&buf[0]))
+    idset_release(&refs)
+    list.release(&outs)
+    cache.store_end_write(lock_fd)
+    return total > store.max_size ? 1 : 0
+}
+
+// mb_cache_verify：全量检查 action 编码、OutputID 内容与孤儿 output。
+fn mb_cache_verify() int {
+    mb_cache_init()
+    let store *cache.CacheStore = &bc().cache_store
+    if (cache.store_enabled(store) == 0) {
+        admin_out("YH_CACHE: disabled")
+        return 0
+    }
+    let actions list.List = list.make(sizeof(CacheFile).to_type(u64))
+    admin_list_dir(store, "v1/actions", &actions)
+    let action_count int = actions.count.to_type(int)
+    let actions_base *CacheFile = list.first(&actions).to_type(*CacheFile)
+    let refs IdSet
+    if (idset_init(&refs, action_count * 16) != 0) {
+        list.release(&actions)
+        admin_out("YH_CACHE: verify 引用集分配失败")
+        return 1
+    }
+    let bad_actions int = 0
+    let missing int = 0
+    let corrupt int = 0
+    let checked int = 0
+    let i int = 0
+    for i < action_count {
+        let action_id [cache.CACHE_ID_SIZE]u8
+        if (cache.id_parse_hex(support.arr_cstr(&actions_base[i].name[0]),
+                &action_id[0]) != 0) {
+            bad_actions += 1
+            i += 1
+            continue
+        }
+        let entries [cache.CACHE_ACTION_MAX_ENTRIES]cache.CacheEntry
+        let count int = 0
+        if (cache.store_action_get(store, &action_id[0], &entries[0],
+                cache.CACHE_ACTION_MAX_ENTRIES, &count) != 1) {
+            bad_actions += 1
+            i += 1
+            continue
+        }
+        let j int = 0
+        for j < count {
+            if (idset_add(&refs, &entries[j].id[0]) != 0) {
+                bad_actions += 1
+            }
+            let path [cache.CACHE_ROOT_MAX + 256]u8
+            if (cache.store_output_path(store, &entries[j].id[0], &path[0],
+                    cache.CACHE_ROOT_MAX + 256) != 0) {
+                missing += 1
+            } else {
+                let digest [cache.CACHE_ID_SIZE]u8
+                if (hash.sha256_file(support.arr_cstr(&path[0]), &digest[0]) != 0) {
+                    missing += 1
+                } else {
+                    checked += 1
+                    let k int = 0
+                    let same int = 1
+                    for k < cache.CACHE_ID_SIZE {
+                        if (digest[k] != entries[j].id[k]) { same = 0 }
+                        k += 1
+                    }
+                    if (same == 0) { corrupt += 1 }
+                }
+            }
+            j += 1
+        }
+        i += 1
+    }
+    let outs list.List = list.make(sizeof(CacheFile).to_type(u64))
+    admin_list_dir(store, "v1/outputs", &outs)
+    let out_count int = outs.count.to_type(int)
+    let outs_base *CacheFile = list.first(&outs).to_type(*CacheFile)
+    let orphan int = 0
+    i = 0
+    for i < out_count {
+        let id [cache.CACHE_ID_SIZE]u8
+        if (cache.id_parse_hex(support.arr_cstr(&outs_base[i].name[0]), &id[0]) == 0
+            && idset_has(&refs, &id[0]) == 0) {
+            orphan += 1
+        }
+        i += 1
+    }
+    let buf [512]u8
+    let n int = 0
+    n = support.append_str(&buf[0], n, "YH_CACHE: actions=")
+    n = support.append_int(&buf[0], n, action_count)
+    n = support.append_str(&buf[0], n, " bad=")
+    n = support.append_int(&buf[0], n, bad_actions)
+    n = support.append_str(&buf[0], n, " outputs=")
+    n = support.append_int(&buf[0], n, out_count)
+    n = support.append_str(&buf[0], n, " checked=")
+    n = support.append_int(&buf[0], n, checked)
+    n = support.append_str(&buf[0], n, " missing=")
+    n = support.append_int(&buf[0], n, missing)
+    n = support.append_str(&buf[0], n, " corrupt=")
+    n = support.append_int(&buf[0], n, corrupt)
+    n = support.append_str(&buf[0], n, " orphan=")
+    n = support.append_int(&buf[0], n, orphan)
+    buf[n] = 0
+    admin_out(support.arr_cstr(&buf[0]))
+    idset_release(&refs)
+    list.release(&actions)
+    list.release(&outs)
+    return (bad_actions + missing + corrupt + orphan) == 0 ? 0 : 1
+}
+
+// mb_cache_command：分派 yh cache <action>；缺省 info，未知动作返回 2。
+pub fn mb_cache_command(action *char) int {
+    if (action == 0 || action[0] == 0 || support.cstr_eq(action, "info") != 0) {
+        return mb_cache_info()
+    }
+    if (support.cstr_eq(action, "clean") != 0) { return mb_cache_clean() }
+    if (support.cstr_eq(action, "trim") != 0) { return mb_cache_trim() }
+    if (support.cstr_eq(action, "verify") != 0) { return mb_cache_verify() }
+    errors.fail("未知 cache 动作（可用: info、clean、trim、verify）")
+    return 2
+}
+
+// mb_cache_debug_action：YH_CACHE_DEBUG 下输出标签 + ActionID（64 hex）。
+fn mb_cache_debug_action(label *char, action_id *u8) void {
+    if (bc().cache_debug == 0 || action_id == 0) { return }
+    let hex [cache.CACHE_ID_TEXT]u8
+    if (hash.sha256_hex(action_id, &hex[0]) != 0) { return }
+    printf("[cache] %s %s\n", label, support.arr_cstr(&hex[0]))
+}

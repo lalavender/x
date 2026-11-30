@@ -71,7 +71,7 @@ InterfaceReady
 | 模块接口/对象 | `build/module_cache.yh`、`build/module_emit.yh` |
 | 函数 check | `build/function_ir_cache.yh`、`ast/module_snapshot_check_*` |
 | 函数 IR | `build/function_ir_cache.yh`、`lower/module_snapshot_lower_cache.yh`、`ir/ssa_module_40/50` |
-| 链接 | `link/link_cache.yh` |
+| 链接 | `link/link_plan.yh`（键/阶段）+ `link/link_cache.yh`（manifest 写入） |
 | 路径/键原语 | `proj/proj_40_art.yh` |
 
 ---
@@ -505,7 +505,7 @@ prepare → objects → key → args → libs → exec
 
 | 问题 | 证据 | 目标方向 |
 | --- | --- | --- |
-| 三套缓存各自实现 | `module_cache`、`function_ir_cache`、`link_cache` | C4 已抽 `build/cache/cache_store` + `build/cache_global`；link 待 C6 |
+| 三套缓存各自实现 | `module_cache`、`function_ir_cache`、`link_cache` | C4 已抽 `cache/cache_store` + `build/cache_global`；link 待 C6 |
 | `link_cache` 混了链接驱动 | 1,647 行，含 `mb_link` 六段 | 缓存键/manifest 与 lld 调用分离 |
 | 函数缓存不减少 LLVM 代码生成 | `lower` 命中后 `backend.llvm_emit_module` 仍整模块 | 不做文件/函数级对象；接受整模块发射（ADR-0020） |
 | 模块对象是模块级 | `obj/<tag>.o` | 最终粒度；单函数改动重发模块对象是接受的成本 |
@@ -530,7 +530,8 @@ build/
   cache_global.yh         YH_CACHE 初始化、模块发布/物化、全局 miss 回退
   module_cache.yh         模块 iface/对象缓存
   function_ir_cache.yh    函数 check/IR 缓存 I/O
-  link_cache.yh           链接缓存键/manifest（不含 lld 驱动；C6 再迁 store）
+  link_plan.yh            链接键/六阶段（不含 lld 驱动；C6 再迁 store）
+  link_cache.yh           manifest 写入
 ```
 
 `link` 只保留链接驱动/lld/进程/时钟；`proj_40_art` 继续拥有产物路径与哈希原语。
@@ -542,12 +543,12 @@ build/
 | 项 | 当前值 | 位置 |
 | --- | ---: | --- |
 | 模块缓存 tag | `"yh-iface-cache-5-ct"` | `build/module_emit.yh` |
-| 缓存键 schema | `CACHE_SCHEMA_VERSION = 3` | `build/cache/cache_key.yh` |
+| 缓存键 schema | `CACHE_SCHEMA_VERSION = 3` | `cache/api.yh` |
 | check 切片 | `CHECKED_SLICE_VERSION = 5` | `ast/module_snapshot_check_slice.yh` |
 | 函数 IR 缓存 | `IR_FUNCTION_CACHE_VERSION = 3` | `ir/ssa_module_40_function_cache.yh` |
 | 函数缓存记录头 | 40 字节 | `ir/ssa_module_40_function_cache.yh` |
 | 模块 manifest | 128 字节（4×SHA-256） | `build/module_cache.yh` |
-| link manifest | 32 字节 | `link/link_cache.yh` |
+| link manifest | 32 字节 | `link/link_plan.yh` / `link/link_cache.yh` |
 | 接口版本 | `IFACE_VERSION_MIN/MAX` 1–3 | `parse/iface.yh` |
 | 编译期接口 | `CTIFACE_VERSION = 1` | `parse/iface.yh` |
 | SSA 序列化 | `IR_SERIAL_VERSION = 9` | `ir/ssa_serialize.yh` |
@@ -559,8 +560,8 @@ build/
 
 | 内容 | 文件 |
 | --- | --- |
-| 缓存键 schema/ActionID | `compiler/build/cache/cache_key.yh` |
-| 全局 content store | `compiler/build/cache/cache_store.yh` |
+| 缓存键 schema/ActionID | `compiler/cache/api.yh` |
+| 全局 content store | `compiler/cache/cache_store.yh` |
 | 全局缓存接线 | `compiler/build/cache_global.yh` |
 | 模块缓存键/依赖/manifest | `compiler/build/module_cache.yh` |
 | 模块缓存命中判断 | `compiler/build/module_emit.yh::mb_compile_start` |
@@ -571,7 +572,7 @@ build/
 | 函数 IR 命中/合并 | `compiler/lower/module_snapshot_lower.yh` |
 | 迷你 IRModule 序列化 | `compiler/ir/ssa_module_40_function_cache.yh` |
 | 函数缓存重绑定 | `compiler/ir/ssa_module_50_function_rebind.yh` |
-| 链接缓存/驱动 | `compiler/link/link_cache.yh` |
+| 链接缓存/驱动 | `compiler/link/link_plan.yh`、`compiler/link/link_cache.yh` |
 | 路径/缓存根 | `compiler/proj/proj_40_art.yh` |
 | 调度/session/冷构建判定 | `compiler/build/build_scheduler.yh` |
 | 构建会话状态 | `compiler/build/build_ctx.yh` |
@@ -587,4 +588,4 @@ build/
   不是待补的缺口。
 - 当前实现能保证单次构建的原子发布与损坏回退，但缓存实现分散、版本入口分散、
   并发提交没有全局协调。
-- 调整缓存时优先保持本文的不变量，再按 `build/cache/` 目标收拢。
+- 调整缓存时优先保持本文的不变量，再按 `cache/` 目标收拢。

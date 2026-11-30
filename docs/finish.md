@@ -1,9 +1,136 @@
 # finish
 
-滚动日志：只保留最近三天（当前为 2026-11-06 ～ 2026-11-08）的交付记录，靠前条目为最新状态。
+滚动日志：只保留最近条目（当前为 2026-11-17 ～ 2026-11-29），靠前条目为最新状态。
 更早条目按批次归档在
 [finish 历史归档](01-finished/finish-历史归档-2026-09-27至2026-10-21.md)
 （文件名区间是首档范围，内容已含 2026-10-22 ～ 2026-11-03 的两批迁入条目）；新增条目写在最前。
+
+## 2026-11-29：仓库卫生守卫（文档链接 + 版本号）
+
+**结果**：新增 `tools/docs-links.py` 与 `tools/version-check.py`，分别检查当前
+83 个设计/README 的相对链接、`project.toml`/`YH_VERSION_TEXT`/根 README 三处
+版本一致；两者接入 `just test`。修复当前文档 6 个死链与 README 的 0.0.12 版本漂移。
+记录：[01-finished/yh-仓库卫生守卫-2026-11-29.md](01-finished/yh-仓库卫生守卫-2026-11-29.md)。
+
+- 门禁：`just docs-check`、`just version-check`、`just test`（46.9s）全绿；未滚种子。
+
+
+## 2026-11-29：架构降熵 P5b（json/toml 编码去重）
+
+**结果**：新增 `libs/encoding`（`utf8_validate`/`utf8_is_scalar`/`utf8_encode`/
+`utf8_decode`/`hex_digit_value`）；`json/encoding.yh`、`toml/encoding.yh` 改为
+薄包装，调用点不变。libs 17→18 模块、141→142 文件，去重约 100 行。
+记录：[01-finished/yh-架构降熵与规范化P5-2026-11-29.md](01-finished/yh-架构降熵与规范化P5-2026-11-29.md)。
+
+- 门禁：`just libs-check`、`just test-libs-core`（33s）、`just test-libs`（1m37s）、
+  `just test`（54s）、`just selfhost-native`（1m49s，固定点 + 127/127）全绿；
+  未滚种子。
+
+
+## 2026-11-29：架构降熵 P3b（TargetDesc 元数据收口）
+
+**结果**：`support/target.yh` 新增 `TargetDesc` + `target_desc_of` /
+`target_desc_os_arch`，`target_resolve` 与 `target_select_os_arch` 不再各自
+复制 triple/os/arch/abi/data_layout 字面量。没有新增模块级 `let`。
+平台文件变体（project_dir/llvm_bind/*_runtime/argv/console）继续按目标后缀
+选择，不做运行时分支。
+记录：[01-finished/yh-架构降熵与规范化P3b-2026-11-29.md](01-finished/yh-架构降熵与规范化P3b-2026-11-29.md)。
+
+- 门禁：`just dev`、`just test`（1m07s）、`just arch-check`、
+  `just selfhost-native`（1m49s，固定点 + 127/127）全绿；未滚种子。
+
+
+## 2026-11-29：架构降熵 P5a（标准库度量守卫 + cli 拆分）
+
+**结果**：新增 `tools/libs-audit.py` + 自测与 `just libs-audit`/`just libs-check`，
+接入 `just test-libs-core`；`libs/cli/help.yh` 1,569 → 302（help_render 984、
+help_suggest 302），`libs/cli/api.yh` 1,418 → 333（constructors 240、namespace 198、
+parser_setup 452、run 235）。libs 17 模块 / 141 文件 / 33,072 行 / **0 个 >1000 行文件**。
+记录：[01-finished/yh-架构降熵与规范化P5-2026-11-29.md](01-finished/yh-架构降熵与规范化P5-2026-11-29.md)。
+
+- 门禁：`just libs-check`、`just test-libs-core`（26s）、`just test-libs`（1m39s）、
+  `just test`（52s）、`just selfhost-native`（1m46s，固定点 + 127/127）全绿；
+  未滚种子。
+
+
+## 2026-11-29：架构降熵 P4（errors/proj/testkit/link/ast/comptime/table 状态收口）
+
+**结果**：`compiler/errors/api.yh` 的 7 个模块级 `let` 收成一个私有
+`ErrState` 单例（`g_err`）；`diag()`/诊断入口公开面不变，`render.yh` 与
+`api.test.yh` 同步改 `g_err.*`。全仓模块级 `let` 219 → **42**：errors 7→1、proj 11→5、testkit 9→1、link 16→3、ast 43→6、comptime 73→6、table 14→3、check 28→4、parse 8→3。
+记录：[01-finished/yh-架构降熵与规范化P4-2026-11-29.md](01-finished/yh-架构降熵与规范化P4-2026-11-29.md)。
+
+- 门禁：`yh test errors` 20/20、`just test`（1m00s）、`just arch-check`、
+  `just selfhost-native`（1m48s，固定点 + 127/127）全绿；未滚种子。
+- 主要状态已按所有者收口；剩余为各上下文单例，线程池/LSP 前再参数化。
+
+
+## 2026-11-29：架构降熵 P3a（项目模型迁 proj + testkit 收窄 + TOML 决策）
+
+**结果**：`build/project.yh`、`project_dir.*`（4 个平台变体）、`project_resolve.yh`、
+`project_link.yh`、`toml.yh` 迁入 `compiler/proj/`；`build` 从 23 文件/7,731 行
+降到 **16 文件/6,069 行**，`proj` 从 6/2,229 升到 **15/3,934**。`project_index`/
+`project_load` 留 build（需要 lex/parse/link，迁 proj 会成环）。
+`proj` 新增 `toml_parse_path` 公开入口；`pj_bind_imports`/`pj_topo`/
+`pj_topo_multi` 移到 `proj/project_resolve`。testkit 改调 `proj.*`，
+`pj_out_s/np` 下沉 `support.out_s/np`，`mb_mkdir`+`mb_schedule_modules` 合并为
+`mb_build_modules`；testkit 直接 build 调用 15 → 8 处；新增 `build/test_facade.yh` 的 `mb_test_open_current/at`。
+TOML 二选一由 [ADR-0029](adr/0029-yh清单解析器保留编译器专用实现.md) 决定保留
+`proj/toml.yh`。新增 `compiler/proj/toml.test.yh`。
+记录：[01-finished/yh-架构降熵与规范化P3-2026-11-29.md](01-finished/yh-架构降熵与规范化P3-2026-11-29.md)。
+
+- 规模：221 文件 / 66,595 行 / 1,200 pub / 35 未用 / 219 全局 let / 0 超大文件。
+- 门禁：`just dev`、`just test`（1m06s）、`just arch-check`、`just selfhost-native`
+  （1m50s，固定点 + 127/127）全绿；未滚种子。
+
+
+## 2026-11-29：架构降熵 P2a（导出面收缩）
+
+**结果**：`pub` 声明 1,370 → **1,188**，未跨模块引用 256 → **34**；删除
+`token.err_range`、`check.full_bad_*`/`ty_display`/`sem_eval_node`/`ct_import_alias`/
+`sem_sizeof`、`support.state_init`、`proj.sub_dir`、`table.data_str_row/restore`、
+`ir_module_serialize_alloc` 等死代码；模块级 `let` 221 → 219（两个无引用 shift 全局）。
+`arch-audit` 把 `tests/modules/projects`/`tests/selfhost` 的 fixture 引用计入消费者，
+避免误删测试 API。新增 `tests/yh-run/run/203-p2-value-kernel.yh`。
+记录：[01-finished/yh-架构降熵与规范化P2-2026-11-29.md](01-finished/yh-架构降熵与规范化P2-2026-11-29.md)。
+
+- 剩余 34：public 访问器返回/字段类型 + check 的 8 个测试专用 `checked_module_*`。
+- 门禁：`just dev`、`just test`（39s）、`just arch-check`、`just selfhost-native`
+  （1m36s，固定点 + 127/127）全绿；未滚种子。
+- 文档：模块职责/架构设计/README/方案/README 已同步 66,538 行、1,188 pub、34 未用。
+
+
+## 2026-11-29：架构降熵 P1（15 个超大文件拆分）
+
+**结果**：15 个 >1000 行文件全部拆成同模块主题文件；`just code-stats` 显示
+**0 个超大文件**，`LARGE_FILE_LINES` 清空。check/api、check/iface_emit、
+check/checked_slice、parse_expr、build/api、comptime/api、comptime/ct_ir、
+comptime/ct_ir_place、ir/api、proj/api、ast/api、link/link_cache、table/api、
+testkit/test_cmd、support/api、lower flow 均按函数边界纯移动；模块身份/导出面/
+依赖边不变。新增 2 个 yh-run 回归用例（201/202）。
+记录：[01-finished/yh-架构降熵与规范化P1-2026-11-29.md](01-finished/yh-架构降熵与规范化P1-2026-11-29.md)。
+
+- 规模：181 文件 / 66,314 行 → 219 文件 / 66,741 行（增量为中文头注释）。
+- 门禁：`just dev`、`just test`、`just arch-check`、`just selfhost-native`
+  全绿（1m54s，固定点 + 127/127）；未滚种子。
+- 文档：模块职责/架构设计/README/编码规范/方案/README 已同步。
+
+
+## 2026-11-29：架构降熵与规范化 P0（架构守卫 + 目录归一）
+
+**结果**：新增 `tools/arch-audit.py` + 自测与 `just arch-report`/`just arch-check`
+（接入 `just test`）；`compiler/build/proj`→`compiler/proj`、
+`compiler/build/cache`→`compiler/cache`，20 个模块目录与模块名一一对应。
+修复 `proj` 测试头空格与 `link_inputs` 长 PATH 假设；删除空 `builtin` 函数、
+未使用 `check.ct_types_sync`，`main` 的 23 个仅模块内 `pub` 降私有。
+记录：[01-finished/yh-架构降熵与规范化P0-2026-11-29.md](01-finished/yh-架构降熵与规范化P0-2026-11-29.md)；
+方案：[02-plan/yh-架构降熵与规范化-2026-11-29.md](02-plan/yh-架构降熵与规范化-2026-11-29.md)。
+
+- 起点基线：20 模块 / 181 文件 / 66,322 行 / 110 边 / 0 环 / 285 未用 pub / 221 全局 let / 15 超大文件。
+- 门禁：`just dev`、`just test`、`just arch-check`、`just selfhost-native` 全绿
+  （固定点 + 127/127 项目用例；未滚种子）。
+- 文档：架构设计/模块职责/README/编码规范/缓存设计/architecture 图/AGENTS 已同步。
+
 2026-11-06 清理：此前文件里残留 2026-09-27 ～ 2026-10-21 的 381 条归档副本
 （2026-10-24 首次归档只复制未从 finish.md 删除），已删除；并补齐 2026-10-22 残留与
 2026-10-26 ～ 2026-11-03 批次的迁移，见归档文件的「2026-11-06 迁入」段。

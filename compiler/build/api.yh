@@ -6,7 +6,6 @@ import support
 import table
 import proj
 import link
-import hash
 import ir
 import token
 import lex
@@ -58,7 +57,7 @@ const JOB_CHECK int = 1
 const JOB_TEST int = 2
 
 // BuildCtx：一次构建的进程级会话状态。
-pub struct BuildCtx {
+struct BuildCtx {
     argv0 *char // 编译器自身 argv[0]（子进程再入与指纹用）
     iface_suffix *char // 本轮接口后缀（.s.i/.s.ct 之外的文件名尾缀）
     compiler_identity [32]u8 // 编译器二进制 SHA-256（内容身份，参与模块键）
@@ -75,28 +74,13 @@ pub struct BuildCtx {
     dep_base int            // 本模块接口加载前 c_mod_n 基线
 }
 
-pub struct LLVMEmitResult {
+struct LLVMEmitResult {
     emitted int
     text_length int
 }
 
-// —— 解析结果表（进程内一次构建共用，不释放） ——
-pub struct TomlVal {
-    key_off int        // 键名池偏移
-    key_len int
-    kind int           // 1=字符串 2=内联表 3=整数 4=字符串数组
-    sval_off int       // 字符串值池偏移（kind==1）
-    sval_len int
-    ival int           // 整数值（kind==3）
-    path_off int       // 内联表内 path 键的值池偏移（kind==2，-1 无）
-    path_len int
-    arr_first int      // 全局字符串数组元素表起点（kind==4）
-    arr_count int
-    line int           // 键所在行（1 基）
-}
-
 // bc：构建会话上下文的唯一入口。
-pub fn bc() *BuildCtx {
+fn bc() *BuildCtx {
     return &g_build_ctx
 }
 
@@ -192,7 +176,7 @@ pub fn mb_resolve_self_path() int {
 
 // mb_schedule_modules：同项目构建锁保护下的调度入口。
 // 锁只串行化同一项目；不同项目仍可并行。锁不可用时按原流程继续。
-pub fn mb_schedule_modules(count int, root_off int, root_len int,
+fn mb_schedule_modules(count int, root_off int, root_len int,
     build_off int, build_len int) int {
     if (count <= 0 || support.session().check_only != 0) {
         return mb_schedule_modules_locked(count, root_off, root_len,
@@ -203,471 +187,6 @@ pub fn mb_schedule_modules(count int, root_off int, root_len int,
         build_off, build_len)
     mb_project_unlock(lock_fd)
     return rc
-}
-
-// mb_cache_info：打印根、开关、大小与条目数；0 = 成功。
-pub fn mb_cache_info() int {
-    mb_cache_init()
-    let store *cache.CacheStore = &bc().cache_store
-    let root *char = support.arr_cstr(&store.root[0])
-    if (cache.store_enabled(store) == 0) {
-        admin_out("YH_CACHE: disabled")
-        return 0
-    }
-    let actions list.List = list.make(sizeof(CacheFile).to_type(u64))
-    admin_list_dir(store, "v1/actions", &actions)
-    let outs list.List = list.make(sizeof(CacheFile).to_type(u64))
-    admin_list_dir(store, "v1/outputs", &outs)
-    let action_count int = actions.count.to_type(int)
-    let out_count int = outs.count.to_type(int)
-    let total u64 = admin_sum_size(&outs) + admin_sum_size(&actions)
-    let buf [cache.CACHE_ROOT_MAX + 512]u8
-    let n int = 0
-    n = support.append_str(&buf[0], n, "YH_CACHE: ")
-    n = support.append_str(&buf[0], n, root)
-    n = support.append_str(&buf[0], n, "\nactions: ")
-    n = support.append_int(&buf[0], n, action_count)
-    n = support.append_str(&buf[0], n, "\noutputs: ")
-    n = support.append_int(&buf[0], n, out_count)
-    n = support.append_str(&buf[0], n, "\nsize: ")
-    n = admin_byte_text(&buf[0], n, total)
-    n = support.append_str(&buf[0], n, "\nmax: ")
-    n = admin_byte_text(&buf[0], n, store.max_size)
-    buf[n] = 0
-    admin_out(support.arr_cstr(&buf[0]))
-    list.release(&actions)
-    list.release(&outs)
-    return 0
-}
-
-// mb_cache_clean：清空 actions/outputs/tmp，保留目录与 lock。
-pub fn mb_cache_clean() int {
-    mb_cache_init()
-    let store *cache.CacheStore = &bc().cache_store
-    if (cache.store_enabled(store) == 0) {
-        admin_out("YH_CACHE: disabled")
-        return 0
-    }
-    let lock_fd int = cache.store_begin_write(store)
-    if (lock_fd < 0) {
-        admin_out("YH_CACHE: 无法取得写锁")
-        return 1
-    }
-    admin_unlink_dir(store, "v1/actions")
-    admin_unlink_dir(store, "v1/outputs")
-    admin_unlink_dir(store, "v1/tmp")
-    cache.store_end_write(lock_fd)
-    admin_out("YH_CACHE: clean 完成")
-    return 0
-}
-
-// mb_cache_trim：按 mtime 从旧到新删除未被 action 引用的 output，直到 <= 上限。
-pub fn mb_cache_trim() int {
-    mb_cache_init()
-    let store *cache.CacheStore = &bc().cache_store
-    if (cache.store_enabled(store) == 0) {
-        admin_out("YH_CACHE: disabled")
-        return 0
-    }
-    let lock_fd int = cache.store_begin_write(store)
-    if (lock_fd < 0) {
-        admin_out("YH_CACHE: 无法取得写锁")
-        return 1
-    }
-    let outs list.List = list.make(sizeof(CacheFile).to_type(u64))
-    admin_list_dir(store, "v1/outputs", &outs)
-    let count int = outs.count.to_type(int)
-    let outs_base *CacheFile = list.first(&outs).to_type(*CacheFile)
-    let total u64 = admin_sum_size(&outs)
-    if (total <= store.max_size) {
-        let buf [512]u8
-        let n int = 0
-        n = support.append_str(&buf[0], n, "YH_CACHE: 已在上限内，")
-        n = admin_byte_text(&buf[0], n, total)
-        buf[n] = 0
-        admin_out(support.arr_cstr(&buf[0]))
-        list.release(&outs)
-        cache.store_end_write(lock_fd)
-        return 0
-    }
-    let refs IdSet
-    let probe_actions list.List = list.make(sizeof(CacheFile).to_type(u64))
-    admin_list_dir(store, "v1/actions", &probe_actions)
-    let probe_count int = probe_actions.count.to_type(int)
-    list.release(&probe_actions)
-    if (idset_init(&refs, probe_count * 16) != 0
-        || admin_collect_refs(store, &refs) != 0) {
-        idset_release(&refs)
-        list.release(&outs)
-        cache.store_end_write(lock_fd)
-        admin_out("YH_CACHE: 引用集分配失败，放弃 trim")
-        return 1
-    }
-    // 按 mtime 插入排序（旧在前）；trim 是低频运维命令，不用引入排序库。
-    let i int = 1
-    for i < count {
-        let current CacheFile = outs_base[i]
-        let j int = i
-        for j > 0 && outs_base[j - 1].mtime > current.mtime {
-            outs_base[j] = outs_base[j - 1]
-            j -= 1
-        }
-        outs_base[j] = current
-        i += 1
-    }
-    let removed u64 = 0
-    let removed_count int = 0
-    i = 0
-    for i < count && total > store.max_size {
-        if (idset_has(&refs, &outs_base[i].name[0]) == 0) {
-            let path [cache.CACHE_ROOT_MAX + 256]u8
-            if (admin_join(support.arr_cstr(&store.root[0]), "v1/outputs",
-                    &outs_base[i].name[0], cache.CACHE_ID_HEX, &path[0],
-                    cache.CACHE_ROOT_MAX + 256) == 0) {
-                unlink(support.arr_cstr(&path[0]))
-                if (total >= outs_base[i].size) {
-                    total -= outs_base[i].size
-                } else {
-                    total = 0
-                }
-                removed += outs_base[i].size
-                removed_count += 1
-            }
-        }
-        i += 1
-    }
-    let buf [512]u8
-    let n int = 0
-    n = support.append_str(&buf[0], n, "YH_CACHE: trim 删除 ")
-    n = support.append_int(&buf[0], n, removed_count)
-    n = support.append_str(&buf[0], n, " 个 output，")
-    n = admin_byte_text(&buf[0], n, removed)
-    n = support.append_str(&buf[0], n, "，剩余 ")
-    n = admin_byte_text(&buf[0], n, total)
-    buf[n] = 0
-    admin_out(support.arr_cstr(&buf[0]))
-    idset_release(&refs)
-    list.release(&outs)
-    cache.store_end_write(lock_fd)
-    return total > store.max_size ? 1 : 0
-}
-
-// mb_cache_verify：全量检查 action 编码、OutputID 内容与孤儿 output。
-pub fn mb_cache_verify() int {
-    mb_cache_init()
-    let store *cache.CacheStore = &bc().cache_store
-    if (cache.store_enabled(store) == 0) {
-        admin_out("YH_CACHE: disabled")
-        return 0
-    }
-    let actions list.List = list.make(sizeof(CacheFile).to_type(u64))
-    admin_list_dir(store, "v1/actions", &actions)
-    let action_count int = actions.count.to_type(int)
-    let actions_base *CacheFile = list.first(&actions).to_type(*CacheFile)
-    let refs IdSet
-    if (idset_init(&refs, action_count * 16) != 0) {
-        list.release(&actions)
-        admin_out("YH_CACHE: verify 引用集分配失败")
-        return 1
-    }
-    let bad_actions int = 0
-    let missing int = 0
-    let corrupt int = 0
-    let checked int = 0
-    let i int = 0
-    for i < action_count {
-        let action_id [cache.CACHE_ID_SIZE]u8
-        if (cache.id_parse_hex(support.arr_cstr(&actions_base[i].name[0]),
-                &action_id[0]) != 0) {
-            bad_actions += 1
-            i += 1
-            continue
-        }
-        let entries [cache.CACHE_ACTION_MAX_ENTRIES]cache.CacheEntry
-        let count int = 0
-        if (cache.store_action_get(store, &action_id[0], &entries[0],
-                cache.CACHE_ACTION_MAX_ENTRIES, &count) != 1) {
-            bad_actions += 1
-            i += 1
-            continue
-        }
-        let j int = 0
-        for j < count {
-            if (idset_add(&refs, &entries[j].id[0]) != 0) {
-                bad_actions += 1
-            }
-            let path [cache.CACHE_ROOT_MAX + 256]u8
-            if (cache.store_output_path(store, &entries[j].id[0], &path[0],
-                    cache.CACHE_ROOT_MAX + 256) != 0) {
-                missing += 1
-            } else {
-                let digest [cache.CACHE_ID_SIZE]u8
-                if (hash.sha256_file(support.arr_cstr(&path[0]), &digest[0]) != 0) {
-                    missing += 1
-                } else {
-                    checked += 1
-                    let k int = 0
-                    let same int = 1
-                    for k < cache.CACHE_ID_SIZE {
-                        if (digest[k] != entries[j].id[k]) { same = 0 }
-                        k += 1
-                    }
-                    if (same == 0) { corrupt += 1 }
-                }
-            }
-            j += 1
-        }
-        i += 1
-    }
-    let outs list.List = list.make(sizeof(CacheFile).to_type(u64))
-    admin_list_dir(store, "v1/outputs", &outs)
-    let out_count int = outs.count.to_type(int)
-    let outs_base *CacheFile = list.first(&outs).to_type(*CacheFile)
-    let orphan int = 0
-    i = 0
-    for i < out_count {
-        let id [cache.CACHE_ID_SIZE]u8
-        if (cache.id_parse_hex(support.arr_cstr(&outs_base[i].name[0]), &id[0]) == 0
-            && idset_has(&refs, &id[0]) == 0) {
-            orphan += 1
-        }
-        i += 1
-    }
-    let buf [512]u8
-    let n int = 0
-    n = support.append_str(&buf[0], n, "YH_CACHE: actions=")
-    n = support.append_int(&buf[0], n, action_count)
-    n = support.append_str(&buf[0], n, " bad=")
-    n = support.append_int(&buf[0], n, bad_actions)
-    n = support.append_str(&buf[0], n, " outputs=")
-    n = support.append_int(&buf[0], n, out_count)
-    n = support.append_str(&buf[0], n, " checked=")
-    n = support.append_int(&buf[0], n, checked)
-    n = support.append_str(&buf[0], n, " missing=")
-    n = support.append_int(&buf[0], n, missing)
-    n = support.append_str(&buf[0], n, " corrupt=")
-    n = support.append_int(&buf[0], n, corrupt)
-    n = support.append_str(&buf[0], n, " orphan=")
-    n = support.append_int(&buf[0], n, orphan)
-    buf[n] = 0
-    admin_out(support.arr_cstr(&buf[0]))
-    idset_release(&refs)
-    list.release(&actions)
-    list.release(&outs)
-    return (bad_actions + missing + corrupt + orphan) == 0 ? 0 : 1
-}
-
-// mb_cache_command：分派 yh cache <action>；缺省 info，未知动作返回 2。
-pub fn mb_cache_command(action *char) int {
-    if (action == 0 || action[0] == 0 || support.cstr_eq(action, "info") != 0) {
-        return mb_cache_info()
-    }
-    if (support.cstr_eq(action, "clean") != 0) { return mb_cache_clean() }
-    if (support.cstr_eq(action, "trim") != 0) { return mb_cache_trim() }
-    if (support.cstr_eq(action, "verify") != 0) { return mb_cache_verify() }
-    errors.fail("未知 cache 动作（可用: info、clean、trim、verify）")
-    return 2
-}
-
-// mb_cache_debug_action：YH_CACHE_DEBUG 下输出标签 + ActionID（64 hex）。
-pub fn mb_cache_debug_action(label *char, action_id *u8) void {
-    if (bc().cache_debug == 0 || action_id == 0) { return }
-    let hex [cache.CACHE_ID_TEXT]u8
-    if (hash.sha256_hex(action_id, &hex[0]) != 0) { return }
-    printf("[cache] %s %s\n", label, support.arr_cstr(&hex[0]))
-}
-
-// mb_cache_init：初始化全局缓存根；失败或 off 只关闭缓存，不影响构建。
-// 生产 build 在调度开始时调用一次；check/test 模式直接关闭。
-pub fn mb_cache_init() void {
-    let store *cache.CacheStore = &bc().cache_store
-    cache.store_bind((&bc().cache_store).to_type(*void))
-    let debug_off int = -1
-    let debug_len int = 0
-    if (proj.env_fetch("YH_CACHE_DEBUG", &debug_off, &debug_len) == 0
-        && debug_len > 0) {
-        let first char = proj.pool_str(debug_off)[0]
-        if (first != '0' && first != 'n' && first != 'N'
-            && first != 'f' && first != 'F') {
-            bc().cache_debug = 1
-        }
-    }
-    if (support.session().check_only != 0 || support.session().test_mode != 0) {
-        cache.store_disable(store)
-        return
-    }
-    let root [cache.CACHE_ROOT_MAX]u8
-    let off int = -1
-    let olen int = 0
-    if (proj.env_fetch("YH_CACHE", &off, &olen) != 0) {
-        cache.store_disable(store)
-        return
-    }
-    let enabled int = 1
-    if (olen > 0) {
-        let value *char = proj.pool_str(off)
-        if (support.cstr_eq(value, "off") != 0) {
-            cache.store_disable(store)
-            return
-        }
-        if (olen + 1 > cache.CACHE_ROOT_MAX) {
-            cache.store_disable(store)
-            return
-        }
-        let i int = 0
-        for i < olen {
-            root[i] = support.pool_ctx().data[off + i]
-            i += 1
-        }
-        root[olen] = 0
-    } else if (mb_cache_default_root(&root[0], cache.CACHE_ROOT_MAX) != 0) {
-        cache.store_disable(store)
-        return
-    }
-    let max_size u64 = CACHE_DEFAULT_MAX
-    let max_off int = -1
-    let max_len int = 0
-    if (proj.env_fetch("YH_CACHE_MAX_SIZE", &max_off, &max_len) == 0
-        && max_len > 0) {
-        let parsed u64 = 0
-        if (cache.store_parse_size(proj.pool_str(max_off), &parsed) == 0) {
-            max_size = parsed
-        }
-    }
-    if (cache.store_init(store, support.arr_cstr(&root[0]), enabled, max_size) != 0) {
-        cache.store_disable(store)
-        return
-    }
-    // 目录必须存在；任何一步失败都关闭缓存，保持“miss 安全”。
-    if (link.cmd_mkdirs(support.arr_cstr(&root[0])) != 0) {
-        cache.store_disable(store)
-        return
-    }
-    let dirs [4]*char
-    dirs[0] = "v1"
-    dirs[1] = "v1/actions"
-    dirs[2] = "v1/outputs"
-    dirs[3] = "v1/tmp"
-    let i int = 0
-    for i < 4 {
-        let path [cache.CACHE_ROOT_MAX + 64]u8
-        if (mb_cache_join(&path[0], cache.CACHE_ROOT_MAX + 64,
-                support.arr_cstr(&root[0]), dirs[i]) != 0
-            || link.cmd_mkdirs(support.arr_cstr(&path[0])) != 0) {
-            cache.store_disable(store)
-            return
-        }
-        i += 1
-    }
-    let lock_path [cache.CACHE_ROOT_MAX + 64]u8
-    if (mb_cache_join(&lock_path[0], cache.CACHE_ROOT_MAX + 64,
-            support.arr_cstr(&root[0]), "v1/lock") == 0) {
-        let fd int = proj.open_out(support.arr_cstr(&lock_path[0]))
-        if (fd >= 0) { close(fd) }
-    }
-}
-
-// mb_cache_publish_module：把模块三个产物发布到全局 outputs/actions。
-// 失败只记 miss；调用方不把缓存写失败当成构建失败。
-pub fn mb_cache_publish_module(m int, build_off int, build_len int,
-    action_id *u8, object_id *u8, iface_id *u8, ct_id *u8) int {
-    let store *cache.CacheStore = &bc().cache_store
-    if (cache.store_enabled(store) == 0) { return 0 }
-    let entries [3]cache.CacheEntry
-    let object_path [1200]u8
-    let iface_path [1200]u8
-    let ct_path [1200]u8
-    if (mb_module_path(m, build_off, build_len, "obj", ".o",
-            &object_path[0], 1200) != 0
-        || mb_module_path(m, build_off, build_len, "iface", ".s.i",
-            &iface_path[0], 1200) != 0
-        || mb_module_path(m, build_off, build_len, "iface", ".s.ct",
-            &ct_path[0], 1200) != 0) { return -1 }
-    entries[0].role = cache.OUTPUT_OBJECT
-    entries[1].role = cache.OUTPUT_IFACE
-    entries[2].role = cache.OUTPUT_CT_IFACE
-    let sizes [3]u64
-    if (cache.store_put_file(store, support.arr_cstr(&object_path[0]),
-            &entries[0].id[0], &sizes[0]) != 0
-        || cache.store_put_file(store, support.arr_cstr(&iface_path[0]),
-            &entries[1].id[0], &sizes[1]) != 0
-        || cache.store_put_file(store, support.arr_cstr(&ct_path[0]),
-            &entries[2].id[0], &sizes[2]) != 0) {
-        return -1
-    }
-    entries[0].size = sizes[0]
-    entries[1].size = sizes[1]
-    entries[2].size = sizes[2]
-    // 公布的 OutputID 必须与本地 manifest 记录的一致；不一致说明产物在
-    // 提交窗口内被替换，宁可放弃本次全局写入，也不留下错配的 action。
-    let i int = 0
-    for i < cache.CACHE_ID_SIZE {
-        if (entries[0].id[i] != object_id[i]
-            || entries[1].id[i] != iface_id[i]
-            || entries[2].id[i] != ct_id[i]) { return -1 }
-        i += 1
-    }
-    return cache.store_action_put(store, action_id, &entries[0], 3)
-}
-
-// mb_cache_lookup_module：按模块 ActionID 查全局 action，命中则物化输出并
-// 补写本地 manifest。1 = 命中，0 = miss/已禁用，-1 = 本地写失败。
-pub fn mb_cache_lookup_module(m int, build_off int, build_len int,
-    action_id *u8) int {
-    let store *cache.CacheStore = &bc().cache_store
-    if (cache.store_enabled(store) == 0) {
-        mb_cache_debug_action("module global disabled", action_id)
-        return 0
-    }
-    // 显式请求 .ll/.s 时必须让 worker 补审阅产物，不能直接全局命中。
-    if (proj.cfg().emit_kind != 0 || proj.cfg().emit_asm != 0) {
-        mb_cache_debug_action("module global skip (emit artifacts)", action_id)
-        return 0
-    }
-    let entries [8]cache.CacheEntry
-    let count int = 0
-    if (cache.store_action_get(store, action_id, &entries[0], 8, &count) != 1) {
-        mb_cache_debug_action("module global miss (action absent/corrupt)", action_id)
-        return 0
-    }
-    let object_i int = -1
-    let iface_i int = -1
-    let ct_i int = -1
-    let i int = 0
-    for i < count {
-        if (entries[i].role == cache.OUTPUT_OBJECT) { object_i = i }
-        if (entries[i].role == cache.OUTPUT_IFACE) { iface_i = i }
-        if (entries[i].role == cache.OUTPUT_CT_IFACE) { ct_i = i }
-        i += 1
-    }
-    if (object_i < 0 || iface_i < 0 || ct_i < 0) {
-        mb_cache_debug_action("module global miss (role missing)", action_id)
-        return 0
-    }
-    let object_path [1200]u8
-    let iface_path [1200]u8
-    let ct_path [1200]u8
-    if (mb_module_path(m, build_off, build_len, "obj", ".o",
-            &object_path[0], 1200) != 0
-        || mb_module_path(m, build_off, build_len, "iface", ".s.i",
-            &iface_path[0], 1200) != 0
-        || mb_module_path(m, build_off, build_len, "iface", ".s.ct",
-            &ct_path[0], 1200) != 0) { return 0 }
-    if (cache.store_get_file(store, &entries[object_i].id[0],
-            support.arr_cstr(&object_path[0])) != 1
-        || cache.store_get_file(store, &entries[iface_i].id[0],
-            support.arr_cstr(&iface_path[0])) != 1
-        || cache.store_get_file(store, &entries[ct_i].id[0],
-            support.arr_cstr(&ct_path[0])) != 1) {
-        mb_cache_debug_action("module global miss (output corrupt/missing)", action_id)
-        return 0
-    }
-    if (mb_manifest_write(m, build_off, build_len, action_id,
-            &entries[object_i].id[0], &entries[iface_i].id[0],
-            &entries[ct_i].id[0]) != 0) {
-        return -1
-    }
-    return 1
 }
 
 // llvm_check_single_file：单文件受检前端共用入口（LA1b）。
@@ -883,54 +402,9 @@ pub fn mb_intern_arg(s *char, olen *int) int {
     return support.tml_intern_str(s.to_type(*u8), 0, sl)
 }
 
-// load_stdlib：装载 YH_STDLIB 指定的标准库项目。
-// YH_STDLIB 非空时优先且失败不回退；为空/未设置时按可执行文件附近布局
-// 查找默认标准库（仓库 <root>/libs、bin 种子相邻 libs 或安装 share/yh/libs）。
-pub fn load_stdlib() int {
-    let c_off int = 0
-    let c_len int = 0
-    if (proj.ctx().stdlib >= 0) {
-        return 0
-    }
-    let off int = -1
-    let olen int = 0
-    if (proj.env_fetch("YH_STDLIB", &off, &olen) < 0) {
-        return -1
-    }
-    if (olen == 0) {
-        return mb_load_default_stdlib()
-    }
-    if (proj.canon(0, 0, proj.pool_str(off), &c_off, &c_len) != 0) {
-        return -1
-    }
-    let s int = load_project(c_off, c_len)
-    if (s < 0) {
-        return -1
-    }
-    proj.ctx().stdlib = s
-    return 0
-}
-
-// pj_topo_multi：库模式——从项目每个模块出发收集依赖序。
-pub fn pj_topo_multi(pj int) int {
-    if (pj_topo(proj.pproj_mod_at(pj, 0)) < 0) {
-        return -1
-    }
-    let i int = 1
-    for i < proj.pproj_mod_count(pj) {
-        if (proj.mark_at(proj.pproj_mod_at(pj, i)) != 2) {
-            if (pj_dfs(proj.pproj_mod_at(pj, i)) != 0) {
-                return -1
-            }
-        }
-        i += 1
-    }
-    return proj.order_count()
-}
-
 // mb_select_links：把 cli 解析出的 --link 组名登记进链接选择表。
 // 调用方已先 link.li_select_reset()；0 成功、2 组名非法、-1 内部失败。
-pub fn mb_select_links(links []*char) int {
+fn mb_select_links(links []*char) int {
     let i int = 0
     for i < len(links) {
         let link_arg *char = links[i]
@@ -938,7 +412,7 @@ pub fn mb_select_links(links []*char) int {
         for link_arg[ll] != 0 { ll += 1 }
         let lo int = support.tml_intern_str(link_arg.to_type(*u8), 0, ll)
         if (lo < 0) { return -1 }
-        if (pl_group_name_ok(lo, ll) == 0) {
+        if (proj.pl_group_name_ok(lo, ll) == 0) {
             errors.fail("--link 组名只能包含字母、数字、_、-")
             return 2
         }
@@ -994,7 +468,7 @@ pub fn cmd_build(out_path *char, module_arg *char, has_module int, links []*char
     if (pj < 0) {
         return 1
     }
-    if (pj_bind_imports() != 0) {
+    if (proj.pj_bind_imports() != 0) {
         return 1
     }
     // 构建根：显式模块参数 > 名为 main 的入口模块 > 库模式
@@ -1022,12 +496,12 @@ pub fn cmd_build(out_path *char, module_arg *char, has_module int, links []*char
     // topo（依赖序）
     let count int = 0
     if (rootmod >= 0) {
-        count = pj_topo(rootmod)
+        count = proj.pj_topo(rootmod)
         if (count < 0) {
             return 1
         }
     } else {
-        count = pj_topo_multi(pj)
+        count = proj.pj_topo_multi(pj)
         if (count < 0) {
             return 1
         }
@@ -1049,9 +523,9 @@ pub fn cmd_build(out_path *char, module_arg *char, has_module int, links []*char
     }
     if (support.session().check_only != 0) {
         mb_check_clear_ifaces(build_off, build_len, count)
-        pj_out_s("检查通过: ")
-        pj_out_np(proj.proj_at(pj).name_off, proj.proj_at(pj).name_len)
-        pj_out_s("\n")
+        support.out_s("检查通过: ")
+        support.out_np(proj.proj_at(pj).name_off, proj.proj_at(pj).name_len)
+        support.out_s("\n")
         return 0
     }
     // 链接（有入口时）
@@ -1072,14 +546,14 @@ pub fn cmd_build(out_path *char, module_arg *char, has_module int, links []*char
         if (link.mb_link(support.arr_cstr(outbuf), build_off, build_len, count, pj) != 0) {
             return 1
         }
-        pj_out_s("构建完成: ")
-        pj_out_s(support.arr_cstr(outbuf))
-        pj_out_s("\n")
+        support.out_s("构建完成: ")
+        support.out_s(support.arr_cstr(outbuf))
+        support.out_s("\n")
         return 0
     }
-    pj_out_s("库构建完成（模块对象与接口在 ")
-    pj_out_np(build_off, build_len)
-    pj_out_s("）\n")
+    support.out_s("库构建完成（模块对象与接口在 ")
+    support.out_np(build_off, build_len)
+    support.out_s("）\n")
     return 0
 }
 
@@ -1115,11 +589,11 @@ pub fn cmd_run(links []*char) int {
     if (pj_entry_mod(pj) < 0) {
         return errors.fail("库项目没有入口，无法 run（需要一个 module main;）")
     }
-    if (pj_bind_imports() != 0) {
+    if (proj.pj_bind_imports() != 0) {
         return 1
     }
     let rootmod int = pj_entry_mod(pj)
-    let count int = pj_topo(rootmod)
+    let count int = proj.pj_topo(rootmod)
     if (count < 0) {
         return 1
     }
@@ -1177,7 +651,7 @@ pub fn mb_print_contracts() int {
     n = support.append_int(&buf[0], n, ir.IR_MODULE_SERIAL_VERSION)
     n = support.append_byte(&buf[0], n, '\n')
     buf[n] = 0
-    pj_out_s(support.arr_cstr(&buf[0]))
+    support.out_s(support.arr_cstr(&buf[0]))
     return 0
 }
 
@@ -1192,14 +666,14 @@ pub fn mb_print_version(quiet int) int {
     if (pj < 0) {
         return 1
     }
-    pj_out_np(proj.proj_at(pj).name_off, proj.proj_at(pj).name_len)
+    support.out_np(proj.proj_at(pj).name_off, proj.proj_at(pj).name_len)
     if (proj.proj_at(pj).ver_off >= 0) {
-        pj_out_s(" ")
-        pj_out_np(proj.proj_at(pj).ver_off, proj.proj_at(pj).ver_len)
+        support.out_s(" ")
+        support.out_np(proj.proj_at(pj).ver_off, proj.proj_at(pj).ver_len)
     } else {
-        pj_out_s(" (未声明 version)")
+        support.out_s(" (未声明 version)")
     }
-    pj_out_s("\n")
+    support.out_s("\n")
     return 0
 }
 
@@ -1236,7 +710,7 @@ pub fn mb_parse_hex(text *char, value *u64) int {
 }
 
 // mb_mkdir：确保构建目录存在。
-pub fn mb_mkdir(dir *char) int {
+fn mb_mkdir(dir *char) int {
     // 建 .build 七子目录（asm/obj/iface/manifest/ir/llvm/index）
     let subs [7]*char
     subs[0] = "asm"
@@ -1262,6 +736,14 @@ pub fn mb_mkdir(dir *char) int {
         k += 1
     }
     return 0
+}
+
+// mb_build_modules：测试/库构建共用的「建目录 + 调度模块」一步入口。
+// 0 = 全部模块成功；-1 = 建目录或调度失败（诊断已输出）。
+pub fn mb_build_modules(dir *char, count int, root_off int, root_len int,
+    build_off int, build_len int) int {
+    if (mb_mkdir(dir) != 0) { return -1 }
+    return mb_schedule_modules(count, root_off, root_len, build_off, build_len)
 }
 
 // mb_restore_front_file：将当前解析器切换到项目索引时保存的只读快照。
@@ -1332,11 +814,11 @@ pub fn mb_emit_module(mod_off int, mod_len int, prov_off int, prov_len int,
         // 独立子进程必须显式把它加进索引，否则「模块不在索引中」。
         if (pj_index_file(extra, pj) != 0) { return -1 }
     }
-    if (pj_bind_imports() != 0) {
+    if (proj.pj_bind_imports() != 0) {
         return -1
     }
     let rootmod int = pj_entry_mod(main_proj)
-    let order_n int = rootmod >= 0 ? pj_topo(rootmod) : pj_topo_multi(main_proj)
+    let order_n int = rootmod >= 0 ? proj.pj_topo(rootmod) : proj.pj_topo_multi(main_proj)
     if (order_n < 0) {
         return -1
     }
@@ -1364,768 +846,12 @@ pub fn mb_emit_module(mod_off int, mod_len int, prov_off int, prov_len int,
 @[extern] fn getppid() int
 
 // mb_worker_parent_set：子进程入口记录父 pid（fork 后、开始编译前调用一次）。
-pub fn mb_worker_parent_set() void { mb_worker_parent = getppid() }
-
-// pj_root_key：把项目根规范成**真实绝对路径**并作为项目身份返回。
-//
-// 背景（2026-11-15 的 libs 重复装载）：项目身份原先按根路径字节比较，「同一个
-// 目录的两种拼写」被登记成两个项目——标准库自动发现给绝对路径、清单依赖给相对
-// 路径，同一棵 libs 树扫描两次；两个项目读到同一个 project.name，模块产物标签与
-// 符号后缀相同，同一个 `.o` 进链接两次（ld.lld 报 duplicate symbol）。
-//
-// 做法：`link.realpath`（相对按 cwd 解析、消 symlink、绝对化）→ `proj.canon`
-// （统一 '/'、折叠 "."/".."、合并多余斜杠）→ 入池。realpath 失败（路径不存在）
-// 时保留原拼写，让后续「找不到 project.toml」照旧报错。
-//
-// 为什么调用写在 `link` 而不是 `proj`：`link` 已经声明了 `realpath`（Windows 端由
-// compiler/llvm/windows_shim.c 的 GetFullPathNameA 提供）。`proj` 是纯逻辑模块，
-// 不引用 libc 符号——gen-split / ctfacts 这类「拷真实模块子集」的夹具不链接 yh 的
-// Windows shim，`proj` 一旦引用 realpath 就会在 Windows 上链接失败（0.0.16-rc.1 实测）。
-pub fn pj_root_key(root_off int, root_len int, out_off *int, out_len *int) int {
-    out_off[0] = root_off
-    out_len[0] = root_len
-    let real [4096]u8
-    if (link.realpath(proj.pool_str(root_off), (&real[0]).to_type(*char)) == 0) {
-        return 0
-    }
-    let n int = 0
-    for n < 4095 && real[n] != 0 {
-        n += 1
-    }
-    if (n <= 0 || n >= 1023) {
-        return 0
-    }
-    return proj.canon(0, 0, (&real[0]).to_type(*char), out_off, out_len)
-}
-
-// pj_load_root：装载**命令根项目**——根身份先规范化，再登记 + 装载。
-// 两步必须用同一份规范身份：`proj.is_root_project` 按字节比较，若 set_root_project
-// 记的是原始拼写、load_project 存的是规范路径，根项目会被当成依赖项目，
-// 优化级（module_opt_level）与 [link] 组（pl_load_link_config 的 is_root）都会选错。
-pub fn pj_load_root(root_off int, root_len int) int {
-    let k_off int = root_off
-    let k_len int = root_len
-    if (pj_root_key(root_off, root_len, &k_off, &k_len) != 0) {
-        return -1
-    }
-    proj.set_root_project(k_off, k_len)
-    return load_project(k_off, k_len)
-}
-
-// load_project：装载项目（含其依赖），返回项目下标；失败返回 -1。
-// 入口先做一次**身份规范化**：root 可能是相对拼写（cwd 派生）或绝对拼写
-// （标准库自动发现给的是 `<bin>/../libs`）。`find_project_root` 按字节判重，
-// 两种拼写会被当成两个项目——模块产物标签与符号后缀完全一样，同一个 `.o`
-// 进链接两次（见 pj_root_key 的注释）。此后函数体内一律用规范路径。
-pub fn load_project(raw_off int, raw_len int) int {
-    let root_off int = raw_off
-    let root_len int = raw_len
-    if (pj_root_key(raw_off, raw_len, &root_off, &root_len) != 0) {
-        return -1
-    }
-    let c_off int = 0
-    let c_len int = 0
-    // 依赖环 / 重复装载
-    let known int = proj.find_project_root(root_off, root_len)
-    if (known >= 0) {
-        if (proj.project_state(known) == 1) {
-            proj.diag(root_off, 0, "依赖环：项目正在装载中")
-            return -1
-        }
-        return known
-    }
-    let me int = proj.add_project(root_off, root_len)
-    if (me < 0) {
-        return -1
-    }
-    let is_root int = proj.is_root_project(root_off, root_len)
-    proj.set_project_state(me, 1)
-    // 读清单
-    let mpath [1024]u8
-    let mn int = 0
-    mn = support.append_str(mpath, mn, proj.pool_str(root_off))
-    mn = support.append_str(mpath, mn, "/project.toml")
-    mpath[mn] = 0
-    if (support.read_source(support.arr_cstr(mpath)) != 0) {
-        return -1
-    }
-    t_src = support.src_ctx().data
-    t_len = support.src_ctx().length
-    t_pos = 0
-    t_line = 1
-    t_file = support.arr_cstr(mpath)
-    if (tml_parse() != 0) {
-        return -1
-    }
-    // schema：[project]
-    let sec int = toml_find_sec("project")
-    if (sec < 0) {
-        return proj.diag(root_off, 1, "缺少 [project] 节")
-    }
-    let so int = 0
-    let sl int = 0
-    let got int = toml_sec_str(sec, "name", &so, &sl)
-    if (got < 0) {
-        return -1
-    }
-    if (got == 0 || sl == 0) {
-        return proj.diag(root_off, tml_sec_at(sec).line, "project.name 必填且非空")
-    }
-    // name 必须是标识符：产物名与接口 tag 都由它派生，不允许分隔符
-    let nb0 u8 = support.pool_ctx().data[so]
-    if (!((nb0 >= 'a' && nb0 <= 'z') || (nb0 >= 'A' && nb0 <= 'Z') || nb0 == '_')) {
-        return proj.diag(root_off, tml_sec_at(sec).line,
-            "project.name 必须是标识符（字母或下划线开头）")
-    }
-    let nk int = 0
-    for nk < sl {
-        let cb u8 = support.pool_ctx().data[so + nk]
-        if (!((cb >= 'a' && cb <= 'z') || (cb >= 'A' && cb <= 'Z')
-            || (cb >= '0' && cb <= '9') || cb == '_')) {
-            return proj.diag(root_off, tml_sec_at(sec).line,
-                "project.name 只能是字母、数字与下划线")
-        }
-        nk += 1
-    }
-    proj.proj_at(me).name_off = so
-    proj.proj_at(me).name_len = sl
-    // source（默认 src）
-    got = toml_sec_str(sec, "source", &so, &sl)
-    if (got < 0) {
-        return -1
-    }
-    let srcname *char = "src"
-    if (got == 1) {
-        srcname = proj.pool_str(so)
-    }
-    if (proj.canon(root_off, root_len, srcname, &c_off, &c_len) != 0) {
-        return -1
-    }
-    proj.proj_at(me).src_off = c_off
-    proj.proj_at(me).src_len = c_len
-    // version（可选，仅供 yh version 展示）
-    got = toml_sec_str(sec, "version", &so, &sl)
-    if (got < 0) {
-        return -1
-    }
-    if (got == 1) {
-        proj.proj_at(me).ver_off = so
-        proj.proj_at(me).ver_len = sl
-    }
-    // [project].os/arch：必填；host 表示跟随编译器宿主平台。
-    if (pl_load_project_target(me, sec) != 0) { return -1 }
-    // [project] 未知字段检查
-    let val_n int = tml_val_count(sec)
-    let vi int = 0
-    for vi < val_n {
-        let vp *TomlVal = tml_val_at(sec, vi)
-        let vo int = vp.key_off
-        let vl int = vp.key_len
-        let okf int = 0
-        if (vl == 4 && support.pool_ctx().data[vo] == 'n' && support.pool_ctx().data[vo + 1] == 'a'
-            && support.pool_ctx().data[vo + 2] == 'm' && support.pool_ctx().data[vo + 3] == 'e') { okf = 1 }
-        if (vl == 7 && support.pool_ctx().data[vo] == 'v' && support.pool_ctx().data[vo + 1] == 'e'
-            && support.pool_ctx().data[vo + 2] == 'r' && support.pool_ctx().data[vo + 3] == 's'
-            && support.pool_ctx().data[vo + 4] == 'i' && support.pool_ctx().data[vo + 5] == 'o'
-            && support.pool_ctx().data[vo + 6] == 'n') { okf = 1 }
-        if (vl == 6 && support.pool_ctx().data[vo] == 's' && support.pool_ctx().data[vo + 1] == 'o'
-            && support.pool_ctx().data[vo + 2] == 'u' && support.pool_ctx().data[vo + 3] == 'r'
-            && support.pool_ctx().data[vo + 4] == 'c' && support.pool_ctx().data[vo + 5] == 'e') { okf = 1 }
-        if (vl == 6 && support.pool_ctx().data[vo] == 'a' && support.pool_ctx().data[vo + 1] == 'u'
-            && support.pool_ctx().data[vo + 2] == 't' && support.pool_ctx().data[vo + 3] == 'h'
-            && support.pool_ctx().data[vo + 4] == 'o' && support.pool_ctx().data[vo + 5] == 'r') { okf = 1 }
-        if (vl == 2 && support.pool_ctx().data[vo] == 'o'
-            && support.pool_ctx().data[vo + 1] == 's') { okf = 1 }
-        if (vl == 4 && support.pool_ctx().data[vo] == 'a'
-            && support.pool_ctx().data[vo + 1] == 'r'
-            && support.pool_ctx().data[vo + 2] == 'c'
-            && support.pool_ctx().data[vo + 3] == 'h') { okf = 1 }
-        if (okf == 0) {
-            let buf [64]u8
-            let bn int = 0
-            bn = support.append_str(buf, bn, "project 未知字段: ")
-            let k int = 0
-            for k < vl {
-                buf[bn] = support.pool_ctx().data[vo + k]
-                bn += 1
-                k += 1
-            }
-            let mo int = support.tml_intern_str(buf, 0, bn)
-            if (mo < 0) {
-                return -1
-            }
-            return proj.diag(root_off, vp.line, support.np_cstr(mo))
-        }
-        vi += 1
-    }
-    if (pj_load_c_config(me, toml_find_sec("c")) != 0) { return -1 }
-    // [env] 是 [link] 里 ${NAME} 的默认值来源，必须先于链接配置快照；
-    // 同时必须在 [dependencies] 递归装载之前：子项目会重置 toml_secs。
-    if (pj_load_env_config(me, toml_find_sec("env")) != 0) { return -1 }
-    if (pl_load_link_config(me, is_root) != 0) { return -1 }
-    if (is_root != 0 && pl_apply_project_target(me) != 0) { return -1 }
-    // [dependencies]：先整表快照——递归装载会重置 toml_secs（全局解析区）
-    let dsec int = toml_find_sec("dependencies")
-    let snap_key_off [64]int
-    let snap_key_len [64]int
-    let snap_path_off [64]int
-    let snap_line [64]int
-    let snap_n int = 0
-    if (dsec >= 0) {
-        let dsec_val_n int = tml_val_count(dsec)
-        for snap_n < dsec_val_n && snap_n < 64 {
-            let dv *TomlVal = tml_val_at(dsec, snap_n)
-            snap_key_off[snap_n] = dv.key_off
-            snap_key_len[snap_n] = dv.key_len
-            snap_path_off[snap_n] = dv.path_off
-            snap_line[snap_n] = dv.line
-            snap_n += 1
-        }
-    }
-    if (dsec >= 0) {
-        let di int = 0
-            for di < snap_n {
-                    // 快照依赖条目：递归装载会重置 toml_secs（全局解析区）
-            let key_off int = snap_key_off[di]
-            let key_len int = snap_key_len[di]
-            let dep_line int = snap_line[di]
-            if (snap_path_off[di] < 0) {
-                return proj.diag(root_off, dep_line,
-                    "依赖必须是 { path = \"...\" } 表")
-            }
-            let path_off int = snap_path_off[di]
-            // 依赖项目根 = 规范化(root + path)
-            if (proj.canon(root_off, root_len, proj.pool_str(path_off), &c_off, &c_len) != 0) {
-                return -1
-            }
-            let dep int = load_project(c_off, c_len)
-            if (dep < 0) {
-                return -1
-            }
-            // 登记依赖
-            if (proj.pproj_dep_push(me, key_off, key_len, dep, dep_line) != 0) {
-                return -1
-            }
-            di += 1
-        }
-    }
-    // 扫描源码根
-    if (pj_scan_source(proj.proj_at(me).src_off, proj.proj_at(me).src_len, me) != 0) {
-        return -1
-    }
-    // 测试专用导入分类：必须在 pj_bind_imports 之前完成，生产构建据此跳过
-    // 只在 test 体内使用的依赖；测试模式仍绑定全部导入。
-    if (pj_classify_test_imports(me) != 0) {
-        return -1
-    }
-    // 入口模块：模块名为 main 的那个（模块名与目录名无关；同名模块跨目录
-    // 合并为一个，故至多命中一次）
-    let mi int = 0
-    for mi < proj.pproj_mod_count(me) {
-        let um int = proj.pproj_mod_at(me, mi)
-        if (proj.mod_at(um).name_len == 4
-            && support.pool_ctx().data[proj.mod_at(um).name_off] == 'm'
-            && support.pool_ctx().data[proj.mod_at(um).name_off + 1] == 'a'
-            && support.pool_ctx().data[proj.mod_at(um).name_off + 2] == 'i'
-            && support.pool_ctx().data[proj.mod_at(um).name_off + 3] == 'n') {
-            proj.mod_at(um).is_entry = 1
-            break
-        }
-        mi += 1
-    }
-    proj.set_project_state(me, 2)
-    return me
-}
-
-pub fn pj_index_file(path *char, pj int) int {
-    if (support.read_source(path) != 0) {
-        return -1
-    }
-    token.ctx().count = 0
-    token.ctx().pos = 0
-    errors.diag().errors = 0
-    if (lex.lex_all() != 0) {
-        return -1
-    }
-    parse.mod_reset_file()
-    if (parse.mod_parse_head() != 0) {
-        return -1
-    }
-    if (proj.fs().has_module == 0 && proj.ctx().scan_file_off >= 0
-        && pj_scan_is_target(path) != 0) {
-        // 单文件测试：文件可以省略 module 头，用文件名派生一个模块名。
-        if (pj_synth_module_name(path) != 0) { return -1 }
-    }
-    if (proj.fs().has_module == 0) {
-        // 源码根内的文件必须声明模块（旧单文件形态不属于项目源码根）。
-        // 位置固定 1:1：文件里没有 module 声明，指向文件开头最不误导。
-        return errors.err_span(1, 1, 1, "项目源码内的文件必须以 module 声明开头")
-    }
-    // 路径先 intern：模块身份键要目录（(项目, 名字, 目录) 三元组）。
-    let plen int = 0
-    for path[plen] != 0 {
-        plen += 1
-    }
-    let poff int = support.tml_intern_str(path.to_type(*u8), 0, plen)
-    if (poff < 0) {
-        return -1
-    }
-    let dlen int = pj_dir_prefix_len(poff, plen)
-    // 目录字节先拷到栈缓冲再 intern：tml_intern_str 扩容时会 free 旧池，
-    // 直接传池内指针会读到已释放内存。
-    if (dlen >= 900) {
-        return errors.fail("源文件目录路径过长")
-    }
-    let dbuf [900]u8
-    let dci int = 0
-    for dci < dlen {
-        dbuf[dci] = support.pool_ctx().data[poff + dci]
-        dci += 1
-    }
-    let dir_off int = support.tml_intern_str(&dbuf[0], 0, dlen)
-    if (dir_off < 0) {
-        return -1
-    }
-    // 查找/创建模块：同名不同目录是两个模块（不再静默合并）
-    let mod int = proj.module_at_dir(pj, proj.fs().name_off, proj.fs().name_len,
-        dir_off, dlen)
-    if (mod < 0) {
-        mod = proj.add_module(proj.fs().name_off, proj.fs().name_len, pj, dir_off, dlen)
-        if (mod < 0) {
-            return -1
-        }
-        if (proj.add_project_module(pj, mod) != 0) {
-            return -1
-        }
-    }
-    let fidx int = proj.add_file(poff, plen, mod)
-    if (fidx < 0) {
-        return -1
-    }
-    if (support.ctl().front_cache != 0) {
-        let toks *token.Tok = malloc((token.ctx().count * sizeof(token.Tok)).to_type(u64)).to_type(*token.Tok)
-        if (toks == 0) {
-            return errors.fail("内存分配失败")
-        }
-        memcpy(toks, token.ctx().tokens, (token.ctx().count * sizeof(token.Tok)).to_type(u64))
-        proj.file(fidx).source = support.src_ctx().data
-        proj.file(fidx).source_len = support.src_ctx().length
-        proj.file(fidx).tokens = toks
-        proj.file(fidx).token_n = token.ctx().count
-    }
-    if (proj.add_module_file(mod, fidx) != 0) {
-        return -1
-    }
-    // 目录唯一模块检查：同目录内只允许一个模块（用户规划）
-    let di int = 0
-    for di < proj.file_count() {
-        let dn int = proj.file(di).path_len
-        let dl int = pj_dir_prefix_len(proj.file(di).path_off, dn)
-        let nl int = pj_dir_prefix_len(poff, plen)
-        if (dl == nl && pj_same_np(proj.file(di).path_off, dl, poff, dl)
-            && proj.file(di).mod != mod) {
-            let buf [512]u8
-            let bn int = 0
-            bn = support.append_str(buf, bn, "同目录存在另一个模块（每目录一个模块）: ")
-            bn = support.append_np(buf, bn, proj.mod_at(mod).name_off, proj.mod_at(mod).name_len)
-            bn = support.append_str(buf, bn, " 与 ")
-            bn = support.append_np(buf, bn, proj.mod_at(proj.file(di).mod).name_off,
-                proj.mod_at(proj.file(di).mod).name_len)
-            let mo int = support.tml_intern_str(buf, 0, bn)
-            if (mo < 0) {
-                return -1
-            }
-            return errors.err_path_pos(proj.pool_str(poff), 0, 0, support.np_cstr(mo))
-        }
-        di += 1
-    }
-    // 导入记录
-    let ii int = 0
-    for ii < proj.fs().import_n {
-        if (proj.add_import(fidx, proj.fs().imports[ii].name_off, proj.fs().imports[ii].name_len,
-            proj.fs().imports[ii].proj_key_off, proj.fs().imports[ii].proj_key_len,
-            proj.fs().imports[ii].path_off, proj.fs().imports[ii].path_len,
-            proj.fs().imports[ii].alias_off, proj.fs().imports[ii].alias_len,
-            proj.fs().imports[ii].line, proj.fs().imports[ii].col) != 0) {
-            return -1
-        }
-        ii += 1
-    }
-    return 0
-}
-
-// pl_group_name_ok：--link 组名与清单裸键使用同一字符集。
-pub fn pl_group_name_ok(off int, n int) int {
-    if (n <= 0 || n > 128) { return 0 }
-    let i int = 0
-    for i < n {
-        let b u8 = support.pool_ctx().data[off + i]
-        if (!((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
-            || (b >= '0' && b <= '9') || b == '_' || b == '-')) {
-            return 0
-        }
-        i += 1
-    }
-    return 1
-}
-
-// pj_entry_mod：项目的入口模块下标（模块名 main，load_project 已标记
-// is_entry 并保证至多一个）；无 main 模块即库项目，返回 -1。
-pub fn pj_entry_mod(pj int) int {
-    let i int = 0
-    for i < proj.pproj_mod_count(pj) {
-        let m int = proj.pproj_mod_at(pj, i)
-        if (proj.mod_at(m).is_entry != 0) {
-            return m
-        }
-        i += 1
-    }
-    return -1
-}
-
-pub fn pj_bind_imports() int {
-    let i int = 0
-    for i < proj.import_count() {
-        let f int = proj.import_at(i).file
-        let pj int = proj.mod_at(proj.file(f).mod).proj
-        // 生产构建跳过 test 专用导入；测试模式只对目标项目绑定它们。
-        // 依赖/标准库的测试与测试专用依赖不进入本轮测试图。
-        if (proj.import_at(i).test_only != 0
-            && (support.session().test_mode == 0 || pj != proj.ctx().test_project)) {
-            i += 1
-            continue
-        }
-        let off int = proj.import_at(i).off
-        let olen int = proj.import_at(i).len
-        let path_off int = proj.import_at(i).path_off
-        let path_len int = proj.import_at(i).path_len
-        // 点分导入（path 比末段长）：两段先试跨项目依赖键，未命中再按本项目
-        // 目录路径解析（A.B.C → 目录 <source>/A/B/C，末段是模块名）。
-        if (path_len > olen) {
-            let koff int = proj.import_at(i).key_off
-            let klen int = proj.import_at(i).key_len
-            let dk int = -1
-            let di int = 0
-            if (koff >= 0) {
-                for di < proj.pproj_dep_count(pj) {
-                    if (pj_same_np(proj.pproj_dep_at(pj, di).key_off,
-                        proj.pproj_dep_at(pj, di).key_len, koff, klen) != 0) {
-                        dk = proj.pproj_dep_at(pj, di).proj
-                        break
-                    }
-                    di += 1
-                }
-            }
-            if (dk >= 0) {
-                let km int = proj.module_in_project(dk, off, olen)
-                if (km < 0 || proj.mod_at(km).is_entry != 0) {
-                    return imp_msg(i, "依赖项目没有可导入的该模块: ", off, olen)
-                }
-                proj.import_at(i).mod = km
-                i += 1
-                continue
-            }
-            let dir_off int = -1
-            let dir_len int = 0
-            if (pj_import_dir(pj, path_off, path_len, &dir_off, &dir_len) != 0) {
-                return -1
-            }
-            let dm int = proj.module_at_dir(pj, off, olen, dir_off, dir_len)
-            if (dm < 0) {
-                return imp_msg(i, "模块不存在（路径导入与目录不匹配）: ", path_off, path_len)
-            }
-            if (proj.mod_at(dm).is_entry != 0) {
-                return imp_msg(i, "入口模块不可作为库导入: ", off, olen)
-            }
-            proj.import_at(i).mod = dm
-            i += 1
-            continue
-        }
-        // 单段：本项目按名字查；同一项目内多个目录同名 = 歧义（要改用路径导入）。
-        let cnt int = proj.module_count_in_project(pj, off, olen)
-        if (cnt > 1) {
-            return imp_msg(i, "模块名歧义（本项目多个目录声明同名模块，请用路径导入区分）: ", off, olen)
-        }
-        // 第 1 层：本项目
-        let m int = proj.module_in_project(pj, off, olen)
-        if (m >= 0) {
-            if (proj.mod_at(m).is_entry != 0) {
-                return imp_msg(i, "入口模块不可作为库导入: ", off, olen)
-            }
-            proj.import_at(i).mod = m
-            i += 1
-            continue
-        }
-        // 第 2 层：标准库
-        if (proj.ctx().stdlib >= 0) {
-            m = proj.module_in_project(proj.ctx().stdlib, off, olen)
-            if (m >= 0) {
-                proj.import_at(i).mod = m
-                i += 1
-                continue
-            }
-        }
-        // 第 3 层：直接依赖（排除其入口模块；多个候选 = 歧义）
-        let found int = -1
-        let count int = 0
-        let di int = 0
-        for di < proj.pproj_dep_count(pj) {
-            let dp int = proj.pproj_dep_at(pj, di).proj
-            let cm int = proj.module_in_project(dp, off, olen)
-            if (cm >= 0 && proj.mod_at(cm).is_entry == 0) {
-                count += 1
-                found = cm
-            }
-            di += 1
-        }
-        if (count > 1) {
-            let buf3 [256]u8
-            let n3 int = 0
-            n3 = support.append_str(buf3, n3, "模块名歧义（多个直接依赖提供）: ")
-            n3 = support.append_np(buf3, n3, off, olen)
-            let mo3 int = support.tml_intern_str(buf3, 0, n3)
-            if (mo3 < 0) {
-                return -1
-            }
-            return imp_diag(i, support.np_cstr(mo3))
-        }
-        if (count == 1) {
-            proj.import_at(i).mod = found
-            i += 1
-            continue
-        }
-        let buf2 [192]u8
-        let n2 int = 0
-        n2 = support.append_str(buf2, n2, "模块不存在: ")
-        n2 = support.append_np(buf2, n2, off, olen)
-        n2 = support.append_str(buf2, n2, "（已搜索 本项目 → 标准库 → 直接依赖）")
-        let mo2 int = support.tml_intern_str(buf2, 0, n2)
-        if (mo2 < 0) {
-            return -1
-        }
-        return imp_diag(i, support.np_cstr(mo2))
-    }
-    return 0
-}
-
-pub fn pj_dfs(m int) int {
-    if (proj.mark_at(m) == 2) {
-        return 0
-    }
-    if (proj.mark_at(m) == 1) {
-        // 环：路径栈中从 m 开始的链
-        let buf [512]u8
-        let n int = 0
-        n = support.append_str(buf, n, "模块导入环: ")
-        let start int = 0
-        for start < pj_pathstk_n {
-            if (pj_pathstk[start] == m) {
-                break
-            }
-            start += 1
-        }
-        let k int = start
-        for k < pj_pathstk_n {
-            n = support.append_np(buf, n, proj.mod_at(pj_pathstk[k]).name_off, proj.mod_at(pj_pathstk[k]).name_len)
-            n = support.append_str(buf, n, " -> ")
-            k += 1
-        }
-        n = support.append_np(buf, n, proj.mod_at(m).name_off, proj.mod_at(m).name_len)
-        let mo int = support.tml_intern_str(buf, 0, n)
-        if (mo < 0) {
-            return -1
-        }
-        // 环没有单一行列可指：落点取当前模块目录（仍是可定位的路径级诊断）
-        return errors.err_path_pos(proj.pool_str(proj.mod_at(m).dir_off), 0, 0,
-            support.np_cstr(mo))
-    }
-    proj.mark_set(m, 1)
-    pj_pathstk[pj_pathstk_n] = m
-    pj_pathstk_n += 1
-    let e int = 0
-    for 1 {
-        let target int = pj_mod_edge(m, e)
-        if (target < 0) {
-            break
-        }
-        if (pj_dfs(target) != 0) {
-            return -1
-        }
-        e += 1
-    }
-    pj_pathstk_n -= 1
-    proj.mark_set(m, 2)
-    if (proj.order_push(m) != 0) {
-        return -1
-    }
-    return 0
-}
-
-// pj_check_mod_tags：全模块扫描「同产物标签、不同项目」。
-// 必须跑在**任何 tag 被用于缓存键、对象路径或符号名之前**（pj_topo 的第一行）：
-// 两个同名项目会让 `<tag>.o` 与 `__pj__mod` 符号后缀相同，链接器只报
-// duplicate symbol（ld64 甚至静默通过、运行期串符号）。这里在装载期就把它变成
-// 一条带位置的结构诊断，指出两个项目根，让用户改 project.name 或去掉重复依赖。
-fn pj_check_mod_tags() int {
-    let m int = 0
-    for m < proj.mod_count() {
-        let other int = proj.mod_tag_conflict(m)
-        if (other >= 0) {
-            let t_off int = 0
-            let t_len int = 0
-            if (proj.mod_tag(m, &t_off, &t_len) != 0) { return -1 }
-            let buf [1024]u8
-            let n int = 0
-            n = support.append_str(buf, n, "模块产物标签冲突: ")
-            n = support.append_np(buf, n, t_off, t_len)
-            n = support.append_str(buf, n, "（两个同名项目 → 改 project.name 或去掉重复依赖：")
-            n = support.append_str(buf, n,
-                proj.pool_str(proj.proj_at(proj.mod_at(m).proj).root_off))
-            n = support.append_str(buf, n, " / ")
-            n = support.append_str(buf, n,
-                proj.pool_str(proj.proj_at(proj.mod_at(other).proj).root_off))
-            n = support.append_str(buf, n, "）")
-            let mo int = support.tml_intern_str(buf, 0, n)
-            if (mo < 0) { return -1 }
-            return errors.err_path_pos(proj.pool_str(proj.mod_at(m).dir_off), 0, 0,
-                support.np_cstr(mo))
-        }
-        m += 1
-    }
-    return 0
-}
-
-pub fn pj_topo(root int) int {
-    // 产物标签冲突要在建序（进而缓存键/对象路径）之前拦下，见 pj_check_mod_tags。
-    if (pj_check_mod_tags() != 0) {
-        return -1
-    }
-    // 标记表按模块数重建；路径栈按需扩容
-    if (proj.mod_count() > 0) {
-        if (proj.mark_reset(proj.mod_count()) != 0) {
-            return -1
-        }
-        let stk *int = malloc((proj.mod_count() * sizeof(int)).to_type(u64)).to_type(*int)
-        if (stk == 0) {
-            return errors.fail("内存分配失败")
-        }
-        if (pj_pathstk != 0) {
-            free(pj_pathstk)
-        }
-        pj_pathstk = stk
-    }
-    proj.order_reset()
-    pj_pathstk_n = 0
-    if (pj_dfs(root) != 0) {
-        return -1
-    }
-    return proj.order_count()
-}
-
-pub fn pj_mod_suffix(pj int, mod int, off *int, olen *int) int {
-    let tmp [512]u8
-    let n int = 0
-    n = support.append_byte(tmp, n, '_')
-    n = support.append_byte(tmp, n, '_')
-    let i int = 0
-    for i < proj.proj_at(pj).name_len {
-        let b u8 = support.pool_ctx().data[proj.proj_at(pj).name_off + i]
-        if (!((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
-            || (b >= '0' && b <= '9') || b == '_')) {
-            b = '_'
-        }
-        tmp[n] = b
-        n += 1
-        i += 1
-    }
-    n = support.append_byte(tmp, n, '_')
-    n = support.append_byte(tmp, n, '_')
-    i = 0
-    for i < proj.mod_at(mod).name_len {
-        let b2 u8 = support.pool_ctx().data[proj.mod_at(mod).name_off + i]
-        if (!((b2 >= 'a' && b2 <= 'z') || (b2 >= 'A' && b2 <= 'Z')
-            || (b2 >= '0' && b2 <= '9') || b2 == '_')) {
-            b2 = '_'
-        }
-        tmp[n] = b2
-        n += 1
-        i += 1
-    }
-    // 同名模块（同项目多个目录）：追加目录指纹，避免两个模块的符号名相撞。
-    if (proj.mod_dir_dup(mod) != 0) {
-        n = support.append_byte(tmp, n, '_')
-        n = proj.append_dir_fp(&tmp[0], n, mod)
-    }
-    // 再加一个 '_' 结尾：符号形如 name__proj__mod_
-    n = support.append_byte(tmp, n, '_')
-    tmp[n] = 0
-    off[0] = support.tml_intern_str(tmp, 0, n)
-    olen[0] = n
-    if (off[0] < 0) {
-        return -1
-    }
-    return 0
-}
-
-pub fn pj_out_np(off int, olen int) void {
-    support.write_all(1, support.pool_ctx().data + off, olen)
-}
-
-pub fn pj_out_s(s *char) void {
-    let n int = 0
-    for s[n] != 0 {
-        n += 1
-    }
-    support.write_all(1, s.to_type(*u8), n)
-}
-
-// pro_find_root：从当前目录向上最多 32 层找 project.toml，结果写入
-// out_len 写出根路径长度。quiet=1 时找不到不报诊断（usage 顺手显示版本用）。
-pub fn pro_find_root(quiet int, out_len *int) int {
-    let depth int = 0
-    for depth <= 32 {
-        // 组装候选路径：depth 个 "../" + "project.toml"
-        let cand [512]u8
-        let n int = 0
-        let rootb [512]u8
-        let rn int = 0
-        let k int = 0
-        for k < depth {
-            rootb[rn] = '.'
-            rootb[rn + 1] = '.'
-            rootb[rn + 2] = '/'
-            rn += 3
-            k += 1
-        }
-        if (rn == 0) {
-            rootb[0] = '.'
-            rn = 1
-        }
-        rootb[rn] = 0
-        n = support.append_str(cand, n, support.arr_cstr(rootb))
-        n = support.append_str(cand, n, "/project.toml")
-        cand[n] = 0
-        if (proj.file_exists(support.arr_cstr(cand)) != 0) {
-            // 根直接入池（相对前缀本身已规范）
-            let off int = support.tml_intern_str(rootb, 0, rn)
-            if (off < 0) {
-                return -1
-            }
-            out_len[0] = rn
-            return off
-        }
-        depth += 1
-    }
-    if (quiet == 0) {
-        errors.fail("未找到 project.toml（自当前目录向上 32 层）")
-    }
-    return -1
-}
+fn mb_worker_parent_set() void { mb_worker_parent = getppid() }
 
 // unused_function_report：检查给定文件集合里声明的私有函数是否被引用。
 // files 是模块的文件号数组；sym_base 是本模块 pass1 起点的符号下标
 // （单文件编译传 0）。有未使用函数时逐条报错并返回 -1，否则返回 0。
-pub fn unused_function_report(files *int, file_n int, sym_base int) int {
+fn unused_function_report(files *int, file_n int, sym_base int) int {
     let room int = table.ms().sym_n - sym_base
     if (files == 0 || file_n <= 0 || room <= 0) { return 0 }
     let cands *UfCand = malloc((room * sizeof(UfCand)).to_type(u64)).to_type(*UfCand)

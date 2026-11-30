@@ -102,7 +102,7 @@ tests/yh-run/fail/02-bad-assign.yh:3:17: 错误: 不能把指针赋给非指针�
 - 头行文案**不变**：建议只出现在说明行，`fail-contains` 断言不受影响。
 - 空说明（指针为 0 或空串）不输出，等价于没有说明行。
 
-入口：`errors.err_span_note` / `warn_span_note` / `token.err_at_note` / `err_tok_note`。
+入口：`errors.err_span_note` / `token.err_at_note` / `err_tok_note`。
 
 ## 6. 内部错误（ICE）与路径级诊断（D3）
 

@@ -1,0 +1,560 @@
+module check
+import support
+import ast
+import proj
+import table
+import token
+
+// ============================================================================
+// checked_slice_import.yh —— 函数级受检切片的导入/解码
+//
+// 从 check/checked_slice.yh 拆出：把切片字节流解码回当前 AST arena 并查找目标
+// 文件。序列化格式与常量仍由 checked_slice.yh 拥有。
+// ============================================================================
+
+// checked_slice_parse：反序列化并校验局部 ID；0 成功、1 损坏、-1 内部错误。
+fn checked_slice_parse(data *u8, size int, slice *CheckedFunctionSlice) int {
+    slice.expr_n = 0; slice.stmt_n = 0; slice.edge_n = 0; slice.binding_n = 0
+    slice.exprs = 0.to_type(*ast.AstExpr); slice.stmts = 0.to_type(*ast.AstStmt)
+    slice.edges = 0.to_type(*ast.AstStmtExpr); slice.bindings = 0.to_type(*ast.AstBinding)
+    slice.file_path = 0.to_type(*char); slice.file_path_len = 0
+    slice.symbols = 0.to_type(*CheckedSliceSymbol); slice.symbol_n = 0
+    slice.strings = 0.to_type(*CheckedSliceString); slice.string_n = 0
+    slice.string_bytes = 0
+    if (data == 0 || size < CHECKED_SLICE_HEAD_WORDS * 8) { return 1 }
+    let cursor int = 0
+    if (checked_slice_get_u64(data, &cursor) != CHECKED_SLICE_MAGIC
+        || checked_slice_get_u64(data, &cursor) != CHECKED_SLICE_VERSION.to_type(u64)) {
+        return 1
+    }
+    slice.expr_n = checked_slice_get_int(data, &cursor)
+    slice.stmt_n = checked_slice_get_int(data, &cursor)
+    slice.edge_n = checked_slice_get_int(data, &cursor)
+    slice.binding_n = checked_slice_get_int(data, &cursor)
+    slice.symbol_n = checked_slice_get_int(data, &cursor)
+    let symbol_name_bytes int = checked_slice_get_int(data, &cursor)
+    let path_size int = checked_slice_get_int(data, &cursor)
+    slice.owner_decl = checked_slice_get_int(data, &cursor)
+    slice.decl_row = checked_slice_get_int(data, &cursor)
+    slice.token_first = checked_slice_get_int(data, &cursor)
+    slice.token_after = checked_slice_get_int(data, &cursor)
+    slice.body_stmt = checked_slice_get_int(data, &cursor)
+    slice.string_n = checked_slice_get_int(data, &cursor)
+    slice.string_bytes = checked_slice_get_int(data, &cursor)
+    if (checked_slice_size(slice.expr_n, slice.stmt_n, slice.edge_n,
+            slice.binding_n, slice.symbol_n, symbol_name_bytes,
+            slice.string_n, slice.string_bytes, path_size) != size) { return 1 }
+    slice.file_path = malloc(path_size.to_type(u64)).to_type(*char)
+    if (slice.file_path == 0) { return -1 }
+    let pi int = 0
+    for pi < path_size {
+        slice.file_path[pi] = data[cursor + pi].to_type(char)
+        pi += 1
+    }
+    cursor += path_size
+    if (slice.file_path[path_size - 1] != 0) {
+        checked_slice_release(slice); return 1
+    }
+    slice.file_path_len = path_size - 1
+    if (!checked_slice_local_ok(slice.body_stmt, slice.stmt_n)
+        || slice.body_stmt < 0) { return 1 }
+    slice.exprs = checked_zero_rows(slice.expr_n, sizeof(ast.AstExpr)).to_type(*ast.AstExpr)
+    slice.stmts = checked_zero_rows(slice.stmt_n, sizeof(ast.AstStmt)).to_type(*ast.AstStmt)
+    slice.edges = checked_zero_rows(slice.edge_n, sizeof(ast.AstStmtExpr)).to_type(*ast.AstStmtExpr)
+    slice.bindings = checked_zero_rows(slice.binding_n, sizeof(ast.AstBinding)).to_type(*ast.AstBinding)
+    if ((slice.expr_n > 0 && slice.exprs == 0)
+        || (slice.stmt_n > 0 && slice.stmts == 0)
+        || (slice.edge_n > 0 && slice.edges == 0)
+        || (slice.binding_n > 0 && slice.bindings == 0)) {
+        checked_slice_release(slice); return -1
+    }
+    let i int = 0
+    for i < slice.expr_n {
+        let node *ast.AstExpr = &slice.exprs[i]
+        node.kind = checked_slice_get_int(data, &cursor)
+        node.op = checked_slice_get_int(data, &cursor)
+        node.first = checked_slice_get_int(data, &cursor)
+        node.after = checked_slice_get_int(data, &cursor)
+        node.token_count = checked_slice_get_int(data, &cursor)
+        node.file_id = checked_slice_get_int(data, &cursor)
+        node.type_id = checked_slice_get_int(data, &cursor)
+        node.owner_decl = checked_slice_get_int(data, &cursor)
+        node.sym_id = checked_slice_get_int(data, &cursor)
+        node.sym_name_off = checked_slice_get_int(data, &cursor)
+        node.sym_name_len = checked_slice_get_int(data, &cursor)
+        node.binding_row = checked_slice_get_int(data, &cursor)
+        node.sym_type_id = checked_slice_get_int(data, &cursor)
+        node.sym_kind = checked_slice_get_int(data, &cursor)
+        node.sym_flags = checked_slice_get_int(data, &cursor)
+        node.sym_offset = checked_slice_get_int(data, &cursor)
+        node.is_const = checked_slice_get_int(data, &cursor)
+        node.const_bits = checked_slice_get_u64(data, &cursor).to_type(i64)
+        node.is_lit = checked_slice_get_int(data, &cursor)
+        node.lit_big = checked_slice_get_int(data, &cursor)
+        node.fval_bits = checked_slice_get_u64(data, &cursor).to_type(i64)
+        node.layout_type_id = checked_slice_get_int(data, &cursor)
+        node.child0 = checked_slice_get_int(data, &cursor)
+        node.child1 = checked_slice_get_int(data, &cursor)
+        node.child2 = checked_slice_get_int(data, &cursor)
+        if (!checked_slice_local_ok(node.child0, slice.expr_n)
+            || !checked_slice_local_ok(node.child1, slice.expr_n)
+            || !checked_slice_local_ok(node.child2, slice.expr_n)
+            || !checked_slice_local_ok(node.binding_row, slice.binding_n)) {
+            checked_slice_release(slice); return 1
+        }
+        i += 1
+    }
+    i = 0
+    for i < slice.stmt_n {
+        let node *ast.AstStmt = &slice.stmts[i]
+        node.kind = checked_slice_get_int(data, &cursor)
+        node.op = checked_slice_get_int(data, &cursor)
+        node.first = checked_slice_get_int(data, &cursor)
+        node.after = checked_slice_get_int(data, &cursor)
+        node.token_count = checked_slice_get_int(data, &cursor)
+        node.file_id = checked_slice_get_int(data, &cursor)
+        node.parent = checked_slice_get_int(data, &cursor)
+        node.first_child = checked_slice_get_int(data, &cursor)
+        node.last_child = checked_slice_get_int(data, &cursor)
+        node.next_sibling = checked_slice_get_int(data, &cursor)
+        node.root_next = checked_slice_get_int(data, &cursor)
+        node.first_expr = checked_slice_get_int(data, &cursor)
+        node.last_expr = checked_slice_get_int(data, &cursor)
+        node.first_binding = checked_slice_get_int(data, &cursor)
+        node.last_binding = checked_slice_get_int(data, &cursor)
+        if (!checked_slice_local_ok(node.parent, slice.stmt_n)
+            || !checked_slice_local_ok(node.first_child, slice.stmt_n)
+            || !checked_slice_local_ok(node.last_child, slice.stmt_n)
+            || !checked_slice_local_ok(node.next_sibling, slice.stmt_n)
+            || !checked_slice_local_ok(node.root_next, slice.stmt_n)
+            || !checked_slice_local_ok(node.first_expr, slice.edge_n)
+            || !checked_slice_local_ok(node.last_expr, slice.edge_n)
+            || !checked_slice_local_ok(node.first_binding, slice.binding_n)
+            || !checked_slice_local_ok(node.last_binding, slice.binding_n)) {
+            checked_slice_release(slice); return 1
+        }
+        i += 1
+    }
+    i = 0
+    for i < slice.edge_n {
+        let edge *ast.AstStmtExpr = &slice.edges[i]
+        edge.expr_id = checked_slice_get_int(data, &cursor)
+        edge.next = checked_slice_get_int(data, &cursor)
+        if (!checked_slice_local_ok(edge.expr_id, slice.expr_n)
+            || !checked_slice_local_ok(edge.next, slice.edge_n)) {
+            checked_slice_release(slice); return 1
+        }
+        i += 1
+    }
+    i = 0
+    for i < slice.binding_n {
+        let binding *ast.AstBinding = &slice.bindings[i]
+        binding.id = checked_slice_get_int(data, &cursor)
+        binding.sym_id = checked_slice_get_int(data, &cursor)
+        binding.sym_type_id = checked_slice_get_int(data, &cursor)
+        binding.sym_kind = checked_slice_get_int(data, &cursor)
+        binding.sym_flags = checked_slice_get_int(data, &cursor)
+        binding.sym_offset = checked_slice_get_int(data, &cursor)
+        binding.file_id = checked_slice_get_int(data, &cursor)
+        binding.owner_decl = checked_slice_get_int(data, &cursor)
+        binding.stmt_id = checked_slice_get_int(data, &cursor)
+        binding.name_token = checked_slice_get_int(data, &cursor)
+        binding.is_param = checked_slice_get_int(data, &cursor)
+        binding.next = checked_slice_get_int(data, &cursor)
+        if (!checked_slice_local_ok(binding.stmt_id, slice.stmt_n)
+            || !checked_slice_local_ok(binding.next, slice.binding_n)) {
+            checked_slice_release(slice); return 1
+        }
+        i += 1
+    }
+    slice.symbols = checked_zero_rows(slice.symbol_n,
+        sizeof(CheckedSliceSymbol)).to_type(*CheckedSliceSymbol)
+    if (slice.symbol_n > 0 && slice.symbols == 0) {
+        checked_slice_release(slice); return -1
+    }
+    i = 0
+    for i < slice.symbol_n {
+        let sym *CheckedSliceSymbol = &slice.symbols[i]
+        sym.old_id = checked_slice_get_int(data, &cursor)
+        sym.name_len = checked_slice_get_int(data, &cursor)
+        sym.kind = checked_slice_get_int(data, &cursor)
+        sym.type_id = checked_slice_get_int(data, &cursor)
+        sym.offset = checked_slice_get_int(data, &cursor)
+        sym.flags = checked_slice_get_int(data, &cursor)
+        sym.cval = checked_slice_get_u64(data, &cursor).to_type(i64)
+        sym.const_ready = checked_slice_get_int(data, &cursor)
+        sym.const_expr_off = checked_slice_get_int(data, &cursor)
+        sym.const_expr_len = checked_slice_get_int(data, &cursor)
+        sym.const_expr_kind = checked_slice_get_int(data, &cursor)
+        sym.def_line = checked_slice_get_int(data, &cursor)
+        sym.def_col = checked_slice_get_int(data, &cursor)
+        sym.ast_binding_row = checked_slice_get_int(data, &cursor)
+        if (sym.name_len <= 0 || sym.name_len > 65536
+            || sym.old_id < 0 || sym.type_id < 0
+            || cursor + sym.name_len > size) {
+            checked_slice_release(slice); return 1
+        }
+        sym.name = malloc(sym.name_len.to_type(u64)).to_type(*u8)
+        if (sym.name == 0) { checked_slice_release(slice); return -1 }
+        let j int = 0
+        for j < sym.name_len {
+            sym.name[j] = data[cursor + j]
+            j += 1
+        }
+        cursor += sym.name_len
+        i += 1
+    }
+    if (slice.string_n > 0) {
+        slice.strings = checked_zero_rows(slice.string_n,
+            sizeof(CheckedSliceString)).to_type(*CheckedSliceString)
+        if (slice.strings == 0) { checked_slice_release(slice); return -1 }
+        i = 0
+        for i < slice.string_n {
+            let item *CheckedSliceString = &slice.strings[i]
+            item.label = checked_slice_get_int(data, &cursor)
+            item.len = checked_slice_get_int(data, &cursor)
+            item.quoted = checked_slice_get_int(data, &cursor)
+            if (item.label <= 0 || item.len < 0 || size - cursor < item.len) {
+                checked_slice_release(slice); return 1
+            }
+            item.name = malloc(item.len.to_type(u64)).to_type(*u8)
+            if (item.len > 0 && item.name == 0) {
+                checked_slice_release(slice); return -1
+            }
+            let j2 int = 0
+            for j2 < item.len {
+                item.name[j2] = data[cursor + j2]
+                j2 += 1
+            }
+            cursor += item.len
+            i += 1
+        }
+    }
+    if (cursor != size) { checked_slice_release(slice); return 1 }
+    return 0
+}
+
+// checked_slice_find_file：按项目相对路径查找当前文件下标；找不到返回 -1。
+fn checked_slice_find_file(path *char) int {
+    let v ast.AstView
+    ast.ast_view(&v)
+    let path_len int = 0
+    for path[path_len] != 0 { path_len += 1 }
+    let rel [1024]u8
+    let i int = 0
+    for i < proj.file_count() {
+        let rel_len int = proj.file_rel_path(i, &rel[0], 1024)
+        if (rel_len == path_len) {
+            let j int = 0
+            for j < path_len {
+                if (rel[j] != path[j].to_type(u8)) { break }
+                j += 1
+            }
+            if (j == path_len) { return i }
+        }
+        i += 1
+    }
+    return -1
+}
+
+// checked_slice_import：把切片追加到当前 AST arena，返回新函数行下标。
+// decl_row_override>=0 时使用调用方当前的声明行（production 跳过路径）；
+// 否则使用切片内 decl_row（C2 自测路径）。0 成功、1 不兼容、-1 内部错误。
+pub fn checked_slice_import(data *u8, size int, decl_row_override int,
+    out_index *int) int {
+    let slice CheckedFunctionSlice
+    let parsed int = checked_slice_parse(data, size, &slice)
+    if (parsed != 0) { return parsed }
+    let file_id int = checked_slice_find_file(slice.file_path)
+    let target_decl int = decl_row_override >= 0 ? decl_row_override : slice.decl_row
+    let before ast.AstView
+    ast.ast_view(&before)
+    if (file_id < 0 || target_decl < 0 || target_decl >= before.decl_count
+        || before.decl_nodes[target_decl].body_stmt >= 0
+        || ast.ast_arena_grow_expr(slice.expr_n) != 0
+        || ast.ast_arena_grow_stmt(slice.stmt_n) != 0
+        || ast.ast_arena_grow_edge(slice.edge_n) != 0
+        || ast.ast_arena_grow_binding(slice.binding_n) != 0
+        || ast.ast_arena_grow_function(1) != 0) {
+        checked_slice_release(&slice); return -1
+    }
+    // 扩容可能替换 arena 指针：必须在 grow 之后重新取视图。
+    let v ast.AstView
+    ast.ast_view(&v)
+    // 其他函数增删 token 会移动绝对 token 下标；按当前函数声明起点重定基。
+    let old_first int = slice.token_first
+    let new_first int = v.decl_nodes[target_decl].first
+    let token_delta int = new_first - old_first
+    let file_token_n int = proj.file(file_id).token_n
+    let max_old int = table.ms().sym_n
+    let si int = 0
+    for si < slice.symbol_n {
+        if (slice.symbols[si].old_id >= max_old) { max_old = slice.symbols[si].old_id + 1 }
+        si += 1
+    }
+    // v3：先按记录恢复字符串标签与字节，lowering 命中时才查得到「受检字节」。
+    // 标签是解析期的绝对计数：本模块只要增删或改写任何字面量，后续标签整体漂移。
+    // 记录里的标签因此必须与当前会话表逐一相同（含字节/引号形态）；缺失或不等
+    // 说明布局已漂移，整条切片按 miss 处理（返回 1 重查本函数），不允许把旧标签
+    // 映射成别的字面量——那会让复用的检查结果引用错误的字符串。
+    let st int = 0
+    for st < slice.string_n {
+        let item *CheckedSliceString = &slice.strings[st]
+        let have_off int = 0
+        let have_len int = 0
+        let have_quoted int = 0
+        let same int = table.data_str_lookup(item.label, &have_off,
+            &have_len, &have_quoted)
+        if (same != 0 && (have_len != item.len || have_quoted != item.quoted)) {
+            same = 0
+        }
+        if (same != 0) {
+            let have *char = support.np_cstr(have_off)
+            let bi int = 0
+            for bi < item.len {
+                if (have[bi] != item.name[bi]) { same = 0; break }
+                bi += 1
+            }
+        }
+        if (same == 0) {
+            checked_slice_release(&slice); return 1
+        }
+        st += 1
+    }
+    let sym_map *int = malloc((max_old * sizeof(int)).to_type(u64)).to_type(*int)
+    if (sym_map == 0) { checked_slice_release(&slice); return -1 }
+    si = 0
+    for si < max_old { sym_map[si] = -1; si += 1 }
+    si = 0
+    for si < slice.symbol_n {
+        let sym *CheckedSliceSymbol = &slice.symbols[si]
+        let name_off int = support.tml_intern_str(sym.name, 0, sym.name_len)
+        if (name_off < 0) {
+            free(sym_map.to_type(*void)); checked_slice_release(&slice); return -1
+        }
+        if ((sym.flags & table.F_GLOBAL) != 0) {
+            let found int = table.sym_lookup_off(name_off, sym.name_len)
+            if (found < 0 || table.ms().syms[found].type_id != sym.type_id
+                || table.ms().syms[found].kind != sym.kind
+                || table.ms().syms[found].flags != sym.flags) {
+                free(sym_map.to_type(*void)); checked_slice_release(&slice); return 1
+            }
+            sym_map[sym.old_id] = found
+        } else {
+            let added int = sym_push_pool(name_off, sym.name_len, sym.kind,
+                sym.type_id, sym.flags)
+            if (added < 0) {
+                free(sym_map.to_type(*void)); checked_slice_release(&slice); return -1
+            }
+            table.ms().syms[added].offset = sym.offset
+            table.ms().syms[added].cval = sym.cval
+            table.ms().syms[added].const_ready = sym.const_ready
+            table.ms().syms[added].const_expr_off = -1
+            table.ms().syms[added].const_expr_len = 0
+            table.ms().syms[added].const_expr_kind = 0
+            table.ms().syms[added].def_line = sym.def_line
+            table.ms().syms[added].def_col = sym.def_col
+            table.ms().syms[added].ast_binding_row = -1
+            sym_map[sym.old_id] = added
+        }
+        si += 1
+    }
+    // 局部符号：按 ast.AstBinding 行与当前源码 token 重建，保证 expr/binding 的
+    // sym_id 指向同一个新符号槽。
+    let binding_sym *int = malloc((slice.binding_n * sizeof(int)).to_type(u64)).to_type(*int)
+    if (binding_sym == 0) {
+        free(sym_map.to_type(*void)); checked_slice_release(&slice); return -1
+    }
+    si = 0
+    for si < slice.binding_n { binding_sym[si] = -1; si += 1 }
+    si = 0
+    for si < slice.binding_n {
+        let binding *ast.AstBinding = &slice.bindings[si]
+        let file_p *proj.PFile = proj.file(file_id)
+        let file proj.PFile = file_p[0]
+        let name_token int = binding.name_token + token_delta
+        if (name_token < 0 || name_token >= file.token_n) {
+            free(binding_sym.to_type(*void)); free(sym_map.to_type(*void))
+            checked_slice_release(&slice); return 1
+        }
+        let tok token.Tok = file.tokens[name_token]
+        if (tok.len <= 0 || tok.start < 0 || tok.start + tok.len > file.source_len) {
+            free(binding_sym.to_type(*void)); free(sym_map.to_type(*void))
+            checked_slice_release(&slice); return 1
+        }
+        // 导入的局部符号在 GenState 中没有作用域弹出点；给名字加不可由源码
+        // 产生的缓存前缀，避免它遮蔽后续函数查到的同名全局/局部。
+        let prefixed [512]u8
+        let pn int = 0
+        prefixed[pn] = 1; pn += 1
+        pn = support.append_int(&prefixed[0], pn, decl_row_override)
+        pn = support.append_byte(&prefixed[0], pn, '.')
+        if (tok.len > 480) {
+            free(binding_sym.to_type(*void)); free(sym_map.to_type(*void))
+            checked_slice_release(&slice); return 1
+        }
+        let ti int = 0
+        for ti < tok.len {
+            prefixed[pn] = file.source[tok.start + ti]
+            pn += 1
+            ti += 1
+        }
+        let name_off int = support.tml_intern_str(&prefixed[0], 0, pn)
+        if (name_off < 0) {
+            free(binding_sym.to_type(*void)); free(sym_map.to_type(*void))
+            checked_slice_release(&slice); return -1
+        }
+        let added int = sym_push_pool(name_off, pn, binding.sym_kind,
+            binding.sym_type_id, binding.sym_flags)
+        if (added < 0) {
+            free(binding_sym.to_type(*void)); free(sym_map.to_type(*void))
+            checked_slice_release(&slice); return -1
+        }
+        table.ms().syms[added].offset = binding.sym_offset
+        table.ms().syms[added].const_expr_off = -1
+        table.ms().syms[added].const_expr_len = 0
+        table.ms().syms[added].const_expr_kind = 0
+        table.ms().syms[added].def_line = tok.line
+        table.ms().syms[added].def_col = tok.col
+        table.ms().syms[added].ast_binding_row = -1
+        binding_sym[si] = added
+        si += 1
+    }
+    let expr_base int = v.expr_count
+    let stmt_base int = v.stmt_count
+    let edge_base int = v.stmt_expr_count
+    let binding_base int = v.binding_count
+    let i int = 0
+    for i < slice.expr_n {
+        let source ast.AstExpr = slice.exprs[i]
+        let dest *ast.AstExpr = &v.expr_nodes[expr_base + i]
+        dest[0] = source
+        dest.file_id = file_id
+        dest.first += token_delta
+        dest.after += token_delta
+        dest.token_count = file_token_n
+        if (dest.first < 0 || dest.after < dest.first || dest.after > file_token_n) {
+            free(binding_sym.to_type(*void)); free(sym_map.to_type(*void))
+            checked_slice_release(&slice); return 1
+        }
+        let mapped int = -1
+        if (source.binding_row >= 0) {
+            if (source.binding_row >= slice.binding_n) {
+                free(binding_sym.to_type(*void)); free(sym_map.to_type(*void))
+                checked_slice_release(&slice); return 1
+            }
+            mapped = binding_sym[source.binding_row]
+        } else if (source.sym_id >= 0) {
+            if (source.sym_id >= max_old) {
+                free(binding_sym.to_type(*void)); free(sym_map.to_type(*void))
+                checked_slice_release(&slice); return 1
+            }
+            mapped = sym_map[source.sym_id]
+            if (mapped < 0) {
+            }
+        }
+        if (mapped >= 0) {
+            dest.sym_id = mapped
+            dest.sym_name_off = table.ms().syms[mapped].name_off
+            dest.sym_name_len = table.ms().syms[mapped].name_len
+        } else {
+            dest.sym_id = -1
+            dest.sym_name_off = -1
+            dest.sym_name_len = 0
+        }
+        if (source.child0 >= 0) { dest.child0 = expr_base + source.child0 }
+        if (source.child1 >= 0) { dest.child1 = expr_base + source.child1 }
+        if (source.child2 >= 0) { dest.child2 = expr_base + source.child2 }
+        if (source.binding_row >= 0) {
+            dest.binding_row = binding_base + source.binding_row
+        }
+        i += 1
+    }
+    i = 0
+    for i < slice.stmt_n {
+        let source ast.AstStmt = slice.stmts[i]
+        let dest *ast.AstStmt = &v.stmt_nodes[stmt_base + i]
+        dest[0] = source
+        dest.file_id = file_id
+        dest.first += token_delta
+        dest.after += token_delta
+        dest.token_count = file_token_n
+        if (dest.first < 0 || dest.after < dest.first || dest.after > file_token_n) {
+            free(binding_sym.to_type(*void)); free(sym_map.to_type(*void))
+            checked_slice_release(&slice); return 1
+        }
+        if (source.parent >= 0) { dest.parent = stmt_base + source.parent }
+        if (source.first_child >= 0) { dest.first_child = stmt_base + source.first_child }
+        if (source.last_child >= 0) { dest.last_child = stmt_base + source.last_child }
+        if (source.next_sibling >= 0) { dest.next_sibling = stmt_base + source.next_sibling }
+        if (source.root_next >= 0) { dest.root_next = stmt_base + source.root_next }
+        if (source.first_expr >= 0) { dest.first_expr = edge_base + source.first_expr }
+        if (source.last_expr >= 0) { dest.last_expr = edge_base + source.last_expr }
+        if (source.first_binding >= 0) {
+            dest.first_binding = binding_base + source.first_binding
+        }
+        if (source.last_binding >= 0) {
+            dest.last_binding = binding_base + source.last_binding
+        }
+        i += 1
+    }
+    i = 0
+    for i < slice.edge_n {
+        let source ast.AstStmtExpr = slice.edges[i]
+        let dest *ast.AstStmtExpr = &v.stmt_exprs[edge_base + i]
+        dest[0] = source
+        if (source.expr_id >= 0) { dest.expr_id = expr_base + source.expr_id }
+        if (source.next >= 0) { dest.next = edge_base + source.next }
+        i += 1
+    }
+    i = 0
+    for i < slice.binding_n {
+        let source ast.AstBinding = slice.bindings[i]
+        let dest *ast.AstBinding = &v.bindings[binding_base + i]
+        dest[0] = source
+        dest.file_id = file_id
+        dest.name_token += token_delta
+        if (dest.name_token < 0 || dest.name_token >= file_token_n) {
+            free(binding_sym.to_type(*void)); free(sym_map.to_type(*void))
+            checked_slice_release(&slice); return 1
+        }
+        dest.sym_id = binding_sym[i]
+        if (source.stmt_id >= 0) { dest.stmt_id = stmt_base + source.stmt_id }
+        if (source.next >= 0) { dest.next = binding_base + source.next }
+        i += 1
+    }
+    let row int = v.function_count
+    let function *ast.AstFunctionContext = &v.function_nodes[row]
+    function.file_id = file_id
+    function.owner_decl = slice.owner_decl
+    function.decl_row = target_decl
+    function.token_first = new_first
+    function.token_after = new_first + (slice.token_after - slice.token_first)
+    if (function.token_after < new_first || function.token_after > file_token_n) {
+        free(binding_sym.to_type(*void)); free(sym_map.to_type(*void))
+        checked_slice_release(&slice); return 1
+    }
+    function.expr_first = expr_base
+    function.expr_after = expr_base + slice.expr_n
+    function.stmt_first = stmt_base
+    function.stmt_after = stmt_base + slice.stmt_n
+    function.edge_first = edge_base
+    function.edge_after = edge_base + slice.edge_n
+    function.binding_first = binding_base
+    function.binding_after = binding_base + slice.binding_n
+    function.body_stmt = stmt_base + slice.body_stmt
+    function.asm_first = 0
+    function.asm_after = 0
+    // 视图是副本：行数必须提交回 arena 全局计数，否则 verify 看到空 arena。
+    ast.ast_view_append_expr(slice.expr_n)
+    ast.ast_view_append_stmt(slice.stmt_n)
+    ast.ast_view_append_edge(slice.edge_n)
+    ast.ast_view_append_binding(slice.binding_n)
+    ast.ast_view_append_function()
+    v.decl_nodes[target_decl].body_stmt = function.body_stmt
+    free(binding_sym.to_type(*void))
+    free(sym_map.to_type(*void))
+    checked_slice_release(&slice)
+    if (out_index != 0) { out_index[0] = row }
+    return 0
+}

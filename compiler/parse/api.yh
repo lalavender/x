@@ -24,7 +24,19 @@ pub struct ParseCtx {
     ctx_block int // 表达式块上下文：1 = 该表达式后可能紧跟 {
     ir_reject_reason int // 最近函数的拒绝阶段：1上下文…7落底（构建统计用）
     type_abi int // 当前函数/结构体声明的默认调用约定；0 = ABI_YH
+    nest_depth int // 表达式/类型递归深度守卫
 }
+
+// EnumPendingState：枚举判别值延迟求值表（pass1 登记，正文捕获后回填）。
+struct EnumPendingState {
+    n int
+    sym [64]int
+    first [64]int
+    after [64]int
+    prev [64]int
+}
+
+let g_enum_pending EnumPendingState
 
 // ctx：解析阶段状态窄口；返回单例指针。
 pub fn ctx() *ParseCtx {
@@ -39,7 +51,7 @@ pub fn ctx() *ParseCtx {
 //   * 关闭 AST 捕获（这些求值不产生持久 AST）
 //   * 置位折叠开关，使常量折叠按编译期语义进行
 // 失败时已写诊断并返回 -1；成功但游标未停在区间末尾视为内部错误。
-pub fn eval_token_range(first int, after int, out *support.Res) int {
+fn eval_token_range(first int, after int, out *support.Res) int {
     if (out == 0 || first < 0 || after <= first || after > token.ctx().count) {
         return errors.fail("内部错误：表达式 token 范围无效")
     }
@@ -384,23 +396,23 @@ pub fn parse_source_ct_layout_exprs() int {
 // ct_enum_pending_run：按登记顺序回填延迟的枚举成员常量。显式成员重解析表达式
 // （此时编译期函数正文已捕获），隐式成员取前一成员值 + 1。
 pub fn ct_enum_pending_run() int {
-    if (enump_n == 0) { return 0 }
+    if (g_enum_pending.n == 0) { return 0 }
     let saved_pos int = token.ctx().pos
     let saved_capture int = support.session().ast_capture
     support.session().ast_capture = 0
     let i int = 0
-    for i < enump_n {
-        let sym int = enump_sym[i]
+    for i < g_enum_pending.n {
+        let sym int = g_enum_pending.sym[i]
         let val i64 = 0
-        if (enump_first[i] < 0) {
-            let prev int = enump_prev[i]
+        if (g_enum_pending.first[i] < 0) {
+            let prev int = g_enum_pending.prev[i]
             if (prev >= 0) {
                 let pv int = table.ms().syms[prev].cval.to_type(int)
                 val = (pv + 1).to_type(i64)
             }
         } else {
-            let first int = enump_first[i]
-            let after int = enump_after[i]
+            let first int = g_enum_pending.first[i]
+            let after int = g_enum_pending.after[i]
             if (after <= first || after > token.ctx().count) {
                 support.session().ast_capture = saved_capture
                 token.ctx().pos = saved_pos
@@ -714,7 +726,7 @@ pub fn parse_source_ct_fns() int {
 }
 
 // parse_top_decl：消费可选的单组属性、pub 与一条顶层声明，并清理属性状态。
-pub fn parse_top_decl() int {
+fn parse_top_decl() int {
     let attr_pos int = token.ctx().pos
     support.fc().c_decl_pub = 0
     support.fc().c_decl_attrs = 0
@@ -891,6 +903,6 @@ pub fn mod_parse_head() int {
 }
 
 // p_cur：当前 token 种类。
-pub fn p_cur() int {
+fn p_cur() int {
     return token.ctx().tokens[token.ctx().pos].kind
 }

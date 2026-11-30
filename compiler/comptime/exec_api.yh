@@ -1,0 +1,622 @@
+module comptime
+import errors
+import support
+import token
+
+// ============================================================================
+// exec_api.yh —— CT 执行入口：全局聚合、IR 导入、注册表、接口与调用
+//
+// 从 comptime/api.yh 拆出。布局/值请求调度在 layout_api.yh，只读表访问在
+// read_api.yh；模型结构在 api.yh。
+// ============================================================================
+
+// ct_global_agg_modelable：判断类型能否在编译期建模。
+// 只接受整数/浮点标量、整数或浮点元素的定长数组，以及字段递归满足同一条件的
+// 结构体。指针（含字符串元素）、切片、联合体不建模：前端的全局初始化对它们
+// 要么拒绝，要么只能给出数据标签，建模会得到错误的元素值。
+pub fn ct_global_agg_modelable(type_id int, depth int) int {
+    if (depth >= 32 || type_id < 0 || type_id >= ct_types_bound()) { return 0 }
+    if (ct_ty_is_integer(type_id) != 0 || ct_ty_is_float(type_id) != 0) {
+        return 1
+    }
+    let kind int = ct_type_row(type_id).kind
+    if (kind == CT_TY_ARRAY) {
+        let elem int = ct_type_row(type_id).elem
+        return (ct_ty_is_integer(elem) != 0 || ct_ty_is_float(elem) != 0) .
+            to_type(int)
+    }
+    if (kind == CT_TY_STRUCT) {
+        let st CtTypeRow = ct_type_row(type_id)
+        let i int = 0
+        for i < st.len {
+            if (ct_global_agg_modelable(ct_field_row(st.sub + i).type_id,
+                    depth + 1) == 0) { return 0 }
+            i += 1
+        }
+        return 1
+    }
+    return 0
+}
+
+// ct_global_agg_new：在全局常量区建一个模型对象并预置零值，返回对象指针；
+// 0 表示失败（诊断已给出）。elem_type 约定同 ct_ir_aggregate_new：数组传元素
+// 类型、结构体传自身类型。结构体按字段类型逐个预置类型，命名式字面量漏写的
+// 字段因此得到正确的零值类型。
+pub fn ct_global_agg_new(elem_type int, count int) i64 {
+    let aggregate *CtAggregate = ct_ir_aggregate_new(&g_ct_agg.pool,
+        elem_type, count)
+    if (aggregate == 0) { return 0 }
+    let struct_like int = (elem_type >= 0 && elem_type < ct_types_bound()
+        && ct_ty_kind(elem_type) == CT_TY_STRUCT).to_type(int)
+    let st CtTypeRow
+    if (struct_like != 0) { st = ct_type_row(elem_type) }
+    let i int = 0
+    for i < count {
+        let slot_type int = elem_type
+        if (struct_like != 0 && i < st.len) {
+            slot_type = ct_field_row(st.sub + i).type_id
+        }
+        aggregate.values[i].type_id = slot_type
+        aggregate.values[i].value = 0
+        aggregate.values[i].is_lit = 0
+        aggregate.values[i].lit_big = 0
+        i += 1
+    }
+    return aggregate.to_type(u64).to_type(i64)
+}
+
+// ct_global_agg_set：写入模型第 index 个元素/字段的标量值，按目标类型归一
+// （整数截断到宽度、浮点窄化）。返回 0 成功，-1 表示内部越界。
+pub fn ct_global_agg_set(obj i64, index int, type_id int, value i64) int {
+    let slot *CtValue = ct_global_agg_slot(obj, index)
+    if (slot == 0) {
+        return ct_err("内部错误：全局聚合常量模型写入越界")
+    }
+    slot.type_id = type_id
+    slot.value = ct_ir_norm_scalar(type_id, value)
+    slot.is_lit = 0
+    slot.lit_big = 0
+    return 0
+}
+
+// ct_global_agg_set_obj：写入模型第 index 个元素/字段的嵌套聚合对象指针。
+pub fn ct_global_agg_set_obj(obj i64, index int, type_id int,
+    child i64) int {
+    let slot *CtValue = ct_global_agg_slot(obj, index)
+    if (slot == 0 || child == 0) {
+        return ct_err("内部错误：全局聚合常量嵌套模型写入越界")
+    }
+    slot.type_id = type_id
+    slot.value = child
+    slot.is_lit = 0
+    slot.lit_big = 0
+    return 0
+}
+
+// ct_global_agg_register：登记符号的编译期模型；同一符号重复登记（多遍解析）
+// 时覆盖旧对象，保持「最后一个模型生效」。
+pub fn ct_global_agg_register(sym_id int, obj i64) int {
+    if (sym_id < 0 || obj == 0) {
+        return ct_err("内部错误：全局聚合常量模型登记参数无效")
+    }
+    let i int = 0
+    for i < g_ct_agg.n {
+        if (g_ct_agg.aggs[i].sym_id == sym_id) {
+            g_ct_agg.aggs[i].obj = obj
+            return 0
+        }
+        i += 1
+    }
+    if (g_ct_agg.n >= CT_GLOBAL_AGG_CAP) {
+        return ct_err("全局聚合常量过多（编译期模型上限 1024 个）")
+    }
+    g_ct_agg.aggs[g_ct_agg.n].sym_id = sym_id
+    g_ct_agg.aggs[g_ct_agg.n].obj = obj
+    g_ct_agg.n += 1
+    return 0
+}
+
+// ct_global_agg_lookup：查符号的编译期模型对象指针；未登记返回 0。
+pub fn ct_global_agg_lookup(sym_id int) i64 {
+    let i int = 0
+    for i < g_ct_agg.n {
+        if (g_ct_agg.aggs[i].sym_id == sym_id) { return g_ct_agg.aggs[i].obj }
+        i += 1
+    }
+    return 0
+}
+
+// ct_ir_import：将刚完成语义检查的函数 AST 切片复制进 comptime 自有 arena。
+pub fn ct_ir_import(sym_id int, expr_src *CtExpr, expr_first int, expr_n int,
+    stmt_src *CtStmt, stmt_first int, stmt_n int, edge_src *CtEdge, edge_first int,
+    edge_n int, binding_src *CtBinding, binding_first int, binding_n int,
+    body_stmt int) int {
+    let row int = ct_find(sym_id)
+    if (row < 0 || g_ct_model.functions[row].ir_ready != 0
+        || expr_first < 0 || stmt_first < 0 || edge_first < 0
+        || binding_first < 0 || expr_n < 0 || stmt_n <= 0
+        || edge_n < 0 || binding_n < 0
+        || body_stmt < stmt_first || body_stmt >= stmt_first + stmt_n) {
+        return errors.fail("内部错误：编译期 typed IR 切片不连续")
+    }
+    let expr_dst int = g_ct_model.ir_expr_n
+    let stmt_dst int = g_ct_model.ir_stmt_n
+    let edge_dst int = g_ct_model.ir_edge_n
+    let binding_dst int = g_ct_model.ir_binding_n
+    if (ct_ir_grow(1, expr_dst + expr_n) != 0
+        || ct_ir_grow(5, expr_dst + expr_n) != 0
+        || ct_ir_grow(2, stmt_dst + stmt_n) != 0
+        || ct_ir_grow(3, edge_dst + edge_n) != 0
+        || ct_ir_grow(4, binding_dst + binding_n) != 0) { return -1 }
+    if (expr_n > 0 && ct_ir_copy_slice(&g_ct_model.ir_exprs[expr_dst].kind,
+            &expr_src[expr_first].kind, expr_n, sizeof(CtExpr)) != 0) { return -1 }
+    if (ct_ir_register_string_pool(expr_dst, expr_n) != 0) { return -1 }
+    if (stmt_n > 0 && ct_ir_copy_slice(&g_ct_model.ir_stmts[stmt_dst].kind,
+            &stmt_src[stmt_first].kind, stmt_n, sizeof(CtStmt)) != 0) { return -1 }
+    if (edge_n > 0 && ct_ir_copy_slice(&g_ct_model.ir_edges[edge_dst].expr_id,
+            &edge_src[edge_first].expr_id, edge_n, sizeof(CtEdge)) != 0) { return -1 }
+    if (binding_n > 0 && ct_ir_copy_slice(&g_ct_model.ir_bindings[binding_dst].id,
+            &binding_src[binding_first].id, binding_n, sizeof(CtBinding)) != 0) { return -1 }
+    ct_ir_rebase(expr_first, expr_n, stmt_first, stmt_n, edge_first, edge_n,
+        binding_first, binding_n, expr_dst, stmt_dst, edge_dst, binding_dst)
+    g_ct_model.ir_expr_n = expr_dst + expr_n
+    g_ct_model.ir_stmt_n = stmt_dst + stmt_n
+    g_ct_model.ir_edge_n = edge_dst + edge_n
+    g_ct_model.ir_binding_n = binding_dst + binding_n
+    g_ct_model.functions[row].ir_expr_first = expr_dst
+    g_ct_model.functions[row].ir_expr_after = expr_dst + expr_n
+    g_ct_model.functions[row].ir_stmt_first = stmt_dst
+    g_ct_model.functions[row].ir_stmt_after = stmt_dst + stmt_n
+    g_ct_model.functions[row].ir_edge_first = edge_dst
+    g_ct_model.functions[row].ir_edge_after = edge_dst + edge_n
+    g_ct_model.functions[row].ir_binding_first = binding_dst
+    g_ct_model.functions[row].ir_binding_after = binding_dst + binding_n
+    g_ct_model.functions[row].ir_body_stmt = body_stmt + stmt_dst - stmt_first
+    let support int = ct_ir_support_code(stmt_dst, stmt_dst + stmt_n,
+        expr_dst, expr_dst + expr_n)
+    g_ct_model.functions[row].ir_supported = (support == 0).to_type(int)
+    g_ct_model.functions[row].ir_unsupported = support
+    g_ct_model.functions[row].ir_ready = 1
+    return 0
+}
+
+// ct_ir_data_emit_global：把全局初始化中的 CT 聚合和 backing 写入目标数据区。
+pub fn ct_ir_data_emit_global(sym_id int, type_id int, value *CtValue) int {
+    if (sym_id < 0 || sym_id >= ct_syms_bound() || value == 0
+        || value.type_id != type_id || ct_ir_return_supported(type_id) == 0) {
+        return ct_err("全局编译期聚合初始化类型无效")
+    }
+    ct_ir_data_bind_iface_label(sym_id)
+    let label int = (ct_sym_row(sym_id).flags & CT_F_EXTERN) != 0 ?
+        ct_sym_row(sym_id).cval.to_type(int) : -1
+    if (ct_static_data_record(sym_id, label, type_id, value) != 0
+        || ct_ir_data_value(type_id, value, 0) != 0) { return -1 }
+    return 0
+}
+
+// ct_ir_param_supported：判断形参类型是否有稳定的编译期值与复制语义。
+pub fn ct_ir_param_supported(type_id int) int {
+    if (type_id < 0 || type_id >= ct_types_bound()) { return 0 }
+    let kind int = ct_type_row(type_id).kind
+    if (ct_ty_is_integer(type_id) != 0 || ct_ty_is_float(type_id) != 0) { return 1 }
+    // 指针形参只别名调用方帧的标量槽；指向指针或聚合的指针仍拒绝。
+    if (kind == CT_TY_PTR) {
+        return (ct_ty_is_integer(ct_type_row(type_id).elem) != 0
+            || ct_ty_is_float(ct_type_row(type_id).elem) != 0).to_type(int)
+    }
+    if (kind == CT_TY_ARRAY) { return ct_ir_array_supported(type_id, 0) }
+    if (kind == CT_TY_STRUCT || kind == CT_TY_UNION) {
+        return ct_ir_struct_supported(type_id, 0)
+    }
+    if (kind == CT_TY_SLICE) {
+        let elem int = ct_type_row(type_id).elem
+        return ct_ir_slice_elem_supported(elem, 0)
+    }
+    return 0
+}
+
+// ct_ir_return_supported：返回值限于标量整数/浮点、受支持聚合及整数切片。
+pub fn ct_ir_return_supported(type_id int) int {
+    if (type_id < 0 || type_id >= ct_types_bound()) { return 0 }
+    let kind int = ct_type_row(type_id).kind
+    if (ct_ty_is_integer(type_id) != 0 || ct_ty_is_float(type_id) != 0) { return 1 }
+    if (kind == CT_TY_ARRAY) { return ct_ir_array_supported(type_id, 0) }
+    if (kind == CT_TY_STRUCT || kind == CT_TY_UNION) {
+        return ct_ir_struct_supported(type_id, 0)
+    }
+    if (kind == CT_TY_SLICE) {
+        return ct_ir_slice_elem_supported(ct_type_row(type_id).elem, 0)
+    }
+    return 0
+}
+
+// ct_register：登记函数签名并复制正文源/token，供后续常量初始化稳定求值。
+pub fn ct_register(sym_id int, names *int, name_lens *int, types *int,
+    param_n int, ret_type int, body_first int, body_after int,
+    locs_path *char, locs_len int) int {
+    if (sym_id < 0 || sym_id >= ct_syms_bound() || param_n < 0 || param_n > 64
+        || body_first < 0 || body_after <= body_first || body_after > token.ctx().count) {
+        return errors.fail("内部错误：编译期函数登记范围无效")
+    }
+    if (g_ct_model.function_n == g_ct_model.function_cap && ct_grow() != 0) { return -1 }
+    let row int = g_ct_model.function_n
+    let nbytes int = support.src_ctx().length + 1
+    let src *u8 = malloc(nbytes.to_type(u64)).to_type(*u8)
+    let body_n int = body_after - body_first
+    let body *CtToken = malloc((body_n * sizeof(CtToken)).to_type(u64)).to_type(*CtToken)
+    // 来源路径：默认保留绝对路径供诊断；`--trimpath` 时用项目相对路径，
+    // 让 .s.ct / CT 诊断不随项目搬迁变化。
+    // 路径由调用方算好传入（locs_path/locs_len）：执行器不认识项目文件表，
+    // 否则 comptime 就得依赖 proj，破坏「CT 执行器只依赖 support/token」。
+    let path_len int = locs_len
+    let use_loc int = (locs_len > 0).to_type(int)
+    if (locs_path == 0) { path_len = 0; use_loc = 0 }
+    if (path_len <= 0 && support.src_ctx().path != 0) {
+        for support.src_ctx().path[path_len] != 0 { path_len += 1 }
+    }
+    let src_path *u8 = 0
+    if (path_len > 0) {
+        src_path = malloc((path_len + 1).to_type(u64)).to_type(*u8)
+    }
+    let params *CtParam = 0
+    let imports *CtImport = 0
+    if (param_n > 0) {
+        params = malloc((param_n * sizeof(CtParam)).to_type(u64)).to_type(*CtParam)
+    }
+    let import_n int = 0
+    let ii int = 0
+    for ii < ct_import_count() {
+        if (ct_import_module(ii) >= 0) { import_n += 1 }
+        ii += 1
+    }
+    if (import_n > 0) {
+        imports = malloc((import_n * sizeof(CtImport)).to_type(u64)).to_type(*CtImport)
+    }
+    if (src == 0 || body == 0 || (path_len > 0 && src_path == 0)
+        || (param_n > 0 && params == 0)
+        || (import_n > 0 && imports == 0)) {
+        if (src != 0) { free(src.to_type(*void)) }
+        if (body != 0) { free(body.to_type(*void)) }
+        if (src_path != 0) { free(src_path.to_type(*void)) }
+        if (params != 0) { free(params.to_type(*void)) }
+        if (imports != 0) { free(imports.to_type(*void)) }
+        return errors.fail("编译期函数快照分配失败")
+    }
+    memcpy(src, support.src_ctx().data, support.src_ctx().length.to_type(u64))
+    src[support.src_ctx().length] = 0
+    let path_i int = 0
+    for path_i < path_len {
+        if (use_loc != 0) {
+            src_path[path_i] = locs_path[path_i].to_type(u8)
+        } else {
+            src_path[path_i] = support.src_ctx().path[path_i].to_type(u8)
+        }
+        path_i += 1
+    }
+    if (src_path != 0) { src_path[path_len] = 0 }
+    let ti int = 0
+    for ti < body_n {
+        let tok token.Tok = token.ctx().tokens[body_first + ti]
+        body[ti].kind = tok.kind
+        body[ti].start = tok.start
+        body[ti].len = tok.len
+        body[ti].line = tok.line
+        body[ti].col = tok.col
+        ti += 1
+    }
+    let i int = 0
+    for i < param_n {
+        params[i].name_start = names[i]
+        params[i].name_len = name_lens[i]
+        params[i].type_id = types[i]
+        i += 1
+    }
+    ii = 0
+    let import_row int = 0
+    for ii < ct_import_count() {
+        let module_id int = ct_import_module(ii)
+        if (module_id >= 0) {
+            let imp CtImportRow = ct_import_row(ii)
+            imports[import_row].alias_off = imp.alias_off
+            imports[import_row].alias_len = imp.alias_len
+            imports[import_row].module_id = module_id
+            import_row += 1
+        }
+        ii += 1
+    }
+    g_ct_model.functions[row].sym_id = sym_id
+    g_ct_model.functions[row].ret_type = ret_type
+    g_ct_model.functions[row].param_n = param_n
+    g_ct_model.functions[row].params = params
+    g_ct_model.functions[row].import_n = import_n
+    g_ct_model.functions[row].imports = imports
+    g_ct_model.functions[row].src = src
+    g_ct_model.functions[row].src_path = src_path
+    g_ct_model.functions[row].src_path_len = path_len
+    g_ct_model.functions[row].src_body_line = token.ctx().tokens[body_first].line
+    if (support.session().ct_origin_active != 0) {
+        g_ct_model.functions[row].src_body_line = support.session().ct_origin_line
+    }
+    g_ct_model.functions[row].src_line_bias = errors.diag().line_bias
+    g_ct_model.functions[row].body = body
+    g_ct_model.functions[row].body_n = body_n
+    g_ct_model.functions[row].body_token_first = body_first
+    g_ct_model.functions[row].ir_ready = 0
+    g_ct_model.functions[row].ir_supported = 0
+    g_ct_model.functions[row].ir_unsupported = 0
+    g_ct_model.functions[row].ir_expr_first = 0
+    g_ct_model.functions[row].ir_expr_after = 0
+    g_ct_model.functions[row].ir_stmt_first = 0
+    g_ct_model.functions[row].ir_stmt_after = 0
+    g_ct_model.functions[row].ir_edge_first = 0
+    g_ct_model.functions[row].ir_edge_after = 0
+    g_ct_model.functions[row].ir_binding_first = 0
+    g_ct_model.functions[row].ir_binding_after = 0
+    g_ct_model.functions[row].ir_body_stmt = -1
+    g_ct_model.function_n += 1
+    return 0
+}
+
+// ct_find：按模块符号编号查找编译期函数登记项。
+pub fn ct_find(sym_id int) int {
+    let i int = 0
+    for i < g_ct_model.function_n {
+        if (g_ct_model.functions[i].sym_id == sym_id) { return i }
+        i += 1
+    }
+    return -1
+}
+
+// ct_iface_count：返回当前编译单元已登记的 CT 函数数量，供接口闭包导出使用。
+pub fn ct_iface_count() int {
+    return g_ct_model.function_n
+}
+
+// ct_iface_function：返回一条 CT 函数的只读快照；越界返回零初始化记录。
+pub fn ct_iface_function(row int) CtFunction {
+    let empty CtFunction
+    empty.sym_id = -1
+    if (row < 0 || row >= g_ct_model.function_n) { return empty }
+    return g_ct_model.functions[row]
+}
+
+// ct_iface_call_target：读取一个函数体内指定调用 token 对应的显式 CT 目标。
+// token_index 是原始 token 表编号，未命中返回 -1。
+pub fn ct_iface_call_target(row int, token_index int) int {
+    if (row < 0 || row >= g_ct_model.function_n) { return -1 }
+    let item CtFunction = g_ct_model.functions[row]
+    let i int = item.ir_expr_first
+    for i < item.ir_expr_after {
+        let expr CtExpr = g_ct_model.ir_exprs[i]
+        if (expr.kind == 5 && expr.op == token.TK_DOLLAR
+            && expr.first == token_index) {
+            return expr.sym_id
+        }
+        i += 1
+    }
+    return -1
+}
+
+// ct_iface_const_target：查找函数体指定 token 对应的模块级常量符号。
+// 局部 const 已有函数绑定行，不能作为跨模块闭包常量重复导出。
+pub fn ct_iface_const_target(row int, token_index int) int {
+    if (row < 0 || row >= g_ct_model.function_n) { return -1 }
+    let item CtFunction = g_ct_model.functions[row]
+    let i int = item.ir_expr_first
+    for i < item.ir_expr_after {
+        let expr CtExpr = g_ct_model.ir_exprs[i]
+        if (expr.kind == 1 && expr.sym_kind == CT_SYM_CONST
+            && expr.sym_id >= 0 && expr.first == token_index
+            && (expr.binding_row < item.ir_binding_first
+                || expr.binding_row >= item.ir_binding_after)) {
+            return expr.sym_id
+        }
+        i += 1
+    }
+    return -1
+}
+
+// ct_iface_const_count：统计函数 typed IR 中的模块级常量引用。
+pub fn ct_iface_const_count(row int) int {
+    if (row < 0 || row >= g_ct_model.function_n) { return 0 }
+    let item CtFunction = g_ct_model.functions[row]
+    let count int = 0
+    let i int = item.ir_expr_first
+    for i < item.ir_expr_after {
+        let expr CtExpr = g_ct_model.ir_exprs[i]
+        if (expr.kind == 1 && expr.sym_kind == CT_SYM_CONST
+            && expr.sym_id >= 0
+            && (expr.binding_row < item.ir_binding_first
+                || expr.binding_row >= item.ir_binding_after)) {
+            count += 1
+        }
+        i += 1
+    }
+    return count
+}
+
+// ct_iface_const_at：返回函数第 ordinal 个模块级常量引用的符号编号。
+pub fn ct_iface_const_at(row int, ordinal int) int {
+    if (row < 0 || row >= g_ct_model.function_n || ordinal < 0) { return -1 }
+    let item CtFunction = g_ct_model.functions[row]
+    let seen int = 0
+    let i int = item.ir_expr_first
+    for i < item.ir_expr_after {
+        let expr CtExpr = g_ct_model.ir_exprs[i]
+        if (expr.kind == 1 && expr.sym_kind == CT_SYM_CONST
+            && expr.sym_id >= 0
+            && (expr.binding_row < item.ir_binding_first
+                || expr.binding_row >= item.ir_binding_after)) {
+            if (seen == ordinal) { return expr.sym_id }
+            seen += 1
+        }
+        i += 1
+    }
+    return -1
+}
+
+// ct_iface_local_type_target：返回局部声明类型 token 对应的语义类型编号。
+pub fn ct_iface_local_type_target(row int, token_index int) int {
+    if (row < 0 || row >= g_ct_model.function_n) { return -1 }
+    let item CtFunction = g_ct_model.functions[row]
+    let i int = item.ir_binding_first
+    for i < item.ir_binding_after {
+        let binding CtBinding = g_ct_model.ir_bindings[i]
+        if (binding.is_param == 0 && binding.name_token + 1 == token_index) {
+            // for-in 元素/下标绑定后跟 `in` 或 `,`，不是「名字 <类型> =」声明：
+            // 局部类型改写只针对声明形态，循环绑定在改写后的正文里保持原样
+            // （否则闭包发射会在这里找不到初始化等号而报「无法确定类型范围」）。
+            // token_index 是绝对 token 下标；body[] 以函数体左花括号为 0 基。
+            let rel int = token_index - item.body_token_first
+            if (rel >= 0 && rel < item.body_n
+                && (item.body[rel].kind == token.TK_IN
+                    || item.body[rel].kind == token.TK_COMMA)) {
+                return -1
+            }
+            return binding.sym_type_id
+        }
+        i += 1
+    }
+    return -1
+}
+
+// ct_iface_call_count：返回已捕获正文中显式 CT 调用的数量。
+pub fn ct_iface_call_count(row int) int {
+    if (row < 0 || row >= g_ct_model.function_n) { return 0 }
+    let item CtFunction = g_ct_model.functions[row]
+    let count int = 0
+    let i int = item.ir_expr_first
+    for i < item.ir_expr_after {
+        if (g_ct_model.ir_exprs[i].kind == 5 && g_ct_model.ir_exprs[i].op == token.TK_DOLLAR) {
+            count += 1
+        }
+        i += 1
+    }
+    return count
+}
+
+// ct_iface_call_at：返回正文第 ordinal 个显式 CT 调用的目标符号编号。
+pub fn ct_iface_call_at(row int, ordinal int) int {
+    if (row < 0 || row >= g_ct_model.function_n || ordinal < 0) { return -1 }
+    let item CtFunction = g_ct_model.functions[row]
+    let seen int = 0
+    let i int = item.ir_expr_first
+    for i < item.ir_expr_after {
+        let expr CtExpr = g_ct_model.ir_exprs[i]
+        if (expr.kind == 5 && expr.op == token.TK_DOLLAR) {
+            if (seen == ordinal) { return expr.sym_id }
+            seen += 1
+        }
+        i += 1
+    }
+    return -1
+}
+
+// ct_is_prepared：查询函数是否已有 pass2a 前捕获的 typed IR 正文。
+pub fn ct_is_prepared(sym_id int) int {
+    let row int = ct_find(sym_id)
+    if (row < 0) { return 0 }
+    return g_ct_model.functions[row].ir_ready
+}
+
+// ct_call：校验常量实参并执行 CT 函数，将最外层聚合结果保留或物化。
+pub fn ct_call(sym_id int, args *support.Res, arg_n int, out *support.Res) int {
+    let values [64]CtValue
+    if (arg_n < 0 || arg_n > 64) { return ct_err("编译期调用实参数量无效") }
+    let i int = 0
+    for i < arg_n {
+        if (args[i].is_const == 0) { return ct_err("编译期调用的实参必须是常量") }
+        values[i].type_id = args[i].type_id
+        values[i].value = args[i].ival
+        values[i].is_lit = args[i].is_lit
+        values[i].lit_big = args[i].lit_big
+        i += 1
+    }
+    let value CtValue
+    let result_frame CtFrame
+    result_frame.aggregates = 0
+    result_frame.aggregate_element_count = 0
+    g_ct_model.eval_depth = 0
+    g_ct_model.ir_steps = 0
+    if (ct_invoke_in_frame(&result_frame, sym_id, &values[0], arg_n,
+            &value) != 0) {
+        ct_ir_aggregate_free_all(&result_frame)
+        return -1
+    }
+    let result_kind int = ct_type_row(value.type_id).kind
+    if (result_kind == CT_TY_ARRAY || result_kind == CT_TY_STRUCT
+        || result_kind == CT_TY_SLICE || result_kind == CT_TY_UNION) {
+        ct_ir_result_pool_keep(&result_frame)
+        if (ct_fold_mode() != 0) {
+            support.sem_res_const(out, value.type_id, value.value)
+            ct_res_is_addr_set(1)
+            return 0
+        }
+        let label int = ct_ir_data_emit_temp(value.type_id, &value)
+        if (label < 0) { return -1 }
+        support.sem_res_const(out, value.type_id, label.to_type(i64))
+        ct_res_is_addr_set(1)
+        return 0
+    }
+    ct_ir_aggregate_free_all(&result_frame)
+    support.sem_res_const(out, value.type_id, value.value)
+    if (ct_ty_is_float(value.type_id) != 0) {
+        // 浮点常量以 IEEE754 位模式同时写入 ival 与 fval_bits。
+        out.fval_bits = value.value
+        ct_res_is_addr_set(0)
+        return 0
+    }
+    ct_res_is_addr_set(0)
+    return 0
+}
+
+// ct_pub_agg_fn_add：登记一个 pub 聚合常量初始化式调用的编译期函数。
+pub fn ct_pub_agg_fn_add(sym_id int) int {
+    if (sym_id < 0 || g_ct_pub.pub_agg_fn_n >= 64) {
+        return ct_err("pub 聚合常量的编译期调用目标超过 64 个")
+    }
+    let i int = 0
+    for i < g_ct_pub.pub_agg_fn_n {
+        if (g_ct_pub.pub_agg_fn[i] == sym_id) { return 0 }
+        i += 1
+    }
+    g_ct_pub.pub_agg_fn[g_ct_pub.pub_agg_fn_n] = sym_id
+    g_ct_pub.pub_agg_fn_n += 1
+    return 0
+}
+
+// ct_pub_agg_fn_count：登记的 pub 聚合常量调用目标数量。
+pub fn ct_pub_agg_fn_count() int {
+    return g_ct_pub.pub_agg_fn_n
+}
+
+// ct_pub_agg_fn_at：第 ordinal 个 pub 聚合常量调用目标符号编号。
+pub fn ct_pub_agg_fn_at(ordinal int) int {
+    if (ordinal < 0 || ordinal >= g_ct_pub.pub_agg_fn_n) { return -1 }
+    return g_ct_pub.pub_agg_fn[ordinal]
+}
+
+// ct_target_symbol：仅在 $if 条件中把目标系统/架构名解析为不可遮蔽的布尔常量。
+// `windows` 于 W0-2a 追加：先让**种子**学会识别这个标记名，新一代源码才允许写
+// `$if (windows)`（顺序约束见 docs/02-plan/yh-Windows-x86_64-LLVM后端接入实施方案
+// §4.1；在旧种子上直接使用新标记会编译失败，等于锁死种子）。
+pub fn ct_target_symbol(start int, n int, out *support.Res) int {
+    let recognized int = 1
+    let value i64 = 0
+    if (ct_target_name_is(start, n, "linux", 5) != 0) {
+        value = (support.cfg().target.os == support.TARGET_OS_LINUX).to_type(i64)
+    } else if (ct_target_name_is(start, n, "darwin", 6) != 0) {
+        value = (support.cfg().target.os == support.TARGET_OS_DARWIN).to_type(i64)
+    } else if (ct_target_name_is(start, n, "windows", 7) != 0) {
+        value = (support.cfg().target.os == support.TARGET_OS_WINDOWS).to_type(i64)
+    } else if (ct_target_name_is(start, n, "arm64", 5) != 0) {
+        value = (support.cfg().target.arch == support.TARGET_ARCH_ARM64).to_type(i64)
+    } else if (ct_target_name_is(start, n, "x64", 3) != 0) {
+        value = (support.cfg().target.arch == support.TARGET_ARCH_X64).to_type(i64)
+    } else {
+        recognized = 0
+    }
+    if (recognized == 0) { return 0 }
+    support.sem_res_const(out, CT_TY_BOOL, value)
+    return 1
+}

@@ -69,7 +69,7 @@ G3（浮点全局）、G4（bool 控制 switch），另加 G1b（`&函数名`）
 | ~~G1b~~ | ~~`let p *fn(...) = &add`（函数名取址）~~ | v2, p32 | **已修复**：物化 8 字节槽写入函数地址再返回槽地址 | `lower/module_snapshot_lower_expr.yh` 的 `checked_lower_address_of` |
 | ~~G2b~~ | ~~`(c ? a : b).y`（三目结果成员访问）~~ | p33 | **已修复**：聚合三目先物化到临时槽再取址 | `lower/module_snapshot_lower_place.yh` 的 `checked_lower_lvalue_ptr` |
 | ~~G3~~ | ~~`let GF f64 = 1.5` / `let GF f32`~~ | p13, v4 | **2026-10-28 已修复**：浮点全局（含 f32 元素数组）可编译且值正确 | `backend/llvm_module.yh` 的 `llvm_preflight` + `parse/parse_global_static.yh` |
-| ~~G4~~ | ~~`switch b { case true { … } }`（控制为 `bool`）~~ | p15, v5, p31 | **已修复**：控制与 case 值都接受 bool，走 `icmp eq i8` 的相等比较 | `lower/module_snapshot_lower_flow.yh` 的控制/case 类型检查 |
+| ~~G4~~ | ~~`switch b { case true { … } }`（控制为 `bool`）~~ | p15, v5, p31 | **已修复**：控制与 case 值都接受 bool，走 `icmp eq i8` 的相等比较 | `lower/module_snapshot_lower_flow_switch.yh` 的控制/case 类型检查 |
 
 ### G2 根因与修复（2026-10-28）
 

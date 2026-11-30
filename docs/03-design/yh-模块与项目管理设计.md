@@ -136,7 +136,7 @@ import libs.os as l;
 | `import a.b.c;` | 三段及以上只按本项目目录 `a/b/c` 解析 | c |
 | `import a.cache as ac;` | 同上 | ac |
 
-解析规则（实现：`build/project_resolve.yh` 的 `pj_bind_imports`）：
+解析规则（实现：`proj/project_resolve.yh` 的 `pj_bind_imports`）：
 
 1. **单段**：三层查找；本项目内命中多个同名模块时直接报「模块名歧义」，
    提示改用路径导入（2026-11-09 之前是静默取第一个）。
@@ -346,7 +346,7 @@ B；app 要直接 import B 提供的模块，必须在自己的 dependencies 中
 同一项目内不同目录的同名模块是**两个**模块，不再静默合并（2026-11-09 修）：
 裸名导入命中多个即报歧义，必须用路径导入 + `as` 区分。仅当同一项目里出现
 同名模块时，产物标签与符号后缀才追加目录指纹（`proj/art.yh:mod_tag`、
-`build/project_resolve.yh:pj_mod_suffix`）；没有重名的项目命名与之前逐字节相同。
+`build/project_load.yh:pj_mod_suffix`）；没有重名的项目命名与之前逐字节相同。
 
 具名类型身份包含模块归属，机器符号编码包含提供方项目与模块；不能
 只把函数链接成 os_open。导入名和文件路径变化不应创造另一个类型。

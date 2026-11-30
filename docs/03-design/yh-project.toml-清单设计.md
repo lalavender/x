@@ -321,10 +321,10 @@ bridge = ["${YH_LLVM_ROOT}/llvm-host-darwin-aarch64/libyh-llvm-bridge.a"]
 
 | 关注点 | 位置 |
 | --- | --- |
-| TOML 子集解析 | `compiler/build/toml.yh` |
+| TOML 子集解析 | `compiler/proj/toml.yh`（ADR-0029：保留编译器专用实现） |
 | 清单 schema、发现、扫描、`[c]`、`[env]` | `compiler/build/project_index.yh` |
-| `[link*]` 组与 `whole` | `compiler/build/project_link.yh` |
+| `[link*]` 组与 `whole` | `compiler/proj/project_link.yh` |
 | 项目模型结构（`PProj`/`PLinkGroup`/`PEnv`…） | `compiler/proj/proj_00_model.yh` |
-| 三层名字解析、依赖键 | `compiler/build/project_resolve.yh` |
+| 三层名字解析、依赖键 | `compiler/proj/project_resolve.yh` |
 | 链接路径解析、`${NAME}` 展开、格式校验 | `compiler/link/link_inputs.yh` |
 | 验收用例 | `tests/modules/projects/`、`tests/modules/build-check.py` |

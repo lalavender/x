@@ -2,6 +2,7 @@ module check
 import support
 import table
 import token
+import types
 
 // ============================================================================
 // value_kernel.yh —— 值内核诊断适配（F4 收尾）
@@ -33,3 +34,146 @@ fn sem_report(code int) int {
     return -1
 }
 
+// sem_res_reset：语义结果清零；纯字段重置已上移 support.res_reset（与 Res 同层），
+// 此处仅转发，保留既有调用面。
+fn sem_res_reset(r *support.Res, tid int) int {
+    return support.res_reset(r, tid)
+}
+
+// sem_res_copy：语义结果整块复制；纯字段拷贝已上移 support.res_copy，
+// 此处仅转发，保留既有调用面。
+fn sem_res_copy(dst *support.Res, src *support.Res) int {
+    return support.res_copy(dst, src)
+}
+
+// scope_push / scope_pop：进入/退出块作用域（退出即截断符号）。
+// fold_unary：对常量做一元运算。
+fn fold_unary(op int, a i64) i64 {
+    if (op == token.TK_MINUS) { return -a }
+    if (op == token.TK_PLUS) { return a }
+    if (op == token.TK_TILDE) { return ~a }
+    if (op == token.TK_BANG) { return (a == 0).to_type(i64) }
+    return a
+}
+
+fn sem_parse_number(start int, n int) int {
+    let i int = start
+    let end int = start + n
+    let v i64 = 0
+    let big int = 0
+    let base i64 = 10
+    if (support.src_ctx().data[i] == '0' && i + 1 < end) {
+        let p2 u8 = support.src_ctx().data[i + 1]
+        if (p2 == 'x' || p2 == 'X') { base = 16; i += 2 }
+        if (p2 == 'b' || p2 == 'B') { base = 2; i += 2 }
+        if (p2 == 'o' || p2 == 'O') { base = 8; i += 2 }
+    }
+    for i < end {
+        let b u8 = support.src_ctx().data[i]
+        if (b == '_') {
+            i += 1
+            continue
+        }
+        let d i64 = 0
+        if (b >= '0' && b <= '9') {
+            d = (b - '0').to_type(i64)
+        } else if (b >= 'a' && b <= 'f') {
+            d = ((b - 'a') + 10).to_type(i64)
+        } else if (b >= 'A' && b <= 'F') {
+            d = ((b - 'A') + 10).to_type(i64)
+        } else {
+            return token.err_tok("数字字面量含非法字符")
+        }
+        v = v * base + d
+        if (v < 0) {
+            big = 1
+        }
+        i += 1
+    }
+    support.fc().c_fold_ival = v
+    support.fc().c_fold_big = big
+    return 0
+}
+
+// sem_promote：二元运算公共类型（常规算术转换子集）。
+fn sem_promote(a int, b int) int {
+    if (a == b) {
+        return a
+    }
+    let ak int = table.ms().types[a].kind
+    let bk int = table.ms().types[b].kind
+    if (ak == types.TY_BOOL) { a = types.TY_I32 }
+    if (bk == types.TY_BOOL) { b = types.TY_I32 }
+    if (ak == types.TY_CHAR) { a = types.TY_I32 }
+    if (bk == types.TY_CHAR) { b = types.TY_I32 }
+    if (ak == types.TY_ENUM) { a = types.TY_I32 }
+    if (bk == types.TY_ENUM) { b = types.TY_I32 }
+    if (a == b) {
+        return a
+    }
+    if (table.ty_is_float(a) != 0 && table.ty_is_float(b) != 0) {
+        if (table.ms().types[a].size >= table.ms().types[b].size) {
+            return a
+        }
+        return b
+    }
+    if (table.ty_is_float(a) != 0 || table.ty_is_float(b) != 0) {
+        // 调用方已先行拒绝；此处返回较大一方兜底
+        if (table.ms().types[a].size >= table.ms().types[b].size) {
+            return a
+        }
+        return b
+    }
+    let asz int = table.ms().types[a].size
+    let bsz int = table.ms().types[b].size
+    let aus int = (table.ty_is_signed(a) == 0).to_type(int)
+    let bus int = (table.ty_is_signed(b) == 0).to_type(int)
+    let size int = asz
+    if (bsz > size) {
+        size = bsz
+    }
+    let uns int = aus | bus
+    if (size == 1) {
+        if (uns != 0) { return types.TY_U8 }
+        return types.TY_I8
+    }
+    if (size == 2) {
+        if (uns != 0) { return types.TY_U16 }
+        return types.TY_I16
+    }
+    if (size == 4) {
+        if (uns != 0) { return types.TY_U32 }
+        return types.TY_I32
+    }
+    if (uns != 0) { return types.TY_U64 }
+    return types.TY_I64
+}
+
+// sem_can_assign：检查 src 能否赋给 dst（隐式转换规则见 table.vk_can_assign）。
+// 通过返回 0；拒绝返回 -1 并已报错。
+pub fn sem_can_assign(dst int, src int, is_lit int, ival i64, big int) int {
+    let code int = table.vk_can_assign(dst, src, is_lit, ival, big)
+    if (code == 0) { return 0 }
+    // 说明行拼「期望 `X`，得到 `Y`」+ 内核建议；没有内容时不写说明行
+    let note [384]u8
+    let nn int = sem_assign_note(dst, src, code, note, 384)
+    let note_ptr *char = 0.to_type(*char)
+    if (nn > 0) { note_ptr = support.arr_cstr(note) }
+    let first int = support.fc().c_expr_first
+    if (first >= 0 && first < token.ctx().count) {
+        token.err_at_note(first, table.vk_msg(code), note_ptr)
+    } else {
+        token.err_tok_note(table.vk_msg(code), note_ptr)
+    }
+    return -1
+}
+
+// sem_fold_const_binop：常量二元折叠；成功写 result 并返回 0，失败返回 -1 并已报错。
+fn sem_fold_const_binop(op int, tid int, left i64, right i64, result *i64) int {
+    return sem_report(table.vk_fold_binop(op, tid, left, right, result))
+}
+
+// sem_fold_const_unary：常量一元折叠；成功写 result 并返回 0，失败返回 -1 并已报错。
+fn sem_fold_const_unary(op int, tid int, value i64, is_lit int, result *i64) int {
+    return sem_report(table.vk_fold_unary(op, tid, value, is_lit, result))
+}

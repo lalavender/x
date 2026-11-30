@@ -246,7 +246,7 @@ const 等常量请求也应先取得完整受检表达式再求值，不能边�
 | 区域 | 已落地 | 当前剩余工作 |
 | --- | --- | --- |
 | `gen/model.yh`、lexer、属性解析 | `$` token、comptime 属性/符号标记和 const 就绪状态 | 完整 typed CT 表示与属性/执行状态统一 |
-| `comptime/ct_registry.yh`、`ct_ir.yh`、`ct_ir_place.yh`、`ct_ir_data.yh` | 签名/源码快照；前端 typed 切片导入；整数表达式、稳定局部槽、标量与聚合元素赋值、数组/切片视图、受支持数组/结构体按值形参与嵌套 typed 返回、整数/结构体元素切片返回和形参视图别名、结构体切片字段普通副本视图共享/逃逸返回复制、递归嵌套结构体/数组字段与结构体数组元素、延迟切片 backing 的顶层静态数据物化与编译单元 CT 值持有、普通 if/switch/for-in、CT `$if/$for`、跳转/return、按路径执行的诊断与预算 | 一般左值、其他聚合值与跨模块闭包 |
+| `comptime/ct_registry.yh`、`ct_ir.yh`、`ct_ir_expr.yh`、`ct_ir_stmt.yh`、`ct_ir_pool.yh`、`ct_ir_place_index.yh`、`ct_ir_place_struct.yh`、`ct_ir_place_member.yh`、`ct_ir_data.yh` | 签名/源码快照；前端 typed 切片导入；整数表达式、稳定局部槽、标量与聚合元素赋值、数组/切片视图、受支持数组/结构体按值形参与嵌套 typed 返回、整数/结构体元素切片返回和形参视图别名、结构体切片字段普通副本视图共享/逃逸返回复制、递归嵌套结构体/数组字段与结构体数组元素、延迟切片 backing 的顶层静态数据物化与编译单元 CT 值持有、普通 if/switch/for-in、CT `$if/$for`、跳转/return、按路径执行的诊断与预算 | 一般左值、其他聚合值与跨模块闭包 |
 | `comptime/ct_eval_expr.yh`、`ct_eval_bool.yh`、数组长度 token 探测链 | 兼容执行器处理未准备/未迁移函数 | 已删除（2026-10-07）：typed IR 成为唯一执行器；顶层整数常量/数组长度的 CT 调用改由 typed 布局常量依赖调度求值，早期快路径仅在 `ct_is_prepared` 已就绪时生效 |
 | `parse/parse_comptime.yh`、`parse/parse_stmt.yh` | 函数体 `$if/$for` 选择/展开、普通函数独立诊断语句、展开来源链与边界检查；受限普通 `$for` 捕获单份模板 | parser 仍逐轮重解析以检查语义并生成旧后端回退代码；单文件未接入函数 AST，其他循环体继续逐轮 AST 捕获 |
 | `parse/ast_ir_template.yh`、`parse/ast_stmt.yh` | 记录受限 `$for` 模板、稳定迭代绑定和区间；SSA 对单份模板逐轮实例化，复用模板局部槽并恢复块作用域值 | 将模板实例化从受限子集扩展到更多语句形态；统一单文件与所有消费者 |

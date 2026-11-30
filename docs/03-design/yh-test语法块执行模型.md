@@ -178,11 +178,11 @@ test_program_entry(case_id, report_channel):
 
 | 当前接点 | 现有行为与拟议工作 |
 | --- | --- |
-| [PDecl](../../compiler/gen/model.yh) / [parse_decl](../../compiler/parse/parse_decl.yh) | YT0 已把 test 纳入顶层范围索引；YT1 在 `cmd/test_cmd.yh` 建立测试身份并绑定文档目标 |
+| [PDecl](../../compiler/token/api.yh) / [parse_decl](../../compiler/parse/parse_decl.yh) | YT0 已把 test 纳入顶层范围索引；YT1 在 `testkit/test_discover.yh` 建立测试身份并绑定文档目标 |
 | [parse_comptime](../../compiler/parse/parse_comptime.yh) / [parse_stmt](../../compiler/parse/parse_stmt.yh) | 已有编译期断言检查与立即诊断；YT0 在生产构建只对 test 体做语法解析，运行时断言分流仍待 YT2 |
-| [CheckedModule](../../compiler/ast/module_snapshot.yh) / [check](../../compiler/check/checked_module.yh) | 自有受检函数、语句与来源；需保存并验证测试/断言事实 |
+| [CheckedModule](../../compiler/check/checked_model.yh) / [check 语义](../../compiler/check/full.yh) | 自有受检函数、语句与来源；需保存并验证测试/断言事实 |
 | [lowering](../../compiler/lower/module_snapshot_lower.yh) / [LLVM 流水线](../../compiler/build/llvm_pipeline.yh) | 已有函数降低和对象生成；复用普通分支/调用，补测试入口身份 |
-| [main 检查](../../compiler/gen/sem_decl.yh) | 有必需/可选 main 检查；还需独立测试启动入口及统一链接重绑定 |
+| [main 检查](../../compiler/check/sem_decl.yh) | 有必需/可选 main 检查；还需独立测试启动入口及统一链接重绑定 |
 | [process](../../compiler/link/process.yh) / [scheduler](../../compiler/build/build_scheduler.yh) | 已有 fork/exec、日志重定向与非阻塞等待；尚无测试结果协议和逐例超时 runner |
 
 测试阶段、断言节点版本与入口身份属于编译语义环境，必须进入生产/测试

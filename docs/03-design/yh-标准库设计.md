@@ -155,7 +155,7 @@ pthread，`platform_ready() == 1`；Windows 仍是显式失败的占位实现
 互斥计数、WaitGroup、Once、join 可见性、线程 id、分离线程与句柄状态机。
 
 设计见 [多线程标准库设计](yh-多线程标准库设计.md)，用法与平台矩阵见
-[`libs/sync/README.md`](../../libs/sync/README.md)。
+[多线程标准库设计](yh-多线程标准库设计.md)。
 
 ### `string`（2026-10-23 首期完成）
 

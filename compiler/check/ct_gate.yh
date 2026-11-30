@@ -2,6 +2,8 @@ module check
 import support
 import table
 import comptime
+import proj
+import types
 
 // ============================================================================
 // check/ct_gate.yh —— S4-3 parse→comptime 下沉门面
@@ -276,3 +278,124 @@ pub fn ct_struct_layout_pending(type_id int) int {
 pub fn ct_struct_layout_defer(type_id int, is_union int, line int, col int) int {
     return comptime.ct_layout_defer_struct(type_id, is_union, line, col)
 }
+
+// ct_facts_sync：把类型表与符号表的「槽」一次绑定到 CT 镜像。
+// 只传槽地址（不是表内容），表扩容/搬迁后镜像自动读到最新值；每任务一次。
+pub fn ct_facts_sync() void {
+    comptime.ct_types_bind((&table.ms().types).to_type(*void), &table.ms().type_n)
+    comptime.ct_syms_bind((&table.ms().syms).to_type(*void), &table.ms().sym_n)
+    comptime.ct_fields_bind((&table.ms().fields).to_type(*void), &table.ms().field_n)
+    // 前端模式位：CT 读折叠开关、写结果寻址（两个标量槽）。
+    comptime.ct_mode_bind((&support.fc().c_fold).to_type(*void), (&support.fc().c_res_is_addr).to_type(*void))
+    // 文件导入表：CT 登记函数时要把导入别名一起带进 IR 目标描述。
+    comptime.ct_imports_bind((&proj.fs().imports).to_type(*void), &proj.fs().import_n,
+        (&proj.fs().import_mod).to_type(*void))
+    // 字符串标签 / 枚举成员：gen 里的模块级表，用槽地址绑定。
+    // 字符串标签/枚举成员表是固定容量全局数组，不随扩容搬迁：镜像直接持有基址。
+    let ds_lbl *int
+    let ds_off *int
+    let ds_len *int
+    let ds_q *int
+    table.data_str_slots((&ds_lbl).to_type(**int), (&ds_off).to_type(**int),
+        (&ds_len).to_type(**int), (&ds_q).to_type(**int))
+    let em_off *int
+    let em_len *int
+    let em_val *i64
+    let em_ready *int
+    table.em_slots((&em_off).to_type(**int), (&em_len).to_type(**int),
+        (&em_val).to_type(**i64), (&em_ready).to_type(**int))
+    comptime.ct_tables_bind(ds_lbl, ds_off, ds_len, ds_q,
+        table.data_str_n_slot(),
+        em_off, em_len, em_val, em_ready, table.em_n_slot(),
+        table.static_data_rows_slot().to_type(**comptime.CtStaticRow),
+        table.static_data_n_slot())
+}
+
+// ct_import_count / ct_import_alias / ct_import_module：导入表镜像的只读窄口。
+// 供 fixture 做差分；生产路径由 comptime 内部直接读镜像。
+pub fn ct_import_count() int { return comptime.ct_import_count() }
+
+pub fn ct_import_module(i int) int { return comptime.ct_import_module(i) }
+
+// ct_fold_mode / ct_res_is_addr_set：前端模式位槽的读写窄口。
+pub fn ct_fold_mode() int { return comptime.ct_fold_mode() }
+
+pub fn ct_res_is_addr_set(v int) void { comptime.ct_res_is_addr_set(v) }
+
+// ct_type_layout_ok：镜像与 gen 逐项一致返回 1，否则 0。
+// 覆盖 struct 尺寸与全部 TY_* 常量值；字段顺序由 struct 定义保证。
+pub fn ct_type_layout_ok() int {
+    if (sizeof(types.CType) != sizeof(comptime.CtTypeRow)) { return 0 }
+    if (sizeof(table.CSym) != sizeof(comptime.CtSymRow)) { return 0 }
+    if (sizeof(types.SField) != sizeof(comptime.CtFieldRow)) { return 0 }
+    // 导入表镜像按结构体布局零拷贝读取；字段漂移会让别名读取错位。
+    if (sizeof(proj.ImportEnt) != sizeof(comptime.CtImportRow)) { return 0 }
+    if (support.CT_DIAG_ASSERT != comptime.CT_DIAG_ASSERT
+        || support.CT_DIAG_ERROR != comptime.CT_DIAG_ERROR
+        || support.CT_DIAG_WARN != comptime.CT_DIAG_WARN) { return 0 }
+    if (table.SYM_VAR != comptime.CT_SYM_VAR || table.SYM_CONST != comptime.CT_SYM_CONST
+        || table.SYM_FN != comptime.CT_SYM_FN
+        || table.F_GLOBAL != comptime.CT_F_GLOBAL || table.F_PARAM != comptime.CT_F_PARAM
+        || table.F_PUB != comptime.CT_F_PUB || table.F_EXTERN != comptime.CT_F_EXTERN
+        || table.F_ADDR != comptime.CT_F_ADDR || table.F_AGGPARAM != comptime.CT_F_AGGPARAM
+        || table.F_CABI != comptime.CT_F_CABI || table.F_COMPTIME != comptime.CT_F_COMPTIME
+        || table.F_ENUM_MEMBER != comptime.CT_F_ENUM_MEMBER
+        || table.F_ENUM_META != comptime.CT_F_ENUM_META
+        || table.F_FIELD_META != comptime.CT_F_FIELD_META
+        || table.F_MODULE_IMPORT != comptime.CT_F_MODULE_IMPORT) { return 0 }
+    if (types.TY_VOID != comptime.CT_TY_VOID || types.TY_BOOL != comptime.CT_TY_BOOL
+        || types.TY_CHAR != comptime.CT_TY_CHAR || types.TY_I8 != comptime.CT_TY_I8
+        || types.TY_I16 != comptime.CT_TY_I16 || types.TY_I32 != comptime.CT_TY_I32
+        || types.TY_I64 != comptime.CT_TY_I64 || types.TY_U8 != comptime.CT_TY_U8
+        || types.TY_U16 != comptime.CT_TY_U16 || types.TY_U32 != comptime.CT_TY_U32
+        || types.TY_U64 != comptime.CT_TY_U64 || types.TY_F32 != comptime.CT_TY_F32
+        || types.TY_F64 != comptime.CT_TY_F64 || types.TY_PTR != comptime.CT_TY_PTR
+        || types.TY_ARRAY != comptime.CT_TY_ARRAY || types.TY_SLICE != comptime.CT_TY_SLICE
+        || types.TY_STRUCT != comptime.CT_TY_STRUCT || types.TY_UNION != comptime.CT_TY_UNION
+        || types.TY_ENUM != comptime.CT_TY_ENUM || types.TY_FN != comptime.CT_TY_FN) { return 0 }
+    return 1
+}
+
+// ct_types_bound：已绑定行数；0 表示未绑定。
+pub fn ct_types_bound() int {
+    return comptime.ct_types_bound()
+}
+
+// ct_syms_bound：已绑定符号行数；0 表示未绑定。
+pub fn ct_syms_bound() int {
+    return comptime.ct_syms_bound()
+}
+
+// ct_kind / ct_size / ct_align / ct_elem / ct_len / ct_sub：镜像行字段。
+pub fn ct_kind(tid int) int { return comptime.ct_ty_kind(tid) }
+
+pub fn ct_size(tid int) int { return comptime.ct_ty_size(tid) }
+
+pub fn ct_align(tid int) int { return comptime.ct_ty_align(tid) }
+
+pub fn ct_elem(tid int) int { return comptime.ct_ty_elem(tid) }
+
+pub fn ct_len(tid int) int { return comptime.ct_ty_len(tid) }
+
+pub fn ct_sub(tid int) int { return comptime.ct_ty_sub(tid) }
+
+// ct_sym_kind / ct_sym_type / ct_sym_flags / ct_sym_ready：镜像符号行字段。
+pub fn ct_sym_kind(i int) int { return comptime.ct_sym_row(i).kind }
+
+pub fn ct_sym_type(i int) int { return comptime.ct_sym_row(i).type_id }
+
+pub fn ct_sym_flags(i int) int { return comptime.ct_sym_row(i).flags }
+
+pub fn ct_sym_ready(i int) int { return comptime.ct_sym_row(i).const_ready }
+
+// ct_sym_declared_before：符号声明位置早于 (line,col)（与 gen 版同判据）。
+pub fn ct_sym_declared_before(sym int, line int, col int) int {
+    return comptime.ct_sym_declared_before(sym, line, col)
+}
+
+// ct_is_integer / ct_is_float / ct_is_signed：镜像谓词。
+pub fn ct_is_integer(tid int) int { return comptime.ct_ty_is_integer(tid) }
+
+pub fn ct_is_float(tid int) int { return comptime.ct_ty_is_float(tid) }
+
+pub fn ct_is_signed(tid int) int { return comptime.ct_ty_is_signed(tid) }

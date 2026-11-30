@@ -22,16 +22,43 @@
 两条后续项（删 `YH_STDLIB` 过渡补丁、回退 `argv` 模块拆分）已于 2026-11-17
 随 0.0.16 种子落地，见 [finish.md](finish.md) 同日条目。
 
-## 2026-11-17 文档刷新遗留（P2，只改文档）
+## 2026-11-29 架构降熵与规范化（P0/P1/P2a/P3a/P3b/P4a/P5a 已交付）
 
-- [ ] **复测依赖边并更新架构设计**：`docs/03-design/yh-架构设计.md` 的
-  「76 条依赖边」是 2026-11-09 实测值，之后新增 import 未复测；`tools/arch-check.py`
-  已删除，需用 `codeflow`/`rg` 手工统计后更新，并同步
-  `yh-模块职责-当前实现.md` §3 的「实测 76 条边，2026-11-10」。
-- [ ] **修 `yh-架构设计.md:23` 的死链**：指向 `docs/02-plan/yh-前端两遍化-重新分析-2026-11-08.md`，
-  该文件已在 `0268874` 归档删除；改为指向交付记录或纯文本。
-- [ ] **`yh-模块职责-当前实现.md` §6 重复标题**：`## 6. 规模速查` 与
-  `### 6. 规模速查（2026-11-08 实测）` 并存，保留一个并保留日期说明。
+方案：[架构降熵与规范化](02-plan/yh-架构降熵与规范化-2026-11-29.md)；
+交付记录见 [finish.md](finish.md) 同日条目。P0 已落地：
+
+- `tools/arch-audit.py` + `tests/tools/arch-audit/check.py`，`just arch-report` /
+  `just arch-check`，并接入 `just test`；
+- `build/proj`/`build/cache` 迁到顶层 `proj/`/`cache/`，20 个模块目录与模块名一一对应；
+- 修 `proj` 测试头空格、`link_inputs` 长 PATH 失败；删空 `builtin` 函数、
+  未使用 `check.ct_types_sync`，`main` 的 23 个仅模块内 `pub` 降私有；
+- 文档刷新（架构设计/模块职责/README/编码规范/缓存设计/AGENTS）。
+
+P1 已落地：15 个 >1000 行文件全部拆成同模块主题文件，`LARGE_FILE_LINES` 清空；
+新增 `tests/yh-run/run/201-*.yh`、`202-*.yh` 两例。交付记录：
+[P1 记录](01-finished/yh-架构降熵与规范化P1-2026-11-29.md)。
+
+P2a 已落地：`pub` 1,370 → 1,188，未跨模块引用 256 → 34；删除一批死函数；
+`arch-audit` 把 tests fixture 计入消费者；模块级 `let` 221 → 219（P4 继续降到 42）。
+交付记录：[P2 记录](01-finished/yh-架构降熵与规范化P2-2026-11-29.md)。
+
+P3a 已落地：项目模型文件迁 `proj/`（build 23→16 文件），testkit build 调用
+15→8 处；TOML 二选一由 ADR-0029 决策保留 `proj/toml.yh`。
+交付记录：[P3 记录](01-finished/yh-架构降熵与规范化P3-2026-11-29.md)。
+
+剩余（P2b/P3b/P5b，按方案分批）：
+
+- [ ] P2b（归 P4）：模块级 `let` 上下文化（42；主要模块已收口，线程池/LSP 前
+      再把上下文单例参数化）。
+- [ ] P2c（按需）：剩余 35 个未跨模块 pub 均为 public 访问器类型或测试 API；
+      改访问器签名/测试布局后再收。
+- [ ] P3b（剩余，可选）：平台 OS 实现文件（`project_dir.*`/`llvm_bind.*`/
+      `*_runtime.*`/`argv.*`/`console.*`）的进一步统一；目标身份元数据已由
+      `TargetDesc` 收口。
+- [ ] P4：模块级可变状态按所有者上下文化（errors 首片已交付；其余见 P2b）；
+      线程池/LSP 仍后置。
+- [ ] P5b（剩余，按需）：标准库 `pub` 面按消费者收缩（不为了整齐改公开 API）；
+      json/toml 编码去重已完成。每片跑 `just test-libs`。
 
 ## 2026-11-12 内存安全加固（P0/P1，分析已交付）
 

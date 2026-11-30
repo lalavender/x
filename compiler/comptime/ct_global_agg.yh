@@ -9,7 +9,7 @@ module comptime
 // 在语义阶段就知道每个元素/字段的值，这里把它们建成 CtAggregate 对象（局部聚合
 // 常量早就这么做），编译期读下标/字段/迭代/传参于是复用既有聚合路径。
 //
-// 所有权：模型对象放在独立的只增区 ct_global_pool（与顶层实参临时构造区同一取舍：
+// 所有权：模型对象放在独立的只增区 g_ct_agg.pool（与顶层实参临时构造区同一取舍：
 // 借用出去的对象可能被结果池保留，主动释放有悬空风险）；登记表按编译单元清空
 // （ct_global_agg_reset 由 ct_reset 调用），元素总量由 ct_ir_aggregate_new 的
 // 100000 上限兜住。
@@ -21,12 +21,17 @@ struct CtGlobalAgg {
     obj i64 // 模型对象指针（CtAggregate 元素值区首地址）。
 }
 
-// ct_global_agg_cap：登记表容量；超出时给出明确诊断，不静默丢弃模型。
-let ct_global_agg_cap int = 1024
-// ct_global_pool：全局聚合常量模型的拥有区（只增不减，见文件头所有权说明）。
-let ct_global_pool CtFrame
-let ct_global_aggs [1024]CtGlobalAgg
-let ct_global_agg_n int = 0
+// CT_GLOBAL_AGG_CAP：登记表容量；超出时给出明确诊断，不静默丢弃模型。
+const CT_GLOBAL_AGG_CAP int = 1024
+
+// CtGlobalAggState：全局聚合常量模型的拥有区与登记表。
+struct CtGlobalAggState {
+    pool CtFrame
+    aggs [1024]CtGlobalAgg
+    n int
+}
+
+let g_ct_agg CtGlobalAggState
 
 // ct_global_agg_slot：把模型对象与元素下标解析成 CtValue 槽；越界返回 0。
 fn ct_global_agg_slot(obj i64, index int) *CtValue {
@@ -42,7 +47,7 @@ fn ct_global_agg_slot(obj i64, index int) *CtValue {
 // 「全局常量」与「临时聚合」两类非局部基址。
 fn ct_global_agg_owns(aggregate *CtAggregate) int {
     if (aggregate == 0) { return 0 }
-    let item *CtAggregate = ct_global_pool.aggregates
+    let item *CtAggregate = g_ct_agg.pool.aggregates
     for item != 0 {
         if (item == aggregate) { return 1 }
         item = item.next
@@ -52,7 +57,7 @@ fn ct_global_agg_owns(aggregate *CtAggregate) int {
 
 // ct_global_agg_chain：返回全局聚合常量模型拥有区的链头（含嵌套子对象）。
 fn ct_global_agg_chain() *CtAggregate {
-    return ct_global_pool.aggregates
+    return g_ct_agg.pool.aggregates
 }
 
 // ct_global_agg_hit：判断进程地址是否落在任一模型对象的元素槽区间内。
@@ -61,7 +66,7 @@ fn ct_global_agg_chain() *CtAggregate {
 fn ct_global_agg_hit(addr i64) int {
     if (addr == 0) { return 0 }
     let a u64 = addr.to_type(u64)
-    let item *CtAggregate = ct_global_pool.aggregates
+    let item *CtAggregate = g_ct_agg.pool.aggregates
     for item != 0 {
         if (item.values != 0 && item.count > 0) {
             let start u64 = item.values.to_type(u64)
@@ -75,5 +80,5 @@ fn ct_global_agg_hit(addr i64) int {
 
 // ct_global_agg_reset：清空登记表（模型对象留在只增区，随进程结束回收）。
 fn ct_global_agg_reset() void {
-    ct_global_agg_n = 0
+    g_ct_agg.n = 0
 }

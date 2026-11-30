@@ -1,12 +1,6 @@
 module ast
 
 import token
-import errors
-import types
-import support
-import table
-import proj
-import comptime
 // ============================================================================
 // api.yh —— ast 模块公开面（pub 函数/结构体与 @[extern] 声明）
 //
@@ -281,219 +275,75 @@ pub struct AstView {
     function_active int                  // 当前函数是否仍在捕获
 }
 
+// AstTypeState / AstExprState / AstDeclState / AstFunctionState / AstStmtState：
+// ast 模块的 arena 与当前游标，按所有者分组。各结构仍是 worker 单例，
+// 但一个生命周期只对应一个显式结构，避免几十个散落全局。
+struct AstTypeState {
+    nodes *AstType
+    count int
+    cap int
+    params *int
+    param_count int
+    param_cap int
+}
+
+struct AstExprState {
+    nodes *AstExpr
+    count int
+    cap int
+    parse_depth int
+}
+
+struct AstDeclState {
+    nodes *AstDecl
+    count int
+    cap int
+    file_first *int
+    file_cap int
+}
+
+struct AstFunctionState {
+    nodes *AstFunctionContext
+    count int
+    cap int
+    active int
+    file int
+    owner int
+    expr_first int
+    stmt_first int
+    edge_first int
+    binding_first int
+    asm_first int
+}
+
+struct AstStmtState {
+    nodes *AstStmt
+    count int
+    cap int
+    exprs *AstStmtExpr
+    expr_count int
+    expr_cap int
+    bindings *AstBinding
+    binding_count int
+    binding_cap int
+    comptime_fors *AstComptimeFor
+    comptime_for_count int
+    comptime_for_cap int
+    binding_local_next int
+    stmt_current int
+    stmt_root_first int
+    stmt_root_last int
+}
+
+let g_ast_type AstTypeState
+let g_ast_expr AstExprState
+let g_ast_decl AstDeclState
+let g_ast_fn AstFunctionState
+let g_ast_stmt AstStmtState
+
 // store：声明索引窄口；返回当前任务的 AstStore 指针。
 pub fn store() *AstStore {
     return &g_store
-}
-
-// ast_decl_reset：释放本模块 worker 的声明节点并清零计数。
-pub fn ast_decl_reset() void {
-    if (ast_decl_nodes != 0) {
-        free(ast_decl_nodes.to_type(*void))
-    }
-    ast_decl_nodes = 0
-    ast_decl_count = 0
-    ast_decl_cap = 0
-    if (ast_decl_file_first != 0) {
-        free(ast_decl_file_first.to_type(*void))
-    }
-    ast_decl_file_first = 0
-    ast_decl_file_cap = 0
-}
-
-// ast_decl_add_file：把该文件现成的 PDecl 范围映射为只读声明节点。
-pub fn ast_decl_add_file(fi int) int {
-    if (support.session().ast_capture == 0) {
-        return 0
-    }
-    if (fi < 0 || fi >= proj.file_count() || support.session().active_file != fi
-        || store().file_decls != proj.file(fi).decls) {
-        return errors.fail("内部错误：文件声明 AST 缺少对应的 PDecl 索引")
-    }
-    if (fi >= ast_decl_file_cap) {
-        let ncap int = ast_decl_file_cap * 2
-        if (ncap == 0) { ncap = 32 }
-        for ncap <= fi { ncap = ncap * 2 }
-        let next *int = malloc((ncap * sizeof(int)).to_type(u64)).to_type(*int)
-        if (next == 0) { return errors.fail("文件声明 AST 索引分配失败") }
-        let old int = 0
-        for old < ast_decl_file_cap {
-            next[old] = ast_decl_file_first[old]
-            old += 1
-        }
-        for old < ncap {
-            next[old] = -1
-            old += 1
-        }
-        if (ast_decl_file_first != 0) {
-            free(ast_decl_file_first.to_type(*void))
-        }
-        ast_decl_file_first = next
-        ast_decl_file_cap = ncap
-    }
-    if (ast_decl_file_first[fi] >= 0) {
-        return errors.fail("内部错误：同一文件重复加入声明 AST")
-    }
-    ast_decl_file_first[fi] = ast_decl_count
-    let i int = 0
-    for i < store().file_decl_n {
-        let src token.PDecl = store().file_decls[i]
-        if (ast_decl_count == ast_decl_cap) {
-            let ncap int = ast_decl_cap * 2
-            if (ncap == 0) { ncap = 32 }
-            let next *AstDecl = malloc((ncap * sizeof(AstDecl)).to_type(u64)).to_type(*AstDecl)
-            if (next == 0) {
-                return errors.fail("声明 AST 内存分配失败")
-            }
-            if (ast_decl_count > 0) {
-                memcpy(next, ast_decl_nodes,
-                    (ast_decl_count * sizeof(AstDecl)).to_type(u64))
-            }
-            if (ast_decl_nodes != 0) {
-                free(ast_decl_nodes.to_type(*void))
-            }
-            ast_decl_nodes = next
-            ast_decl_cap = ncap
-        }
-        let keyword int = src.keyword
-        let is_pub int = 0
-        let scan int = src.start
-        for scan < keyword {
-            if (token.ctx().tokens[scan].kind == token.TK_PUB) { is_pub = 1 }
-            scan += 1
-        }
-        let name_token int = keyword + 1
-        if (name_token >= src.end || token.ctx().tokens[name_token].kind != token.TOK_IDENT) {
-            name_token = -1
-        }
-        let id int = ast_decl_count
-        ast_decl_nodes[id].kind = src.kind
-        ast_decl_nodes[id].first = src.start
-        ast_decl_nodes[id].after = src.end
-        ast_decl_nodes[id].token_count = token.ctx().count
-        ast_decl_nodes[id].file_id = fi
-        ast_decl_nodes[id].decl_index = i
-        ast_decl_nodes[id].line = src.line
-        ast_decl_nodes[id].col = src.col
-        ast_decl_nodes[id].name_token = name_token
-        ast_decl_nodes[id].is_pub = is_pub
-        ast_decl_nodes[id].body_stmt = -1
-        ast_decl_nodes[id].sym_id = -1
-        ast_decl_nodes[id].type_id = -1
-        ast_decl_nodes[id].init_expr = -1
-        ast_decl_count += 1
-        i += 1
-    }
-    return 0
-}
-
-// ast_decl_bind_file：声明登记完成后绑定函数符号与签名类型，供 IR 降低读取。
-// 全局 let/const 同时绑定模块级符号（type_id 保持 -1：对象类型经符号表读取）。
-pub fn ast_decl_bind_file(fi int) int {
-    if (support.session().ast_capture == 0) { return 0 }
-    if (fi < 0 || fi >= proj.file_count() || support.session().active_file != fi
-        || token.ctx().tokens == 0 || store().file_decls != proj.file(fi).decls) {
-        return errors.fail("内部错误：函数声明绑定缺少当前文件 token 快照")
-    }
-    let i int = 0
-    for i < ast_decl_count {
-        let node *AstDecl = &ast_decl_nodes[i]
-        if (node.file_id == fi && node.kind == token.TK_FN) {
-            if (node.name_token < 0 || node.name_token >= token.ctx().count
-                || node.decl_index < 0 || node.decl_index >= store().file_decl_n) {
-                return errors.fail("内部错误：函数声明绑定名字范围无效")
-            }
-            let tok token.Tok = token.ctx().tokens[node.name_token]
-            let sym int = table.sym_lookup(tok.start, tok.len)
-            if (sym < 0 || table.ms().syms[sym].kind != table.SYM_FN) {
-                return errors.fail("内部错误：函数声明未绑定到函数符号")
-            }
-            node.sym_id = sym
-            node.type_id = table.ms().syms[sym].type_id
-        }
-        if (node.file_id == fi && node.kind == token.TK_TEST
-            && ast_decl_test_active(fi) != 0) {
-            // test 体符号名是编译器生成的 __yh_test_<file>_<decl>，
-            // 不能按源码里的字符串/标识符名字反查，改用 pass1 写在 PDecl 的符号。
-            if (node.decl_index < 0 || node.decl_index >= store().file_decl_n) {
-                return errors.fail("内部错误：test 声明缺少 PDecl 身份")
-            }
-            let sym int = store().file_decls[node.decl_index].test_sym
-            if (sym < 0 || sym >= table.ms().sym_n
-                || table.ms().syms[sym].kind != table.SYM_FN) {
-                return errors.fail("内部错误：test 声明未绑定到测试函数符号")
-            }
-            node.sym_id = sym
-            node.type_id = table.ms().syms[sym].type_id
-        }
-        if (node.file_id == fi && (node.kind == token.TK_LET || node.kind == token.TK_CONST)) {
-            if (node.name_token < 0 || node.name_token >= token.ctx().count) {
-                return errors.fail("内部错误：全局声明绑定名字范围无效")
-            }
-            let gtok token.Tok = token.ctx().tokens[node.name_token]
-            let gsym int = table.sym_lookup(gtok.start, gtok.len)
-            if (gsym < 0 || (table.ms().syms[gsym].kind != table.SYM_VAR
-                && table.ms().syms[gsym].kind != table.SYM_CONST)
-                || (table.ms().syms[gsym].flags & table.F_GLOBAL) == 0) {
-                return errors.fail("内部错误：全局声明未绑定到模块级符号")
-            }
-            node.sym_id = gsym
-        }
-        i += 1
-    }
-    return 0
-}
-
-// ast_decl_attach_body：将刚解析的函数体根连接到其文件级函数声明。
-pub fn ast_decl_attach_body(fi int, decl_index int, stmt_id int) int {
-    if (support.session().ast_capture == 0) {
-        return 0
-    }
-    let i int = 0
-    for i < ast_decl_count {
-        if (ast_decl_nodes[i].file_id == fi && ast_decl_nodes[i].decl_index == decl_index) {
-            if ((ast_decl_nodes[i].kind != token.TK_FN
-                    && ast_decl_nodes[i].kind != token.TK_TEST)
-                || ast_decl_nodes[i].body_stmt >= 0
-                || stmt_id < 0 || stmt_id >= ast_stmt_count
-                || ast_stmt_nodes[stmt_id].kind != AST_STMT_BLOCK
-                || ast_stmt_nodes[stmt_id].file_id != fi) {
-                return errors.fail("内部错误：函数声明与 AST 函数体不匹配")
-            }
-            ast_decl_nodes[i].body_stmt = stmt_id
-            return 0
-        }
-        i += 1
-    }
-    return errors.fail("内部错误：找不到函数 AST 声明节点")
-}
-
-// ast_decl_attach_init：将全局 let/const 的初始化式根表达式挂到其文件级声明。
-// 仅捕获开启且当前文件已索引（c_file_decl_i >= 0）时生效；其余形态静默跳过
-// （旧单文件路径在全局子遍保持 capture=0，不进入本函数）。
-pub fn ast_decl_attach_init(fi int, decl_index int, expr_id int) int {
-    if (support.session().ast_capture == 0 || decl_index < 0) {
-        return 0
-    }
-    if (expr_id < 0 || expr_id >= ast_expr_count) {
-        return errors.fail("内部错误：全局初始化式 AST 根无效")
-    }
-    let i int = 0
-    for i < ast_decl_count {
-        if (ast_decl_nodes[i].file_id == fi && ast_decl_nodes[i].decl_index == decl_index) {
-            if ((ast_decl_nodes[i].kind != token.TK_LET && ast_decl_nodes[i].kind != token.TK_CONST)
-                || ast_decl_nodes[i].init_expr >= 0
-                || ast_expr_nodes[expr_id].file_id != fi
-                || ast_expr_nodes[expr_id].first < ast_decl_nodes[i].first
-                || ast_expr_nodes[expr_id].after > ast_decl_nodes[i].after) {
-                return errors.fail("内部错误：全局声明与初始化式 AST 不匹配")
-            }
-            ast_decl_nodes[i].init_expr = expr_id
-            return 0
-        }
-        i += 1
-    }
-    return errors.fail("内部错误：找不到全局 AST 声明节点")
 }
 
 // ============================================================================
@@ -501,1084 +351,122 @@ pub fn ast_decl_attach_init(fi int, decl_index int, expr_id int) int {
 // 节点只在当前 worker 内有效；reset 与表达式/语句 arena 同步。
 // ============================================================================
 
-let ast_type_nodes *AstType = 0
-let ast_type_count int = 0
-let ast_type_cap int = 0
-let ast_type_params *int = 0
-let ast_type_param_count int = 0
-let ast_type_param_cap int = 0
-
-// ast_type_grow：扩容类型节点连续表并保留节点编号。
-fn ast_type_grow() int {
-    let ncap int = ast_type_cap * 2
-    if (ncap == 0) { ncap = 32 }
-    let next *AstType = malloc((ncap * sizeof(AstType)).to_type(u64)).to_type(*AstType)
-    if (next == 0) { return errors.fail("类型语法 AST 内存分配失败") }
-    if (ast_type_count > 0) {
-        memcpy(next, ast_type_nodes, (ast_type_count * sizeof(AstType)).to_type(u64))
-    }
-    if (ast_type_nodes != 0) { free(ast_type_nodes.to_type(*void)) }
-    ast_type_nodes = next
-    ast_type_cap = ncap
-    return 0
-}
-
-// ast_type_param_grow：扩容 fn 参数类型编号表并保留下标。
-fn ast_type_param_grow() int {
-    let ncap int = ast_type_param_cap * 2
-    if (ncap == 0) { ncap = 16 }
-    let next *int = malloc((ncap * sizeof(int)).to_type(u64)).to_type(*int)
-    if (next == 0) { return errors.fail("类型语法参数表内存分配失败") }
-    if (ast_type_param_count > 0) {
-        memcpy(next, ast_type_params, (ast_type_param_count * sizeof(int)).to_type(u64))
-    }
-    if (ast_type_params != 0) { free(ast_type_params.to_type(*void)) }
-    ast_type_params = next
-    ast_type_param_cap = ncap
-    return 0
-}
-
-// ast_type_add：追加一个类型语法节点；只校验 token 范围与节点类别。
-pub fn ast_type_add(kind int, op int, first int, after int,
-    line int, col int, err_line int, err_col int) int {
-    if (kind < AST_TYPE_BUILTIN || kind > AST_TYPE_FN
-        || first < 0 || after < first || after > token.ctx().count) {
-        return errors.fail("内部错误：类型语法节点范围无效")
-    }
-    if (ast_type_count == ast_type_cap && ast_type_grow() != 0) { return -1 }
-    let id int = ast_type_count
-    ast_type_nodes[id].kind = kind
-    ast_type_nodes[id].op = op
-    ast_type_nodes[id].first = first
-    ast_type_nodes[id].after = after
-    ast_type_nodes[id].token_count = token.ctx().count
-    ast_type_nodes[id].file_id = support.session().active_file
-    ast_type_nodes[id].line = line
-    ast_type_nodes[id].col = col
-    ast_type_nodes[id].err_line = err_line
-    ast_type_nodes[id].err_col = err_col
-    ast_type_nodes[id].child = -1
-    ast_type_nodes[id].len = -1
-    ast_type_nodes[id].deferred_sym = -1
-    ast_type_nodes[id].deferred_line = 0
-    ast_type_nodes[id].deferred_col = 0
-    ast_type_nodes[id].deferred_expr = 0
-    ast_type_nodes[id].deferred_first = -1
-    ast_type_nodes[id].deferred_after = -1
-    ast_type_nodes[id].name_off = -1
-    ast_type_nodes[id].name_len = 0
-    ast_type_nodes[id].qual_off = -1
-    ast_type_nodes[id].qual_len = 0
-    ast_type_nodes[id].param_first = -1
-    ast_type_nodes[id].param_n = 0
-    ast_type_nodes[id].abi = 0
-    ast_type_count += 1
-    return id
-}
-
-// ast_type_set_span：覆盖节点 token 范围（`@[extern]` 前缀需要包含属性）。
-pub fn ast_type_set_span(id int, first int, after int, line int, col int,
-    err_line int, err_col int) int {
-    if (id < 0 || id >= ast_type_count || first < 0 || after < first
-        || after > ast_type_nodes[id].token_count) {
-        return errors.fail("内部错误：类型语法节点范围无效")
-    }
-    ast_type_nodes[id].first = first
-    ast_type_nodes[id].after = after
-    ast_type_nodes[id].line = line
-    ast_type_nodes[id].col = col
-    ast_type_nodes[id].err_line = err_line
-    ast_type_nodes[id].err_col = err_col
-    return 0
-}
-
-// ast_type_set_child：写入元素类型或函数返回类型节点。
-pub fn ast_type_set_child(id int, child int) int {
-    if (id < 0 || id >= ast_type_count || child < -1 || child >= ast_type_count) {
-        return errors.fail("内部错误：类型语法子节点编号无效")
-    }
-    ast_type_nodes[id].child = child
-    return 0
-}
-
-// ast_type_set_named：写入具名类型的内联名字与可选限定模块名。
-pub fn ast_type_set_named(id int, name_off int, name_len int,
-    qual_off int, qual_len int) int {
-    if (id < 0 || id >= ast_type_count || name_off < 0 || name_len < 0
-        || qual_off < -1 || qual_len < 0) {
-        return errors.fail("内部错误：类型语法名字无效")
-    }
-    ast_type_nodes[id].name_off = name_off
-    ast_type_nodes[id].name_len = name_len
-    ast_type_nodes[id].qual_off = qual_off
-    ast_type_nodes[id].qual_len = qual_len
-    return 0
-}
-
-// ast_type_set_array：写入数组元素、已求值长度与延迟长度信息。
-pub fn ast_type_set_array(id int, child int, len int, dsym int,
-    dline int, dcol int, dexpr int, dfirst int, dafter int) int {
-    if (id < 0 || id >= ast_type_count || child < 0 || child >= ast_type_count
-        || len < -1 || dsym < -1 || dline < 0 || dcol < 0
-        || (dexpr != 0 && dexpr != 1)) {
-        return errors.fail("内部错误：数组类型语法节点无效")
-    }
-    ast_type_nodes[id].child = child
-    ast_type_nodes[id].len = len
-    ast_type_nodes[id].deferred_sym = dsym
-    ast_type_nodes[id].deferred_line = dline
-    ast_type_nodes[id].deferred_col = dcol
-    ast_type_nodes[id].deferred_expr = dexpr
-    ast_type_nodes[id].deferred_first = dfirst
-    ast_type_nodes[id].deferred_after = dafter
-    return 0
-}
-
-// ast_type_set_fn：写入函数返回类型、参数区间与调用约定。
-pub fn ast_type_set_fn(id int, child int, param_first int, param_n int, abi int) int {
-    if (id < 0 || id >= ast_type_count || child < -1 || child >= ast_type_count
-        || param_first < -1 || param_n < 0 || abi < 0) {
-        return errors.fail("内部错误：函数类型语法节点无效")
-    }
-    ast_type_nodes[id].child = child
-    ast_type_nodes[id].param_first = param_first
-    ast_type_nodes[id].param_n = param_n
-    ast_type_nodes[id].abi = abi
-    return 0
-}
-
-// ast_type_get：按编号读取类型语法节点；越界返回零节点（kind=0）。
-pub fn ast_type_get(id int) AstType {
-    if (id < 0 || id >= ast_type_count) {
-        let empty AstType
-        return empty
-    }
-    return ast_type_nodes[id]
-}
-
-// ast_type_count_now：当前模块类型 arena 的节点数（影子门按区间反查根类型节点）。
-pub fn ast_type_count_now() int {
-    return ast_type_count
-}
-
-// ast_type_param_add：追加一个 fn 参数类型节点编号，返回参数表下标。
-pub fn ast_type_param_add(tid int) int {
-    if (tid < 0 || tid >= ast_type_count) {
-        return errors.fail("内部错误：函数类型参数节点无效")
-    }
-    if (ast_type_param_count == ast_type_param_cap && ast_type_param_grow() != 0) {
-        return -1
-    }
-    let idx int = ast_type_param_count
-    ast_type_params[idx] = tid
-    ast_type_param_count += 1
-    return idx
-}
-
-// ast_type_param_get：读取 fn 参数表中的一个节点编号。
-pub fn ast_type_param_get(index int) int {
-    if (index < 0 || index >= ast_type_param_count) { return -1 }
-    return ast_type_params[index]
-}
-
-// ast_type_reset：释放类型语法 arena 与参数表。
-pub fn ast_type_reset() void {
-    if (ast_type_nodes != 0) { free(ast_type_nodes.to_type(*void)) }
-    if (ast_type_params != 0) { free(ast_type_params.to_type(*void)) }
-    ast_type_nodes = 0
-    ast_type_count = 0
-    ast_type_cap = 0
-    ast_type_params = 0
-    ast_type_param_count = 0
-    ast_type_param_cap = 0
-}
-
-// ast_expr_reset：开始一个 check worker 的表达式树收集。
-pub fn ast_expr_reset() void {
-    if (ast_expr_nodes != 0) {
-        free(ast_expr_nodes.to_type(*void))
-    }
-    ast_expr_nodes = 0
-    ast_expr_count = 0
-    ast_expr_cap = 0
-    ast_expr_parse_depth = 0
-}
-
-// ast_expr_start：读取已有表达式节点的 token 起点；空节点返回当前游标。
-pub fn ast_expr_start(id int) int {
-    if (id < 0 || id >= ast_expr_count) {
-        return token.ctx().pos
-    }
-    return ast_expr_nodes[id].first
-}
-
-// ast_expr_end：读取已有表达式节点的 token 终点（半开）；越界返回当前游标。
-pub fn ast_expr_end(id int) int {
-    if (id < 0 || id >= ast_expr_count) {
-        return token.ctx().pos
-    }
-    return ast_expr_nodes[id].after
-}
-
-// ast_expr_add：追加一个表达式节点，子节点必须已先完成构造。
-pub fn ast_expr_add(kind int, op int, first int, after int, type_id int,
-    child0 int, child1 int, child2 int) int {
-    return ast_expr_add_inner(kind, op, first, after, type_id, child0, child1, child2, 0)
-}
-
-// ast_expr_finish_pending：挂一个「待求值」表达式节点——只记语法身份（kind/op/
-// token 范围/子节点），语义字段留空（type_id = -1），由 check 的 eval 入口随后
-// 求值并回填（S4-4「先建节点、后求值」；节点的语义结果不再是构造它的前提）。
-// capture 关闭（`$for` 模板后续轮次不建节点）时返回 -1，调用方走无节点的
-// 算子模式，值语义由同一内核给出。
-pub fn ast_expr_finish_pending(kind int, op int, first int,
-    child0 int, child1 int, child2 int) int {
-    if (support.session().ast_capture == 0) { return -1 }
-    return ast_expr_add_inner(kind, op, first, token.ctx().pos, -1, child0, child1, child2, 1)
-}
-
-// ast_expr_add_inner：追加表达式节点的唯一实现。`pending != 0` 允许 type_id 暂缺
-// （待 evaluate 节点），其余校验收敛在此，两个入口共用一套不变量。
-fn ast_expr_add_inner(kind int, op int, first int, after int, type_id int,
-    child0 int, child1 int, child2 int, pending int) int {
-    if (support.session().ast_capture == 0) {
-        return -1
-    }
-    if (comptime.ct_charge_expansion_ast_node() != 0) { return -1 }
-    if (support.session().active_file < 0 || first < 0 || after < first || after > token.ctx().count
-        || kind < AST_EXPR_PRIMARY || kind > AST_EXPR_CTFIELD) {
-        let buf [192]u8
-        let n int = 0
-        n = support.append_str(buf, n, "内部错误：表达式 AST 范围无效 file=")
-        n = support.append_int(buf, n, support.session().active_file)
-        n = support.append_str(buf, n, " first=")
-        n = support.append_int(buf, n, first)
-        n = support.append_str(buf, n, " after=")
-        n = support.append_int(buf, n, after)
-        n = support.append_str(buf, n, " tokens=")
-        n = support.append_int(buf, n, token.ctx().count)
-        n = support.append_str(buf, n, " kind=")
-        n = support.append_int(buf, n, kind)
-        let mo int = support.tml_intern_str(buf, 0, n)
-        if (mo < 0) { return -1 }
-        return errors.fail(support.np_cstr(mo))
-    }
-    if (kind == AST_EXPR_ARG_LIST || kind == AST_EXPR_STRUCT_FIELD) {
-        if (type_id != -1) { return -1 }
-    } else if (type_id < -1 || (type_id < 0 && pending == 0)) {
-        return errors.fail("内部错误：表达式 AST 缺少语义类型")
-    }
-    let i int = 0
-    for i < 3 {
-        let child int = -1
-        if (i == 0) { child = child0 }
-        if (i == 1) { child = child1 }
-        if (i == 2) { child = child2 }
-        if (child < -1 || child >= ast_expr_count) {
-            return errors.fail("内部错误：表达式 AST 子节点编号无效")
-        }
-        if (child >= 0 && ast_expr_nodes[child].file_id != support.session().active_file) {
-            return errors.fail("内部错误：表达式 AST 子节点跨文件")
-        }
-        if (child >= 0 && (ast_expr_nodes[child].first < first || ast_expr_nodes[child].after > after)) {
-            return errors.fail("内部错误：表达式 AST 子节点超出父节点范围")
-        }
-        i += 1
-    }
-    if (ast_expr_count == ast_expr_cap) {
-        let ncap int = ast_expr_cap * 2
-        if (ncap == 0) { ncap = 64 }
-        let next *AstExpr = malloc((ncap * sizeof(AstExpr)).to_type(u64)).to_type(*AstExpr)
-        if (next == 0) {
-            return errors.fail("表达式 AST 内存分配失败")
-        }
-        if (ast_expr_count > 0) {
-            memcpy(next, ast_expr_nodes, (ast_expr_count * sizeof(AstExpr)).to_type(u64))
-        }
-        if (ast_expr_nodes != 0) {
-            free(ast_expr_nodes.to_type(*void))
-        }
-        ast_expr_nodes = next
-        ast_expr_cap = ncap
-    }
-    let id int = ast_expr_count
-    ast_expr_nodes[id].kind = kind
-    ast_expr_nodes[id].op = op
-    ast_expr_nodes[id].first = first
-    ast_expr_nodes[id].after = after
-    ast_expr_nodes[id].token_count = token.ctx().count
-    ast_expr_nodes[id].file_id = support.session().active_file
-    ast_expr_nodes[id].type_id = type_id
-    ast_expr_nodes[id].owner_decl = store().file_decl_i
-    ast_expr_nodes[id].sym_id = -1
-    ast_expr_nodes[id].sym_name_off = -1
-    ast_expr_nodes[id].sym_name_len = 0
-    ast_expr_nodes[id].binding_row = -1
-    ast_expr_nodes[id].sym_type_id = -1
-    ast_expr_nodes[id].sym_kind = -1
-    ast_expr_nodes[id].sym_flags = 0
-    ast_expr_nodes[id].sym_offset = 0
-    ast_expr_nodes[id].is_const = 0
-    ast_expr_nodes[id].const_bits = 0
-    ast_expr_nodes[id].is_lit = 0
-    ast_expr_nodes[id].lit_big = 0
-    ast_expr_nodes[id].fval_bits = 0
-    ast_expr_nodes[id].layout_type_id = -1
-    ast_expr_nodes[id].child0 = child0
-    ast_expr_nodes[id].child1 = child1
-    ast_expr_nodes[id].child2 = child2
-    ast_expr_nodes[id].expect_type_id = -1
-    ast_expr_count += 1
-    return id
-}
-
-// ast_expr_set_semantics：复制本次解析的绑定和常量事实，供后续阶段直接消费。
-pub fn ast_expr_set_semantics(id int, res *support.Res) int {
-    if (id < 0 || id >= ast_expr_count || res.type_id != ast_expr_nodes[id].type_id
-        || res.sym < -1 || res.sym >= table.ms().sym_n
-        || res.sym >= 0 && table.ms().syms == 0
-        || (res.is_const != 0 && res.is_const != 1)
-        || (res.is_lit != 0 && res.is_lit != 1)
-        || (res.lit_big != 0 && res.lit_big != 1)) {
-        return errors.fail("内部错误：表达式 AST 语义事实无效")
-    }
-    ast_expr_nodes[id].sym_id = res.sym
-    if (res.sym >= 0) {
-        ast_expr_nodes[id].sym_name_off = table.ms().syms[res.sym].name_off
-        ast_expr_nodes[id].sym_name_len = table.ms().syms[res.sym].name_len
-        ast_expr_nodes[id].binding_row = table.ms().syms[res.sym].ast_binding_row
-        ast_expr_nodes[id].sym_type_id = table.ms().syms[res.sym].type_id
-        ast_expr_nodes[id].sym_kind = table.ms().syms[res.sym].kind
-        ast_expr_nodes[id].sym_flags = table.ms().syms[res.sym].flags
-        ast_expr_nodes[id].sym_offset = table.ms().syms[res.sym].offset
-    }
-    ast_expr_nodes[id].is_const = res.is_const
-    ast_expr_nodes[id].const_bits = res.ival
-    ast_expr_nodes[id].is_lit = res.is_lit
-    ast_expr_nodes[id].lit_big = res.lit_big
-    ast_expr_nodes[id].fval_bits = res.fval_bits
-    ast_expr_nodes[id].layout_type_id = -1
-    if (ast_expr_nodes[id].kind == AST_EXPR_PRIMARY
-        && ast_expr_nodes[id].op == token.TK_SIZEOF
-        && res.layout_type_id >= 0) {
-        if (res.layout_type_id >= table.ms().type_n) {
-            return errors.fail("内部错误：sizeof 目标类型编号无效")
-        }
-        ast_expr_nodes[id].layout_type_id = res.layout_type_id
-    }
-    if (res.sym >= 0) {
-    }
-    return 0
-}
-
-// ast_expr_finish：用当前语义结果与子节点完成一个表达式节点。
-pub fn ast_expr_finish(res *support.Res, kind int, op int, first int,
-    child0 int, child1 int, child2 int) int {
-    if (support.session().ast_capture == 0) {
-        return 0
-    }
-    let id int = ast_expr_add(kind, op, first, token.ctx().pos, res.type_id,
-        child0, child1, child2)
-    if (id < 0) {
-        return -1
-    }
-    if (ast_expr_set_semantics(id, res) != 0) {
-        return -1
-    }
-    res.ast_id = id
-    return 0
-}
-
-// ast_expr_args_append：以持久化单链表记录实参，保留源码顺序与范围。
-pub fn ast_expr_args_append(list *int, arg int) int {
-    if (support.session().ast_capture == 0) {
-        return 0
-    }
-    if (arg < 0 || arg >= ast_expr_count) {
-        return -1
-    }
-    let first int = ast_expr_start(arg)
-    if (list[0] >= 0) {
-        first = ast_expr_start(list[0])
-    }
-    let id int = ast_expr_add(AST_EXPR_ARG_LIST, token.TK_COMMA, first,
-        ast_expr_nodes[arg].after, -1, list[0], arg, -1)
-    if (id < 0) {
-        return -1
-    }
-    list[0] = id
-    return 0
-}
-
-// ast_expr_assert_args_add：为测试断言调用构造固定跨度的实参链。
-// 四个实参按源码顺序串成 ARG_LIST；所有链节点共用同一个 token 范围，
-// 避免编译器生成的实参（行号/列号/空消息）与源码实参范围互不包含。
-pub fn ast_expr_assert_args_add(list *int, arg0 int, arg1 int, arg2 int,
-    arg3 int, first int, after int) int {
-    if (support.session().ast_capture == 0) { return 0 }
-    let chain int = -1
-    let id0 int = ast_expr_add(AST_EXPR_ARG_LIST, token.TK_COMMA, first, after,
-        -1, -1, arg0, -1)
-    if (id0 < 0) { return -1 }
-    let id1 int = ast_expr_add(AST_EXPR_ARG_LIST, token.TK_COMMA, first, after,
-        -1, id0, arg1, -1)
-    if (id1 < 0) { return -1 }
-    let id2 int = ast_expr_add(AST_EXPR_ARG_LIST, token.TK_COMMA, first, after,
-        -1, id1, arg2, -1)
-    if (id2 < 0) { return -1 }
-    chain = ast_expr_add(AST_EXPR_ARG_LIST, token.TK_COMMA, first, after,
-        -1, id2, arg3, -1)
-    if (chain < 0) { return -1 }
-    list[0] = chain
-    return 0
-}
-
-// ast_expr_count_now：表达式 arena 当前节点数（模板区间测量用）。
-pub fn ast_expr_count_now() int {
-    return ast_expr_count
-}
-
-// ast_expr_depth_add：调整表达式解析深度（`$if` 表达式的 capture 语义门）。
-pub fn ast_expr_depth_add(delta int) void {
-    ast_expr_parse_depth += delta
-}
-
-// ast_expr_depth_now：当前表达式解析深度。
-pub fn ast_expr_depth_now() int {
-    return ast_expr_parse_depth
-}
-
-// ast_expr_op_set：写入表达式节点的运算符元数据槽（`$field` 存字段下标）。
-pub fn ast_expr_op_set(id int, op int) void {
-    ast_expr_nodes[id].op = op
-}
-
-// ast_expr_first_of：取表达式节点的 token 起点（结构体字面量字段对齐用）。
-pub fn ast_expr_first_of(id int) int {
-    return ast_expr_nodes[id].first
-}
-
-// —— S4-2：节点只读面（check 从语法节点重算语义用） ——
-// 以下访问器只读私有节点数组，不新建、不改写节点；调用方负责 id 合法。
-
-// ast_expr_kind：节点语法类别（AST_EXPR_*）。
-pub fn ast_expr_kind(id int) int {
-    return ast_expr_nodes[id].kind
-}
-
-// ast_expr_op：节点运算符 token 种类；无运算符为 0。
-pub fn ast_expr_op(id int) int {
-    return ast_expr_nodes[id].op
-}
-
-// ast_expr_type_of：parse 阶段写入的语义类型编号。
-pub fn ast_expr_type_of(id int) int {
-    return ast_expr_nodes[id].type_id
-}
-
-// ast_expr_child_of：取第 slot 个孩子节点（0=左/基础、1=右、2=第三支）；
-// 该槽未用时返回 -1。
-pub fn ast_expr_child_of(id int, slot int) int {
-    if (slot == 0) { return ast_expr_nodes[id].child0 }
-    if (slot == 1) { return ast_expr_nodes[id].child1 }
-    if (slot == 2) { return ast_expr_nodes[id].child2 }
-    return -1
-}
-
-// ast_expr_span_of：取节点的文件内 token 半开区间起点，并写出该文件编号。
-pub fn ast_expr_span_of(id int, out_file *int) int {
-    *out_file = ast_expr_nodes[id].file_id
-    return ast_expr_nodes[id].first
-}
-
-// ast_expr_after_of：取节点的文件内 token 半开区间终点。
-pub fn ast_expr_after_of(id int) int {
-    return ast_expr_nodes[id].after
-}
-
-// ast_expr_sym_of：节点捕获时绑定的符号表索引（无引用为 -1）。
-pub fn ast_expr_sym_of(id int) int {
-    return ast_expr_nodes[id].sym_id
-}
-
-// ast_expr_sym_kind_of：节点捕获时引用的符号类别（SYM_*；无引用为 -1）。
-pub fn ast_expr_sym_kind_of(id int) int {
-    return ast_expr_nodes[id].sym_kind
-}
-
-// ast_expr_sym_flags_of：节点捕获时引用的符号 F_* 属性位。
-pub fn ast_expr_sym_flags_of(id int) int {
-    return ast_expr_nodes[id].sym_flags
-}
-
-// ast_expr_sym_type_of：节点捕获时引用的符号类型（快照，作用域弹出后仍有效）。
-pub fn ast_expr_sym_type_of(id int) int {
-    return ast_expr_nodes[id].sym_type_id
-}
-
-// ast_expr_sym_name_off_of：节点捕获时引用符号的名字池偏移（快照）。
-pub fn ast_expr_sym_name_off_of(id int) int {
-    return ast_expr_nodes[id].sym_name_off
-}
-
-// ast_expr_sym_name_len_of：节点捕获时引用符号的名字长度（快照）。
-pub fn ast_expr_sym_name_len_of(id int) int {
-    return ast_expr_nodes[id].sym_name_len
-}
-
-// ast_expr_set_expect：记录聚合字面量的目标类型（解析期上下文输入）。
-pub fn ast_expr_set_expect(id int, tid int) int {
-    if (id < 0 || id >= ast_expr_count || tid < 0) { return -1 }
-    ast_expr_nodes[id].expect_type_id = tid
-    return 0
-}
-
-// ast_expr_expect_of：聚合字面量的目标类型；未记录为 -1。
-pub fn ast_expr_expect_of(id int) int {
-    if (id < 0 || id >= ast_expr_count) { return -1 }
-    return ast_expr_nodes[id].expect_type_id
-}
-
-// ast_expr_fill_semantics：把重算结果写回节点的**语义结果**字段。
-// 只写类型/常量事实，不碰绑定快照（sym_* / binding_row）与布局依赖。
-pub fn ast_expr_fill_semantics(id int, r *support.Res) int {
-    if (id < 0 || id >= ast_expr_count) { return -1 }
-    if (r.type_id < 0 || (r.is_const != 0 && r.is_const != 1)
-        || (r.is_lit != 0 && r.is_lit != 1) || (r.lit_big != 0 && r.lit_big != 1)) {
-        return -1
-    }
-    ast_expr_nodes[id].type_id = r.type_id
-    ast_expr_nodes[id].is_const = r.is_const
-    ast_expr_nodes[id].const_bits = r.ival
-    ast_expr_nodes[id].is_lit = r.is_lit
-    ast_expr_nodes[id].lit_big = r.lit_big
-    ast_expr_nodes[id].fval_bits = r.fval_bits
-    return 0
-}
-
-// ast_expr_semantics_to：把节点上 parse 写入的语义注解读回 Re（供影子比对）。
-pub fn ast_expr_semantics_to(id int, out *support.Res) int {
-    support.res_reset(out, ast_expr_nodes[id].type_id)
-    out.sym = ast_expr_nodes[id].sym_id
-    out.is_const = ast_expr_nodes[id].is_const
-    out.ival = ast_expr_nodes[id].const_bits
-    out.is_lit = ast_expr_nodes[id].is_lit
-    out.lit_big = ast_expr_nodes[id].lit_big
-    out.fval_bits = ast_expr_nodes[id].fval_bits
-    out.layout_type_id = ast_expr_nodes[id].layout_type_id
-    return 0
-}
-
-// ast_function_reset：释放当前模块收集的函数上下文并清除未完成捕获状态。
-pub fn ast_function_reset() void {
-    if (ast_function_nodes != 0) {
-        free(ast_function_nodes.to_type(*void))
-    }
-    ast_function_nodes = 0
-    ast_function_count = 0
-    ast_function_cap = 0
-    ast_function_active = 0
-    ast_function_file = -1
-    ast_function_owner = -1
-    ast_function_expr_first = 0
-    ast_function_stmt_first = 0
-    ast_function_edge_first = 0
-    ast_function_binding_first = 0
-    ast_function_asm_first = 0
-}
-
-// ast_function_begin：在函数语义遍历前记录各 arena 的私有起点。
-pub fn ast_function_begin(file_id int, owner_decl int) int {
-    if (support.session().ast_capture == 0) { return 0 }
-    if (ast_function_active != 0 || file_id != support.session().active_file
-        || owner_decl != store().file_decl_i) {
-        return errors.fail("内部错误：函数 AST 上下文嵌套或归属错误")
-    }
-    let decl_row int = ast_function_find_decl(file_id, owner_decl)
-    if (decl_row < 0 && support.fc().c_ct_prepare_active != 0
-        && store().file_indexed == 0) {
-        // 单文件编译没有项目级 AstDecl；编译期准备过程用合成文件/声明身份。
-    } else if (decl_row < 0
-        || (ast_decl_nodes[decl_row].kind != token.TK_FN
-            && ast_decl_nodes[decl_row].kind != token.TK_TEST)
-        || ast_decl_nodes[decl_row].body_stmt >= 0) {
-        return errors.fail("内部错误：函数 AST 上下文没有待解析的函数声明")
-    }
-    ast_function_active = 1
-    ast_function_file = file_id
-    ast_function_owner = owner_decl
-    ast_function_expr_first = ast_expr_count
-    ast_function_stmt_first = ast_stmt_count
-    ast_function_edge_first = ast_stmt_expr_count
-    ast_function_binding_first = ast_binding_count
-    ast_function_asm_first = 0
-    return 0
-}
-
-// ast_function_end：在函数通过语义遍历后封存只读 arena 范围。
-pub fn ast_function_end() int {
-    if (support.session().ast_capture == 0) { return 0 }
-    if (ast_function_active == 0 || ast_function_file != support.session().active_file
-        || ast_function_owner != store().file_decl_i) {
-        return errors.fail("内部错误：函数 AST 上下文结束位置错误")
-    }
-    let decl_row int = ast_function_find_decl(ast_function_file, ast_function_owner)
-    let synthetic int = (decl_row < 0 && support.fc().c_ct_prepare_active != 0
-        && store().file_indexed == 0).to_type(int)
-    if (synthetic == 0 && (decl_row < 0
-        || ast_decl_nodes[decl_row].body_stmt < ast_function_stmt_first
-        || ast_decl_nodes[decl_row].body_stmt >= ast_stmt_count)) {
-        return errors.fail("内部错误：函数 AST 上下文缺少函数体根")
-    }
-    if (synthetic != 0 && (ast_function_stmt_first >= ast_stmt_count
-        || ast_stmt_nodes[ast_function_stmt_first].kind != AST_STMT_BLOCK)) {
-        return errors.fail("内部错误：单文件编译期 AST 缺少函数体根")
-    }
-    if (ast_function_count == ast_function_cap) {
-        let ncap int = ast_function_cap * 2
-        if (ncap == 0) { ncap = 32 }
-        let next *AstFunctionContext = malloc(
-            (ncap * sizeof(AstFunctionContext)).to_type(u64)).to_type(*AstFunctionContext)
-        if (next == 0) { return errors.fail("函数 AST 上下文分配失败") }
-        if (ast_function_count > 0) {
-            memcpy(next, ast_function_nodes,
-                (ast_function_count * sizeof(AstFunctionContext)).to_type(u64))
-        }
-        if (ast_function_nodes != 0) {
-            free(ast_function_nodes.to_type(*void))
-        }
-        ast_function_nodes = next
-        ast_function_cap = ncap
-    }
-    let row int = ast_function_count
-    ast_function_nodes[row].file_id = ast_function_file
-    ast_function_nodes[row].owner_decl = ast_function_owner
-    ast_function_nodes[row].decl_row = decl_row
-    ast_function_nodes[row].token_first = synthetic != 0 ?
-        support.fc().c_ct_prepare_first : ast_decl_nodes[decl_row].first
-    ast_function_nodes[row].token_after = synthetic != 0 ?
-        token.ctx().pos : ast_decl_nodes[decl_row].after
-    ast_function_nodes[row].expr_first = ast_function_expr_first
-    ast_function_nodes[row].expr_after = ast_expr_count
-    ast_function_nodes[row].stmt_first = ast_function_stmt_first
-    ast_function_nodes[row].stmt_after = ast_stmt_count
-    ast_function_nodes[row].edge_first = ast_function_edge_first
-    ast_function_nodes[row].edge_after = ast_stmt_expr_count
-    ast_function_nodes[row].binding_first = ast_function_binding_first
-    ast_function_nodes[row].binding_after = ast_binding_count
-    ast_function_nodes[row].body_stmt = synthetic != 0 ?
-        ast_function_stmt_first : ast_decl_nodes[decl_row].body_stmt
-    ast_function_nodes[row].asm_first = ast_function_asm_first
-    ast_function_nodes[row].asm_after = 0
-    ast_function_count += 1
-    ast_function_active = 0
-    ast_function_file = -1
-    ast_function_owner = -1
-    return 0
-}
-
-// ast_function_ct_export：把刚封存的编译期函数 AST 切片导入 comptime 私有 arena。
-pub fn ast_function_ct_export(sym_id int) int {
-    if (ast_function_count <= 0) {
-        return errors.fail("内部错误：编译期函数 AST 上下文缺失")
-    }
-    if (sizeof(AstExpr) != sizeof(comptime.CtExpr)
-        || sizeof(AstStmt) != sizeof(comptime.CtStmt)
-        || sizeof(AstStmtExpr) != sizeof(comptime.CtEdge)
-        || sizeof(AstBinding) != sizeof(comptime.CtBinding)) {
-        return errors.fail("内部错误：编译期 IR 与前端 AST 布局不一致")
-    }
-    let ctx AstFunctionContext = ast_function_nodes[ast_function_count - 1]
-    return comptime.ct_ir_import(sym_id,
-        ast_expr_nodes.to_type(*comptime.CtExpr), ctx.expr_first,
-        ctx.expr_after - ctx.expr_first,
-        ast_stmt_nodes.to_type(*comptime.CtStmt), ctx.stmt_first,
-        ctx.stmt_after - ctx.stmt_first,
-        ast_stmt_exprs.to_type(*comptime.CtEdge), ctx.edge_first,
-        ctx.edge_after - ctx.edge_first,
-        ast_bindings.to_type(*comptime.CtBinding), ctx.binding_first,
-        ctx.binding_after - ctx.binding_first, ctx.body_stmt)
-}
-
-// ast_stmt_reset：清空当前 worker 的语句节点、表达式边与解析游标。
-pub fn ast_stmt_reset() void {
-    if (ast_stmt_nodes != 0) {
-        free(ast_stmt_nodes.to_type(*void))
-    }
-    if (ast_stmt_exprs != 0) {
-        free(ast_stmt_exprs.to_type(*void))
-    }
-    if (ast_bindings != 0) {
-        free(ast_bindings.to_type(*void))
-    }
-    if (ast_comptime_fors != 0) {
-        free(ast_comptime_fors.to_type(*void))
-    }
-    ast_stmt_nodes = 0
-    ast_stmt_count = 0
-    ast_stmt_cap = 0
-    ast_stmt_exprs = 0
-    ast_stmt_expr_count = 0
-    ast_stmt_expr_cap = 0
-    ast_bindings = 0
-    ast_binding_count = 0
-    ast_binding_cap = 0
-    ast_comptime_fors = 0
-    ast_comptime_for_count = 0
-    ast_comptime_for_cap = 0
-    ast_binding_local_next = 0
-    ast_stmt_current = -1
-    ast_stmt_root_first = -1
-    ast_stmt_root_last = -1
-}
-
-// ast_comptime_for_add：登记普通 `$for` 的一份 AST 模板并标记 wrapper。
-pub fn ast_comptime_for_add(stmt_id int, binding_row int, binding_after int,
-    body_stmt int, low i64, high i64, node_cost int) int {
-    if (stmt_id < 0 || stmt_id >= ast_stmt_count || binding_row < 0
-        || binding_row >= ast_binding_count || binding_after <= binding_row
-        || binding_after > ast_binding_count || body_stmt < 0
-        || body_stmt >= ast_stmt_count || low >= high || node_cost <= 0
-        || ast_stmt_nodes[stmt_id].kind != AST_STMT_COMPTIME
-        || ast_stmt_nodes[body_stmt].kind != AST_STMT_BLOCK
-        || ast_stmt_nodes[body_stmt].parent != stmt_id
-        || ast_bindings[binding_row].stmt_id != stmt_id
-        || ast_bindings[binding_row].sym_kind != table.SYM_CONST
-        || ast_bindings[binding_row].sym_type_id < 0
-        || ast_bindings[binding_row].sym_type_id >= table.ms().type_n
-        || table.ms().types[ast_bindings[binding_row].sym_type_id].kind != types.TY_I32) {
-        return errors.fail("内部错误：编译期 `$for` 模板元数据无效")
-    }
-    if (ast_comptime_for_find_stmt(stmt_id) >= 0) {
-        return errors.fail("内部错误：编译期 `$for` 模板重复登记")
-    }
-    if (ast_comptime_for_count == ast_comptime_for_cap) {
-        let ncap int = ast_comptime_for_cap * 2
-        if (ncap == 0) { ncap = 16 }
-        let next *AstComptimeFor = malloc(
-            (ncap * sizeof(AstComptimeFor)).to_type(u64)).to_type(*AstComptimeFor)
-        if (next == 0) { return errors.fail("编译期 AST 模板目录分配失败") }
-        if (ast_comptime_for_count > 0) {
-            memcpy(next, ast_comptime_fors,
-                (ast_comptime_for_count * sizeof(AstComptimeFor)).to_type(u64))
-        }
-        if (ast_comptime_fors != 0) { free(ast_comptime_fors.to_type(*void)) }
-        ast_comptime_fors = next
-        ast_comptime_for_cap = ncap
-    }
-    let row int = ast_comptime_for_count
-    ast_comptime_fors[row].stmt_id = stmt_id
-    ast_comptime_fors[row].binding_row = binding_row
-    ast_comptime_fors[row].binding_after = binding_after
-    ast_comptime_fors[row].body_stmt = body_stmt
-    ast_comptime_fors[row].low = low
-    ast_comptime_fors[row].high = high
-    ast_comptime_fors[row].node_cost = node_cost
-    ast_comptime_for_count += 1
-    ast_stmt_nodes[stmt_id].op = token.TK_FOR
-    return row
-}
-
-// ast_binding_begin_function：重置函数内编号，保证相同函数语料获得稳定局部键。
-pub fn ast_binding_begin_function() void {
-    ast_binding_local_next = 0
-}
-
-// ast_binding_add：捕获参数或局部声明，并建立稳定的函数内绑定编号。
-pub fn ast_binding_add(sym_id int, name_token int, is_param int) int {
-    if (support.session().ast_capture == 0) {
-        return 0
-    }
-    if (comptime.ct_charge_expansion_ast_node() != 0) { return -1 }
-    if (sym_id < 0 || sym_id >= table.ms().sym_n || name_token < 0
-        || name_token >= token.ctx().count || token.ctx().tokens[name_token].kind != token.TOK_IDENT
-        || (is_param != 0 && is_param != 1) || store().file_decl_i < 0
-        || support.session().active_file < 0 || (ast_stmt_current < 0 && is_param == 0)) {
-        return errors.fail("内部错误：局部绑定声明上下文无效")
-    }
-    if (ast_binding_count == ast_binding_cap) {
-        let ncap int = ast_binding_cap * 2
-        if (ncap == 0) { ncap = 64 }
-        let next *AstBinding = malloc((ncap * sizeof(AstBinding)).to_type(u64)).to_type(*AstBinding)
-        if (next == 0) {
-            return errors.fail("局部绑定 AST 内存分配失败")
-        }
-        if (ast_binding_count > 0) {
-            memcpy(next, ast_bindings, (ast_binding_count * sizeof(AstBinding)).to_type(u64))
-        }
-        if (ast_bindings != 0) {
-            free(ast_bindings.to_type(*void))
-        }
-        ast_bindings = next
-        ast_binding_cap = ncap
-    }
-    let row int = ast_binding_count
-    ast_bindings[row].id = ast_binding_local_next
-    ast_bindings[row].sym_id = sym_id
-    ast_bindings[row].sym_type_id = table.ms().syms[sym_id].type_id
-    ast_bindings[row].sym_kind = table.ms().syms[sym_id].kind
-    ast_bindings[row].sym_flags = table.ms().syms[sym_id].flags
-    ast_bindings[row].sym_offset = table.ms().syms[sym_id].offset
-    ast_bindings[row].file_id = support.session().active_file
-    ast_bindings[row].owner_decl = store().file_decl_i
-    ast_bindings[row].stmt_id = -1
-    ast_bindings[row].name_token = name_token
-    ast_bindings[row].is_param = is_param
-    ast_bindings[row].next = -1
-    if (is_param == 0) {
-        let stmt int = ast_stmt_current
-        ast_bindings[row].stmt_id = stmt
-        if (ast_stmt_nodes[stmt].last_binding < 0) {
-            ast_stmt_nodes[stmt].first_binding = row
-        } else {
-            ast_bindings[ast_stmt_nodes[stmt].last_binding].next = row
-        }
-        ast_stmt_nodes[stmt].last_binding = row
-    }
-    ast_binding_local_next += 1
-    ast_binding_count += 1
-    table.ms().syms[sym_id].ast_binding_row = row
-    return 0
-}
-
-// ast_stmt_begin：预留语句节点，并接到当前父节点或函数体根链。
-pub fn ast_stmt_begin(kind int, op int, first int) int {
-    if (support.session().ast_capture == 0) {
-        return -1
-    }
-    if (support.session().active_file < 0 || first < 0 || first >= token.ctx().count
-        || kind < AST_STMT_BLOCK || kind > AST_STMT_COMPTIME) {
-        return errors.fail("内部错误：语句 AST 起点、文件或类别无效")
-    }
-    if (comptime.ct_charge_expansion_ast_node() != 0) { return -1 }
-    if (ast_stmt_count == ast_stmt_cap && ast_stmt_grow_nodes() != 0) {
-        return -1
-    }
-    let id int = ast_stmt_count
-    let parent int = ast_stmt_current
-    ast_stmt_nodes[id].kind = kind
-    ast_stmt_nodes[id].op = op
-    ast_stmt_nodes[id].first = first
-    ast_stmt_nodes[id].after = first
-    ast_stmt_nodes[id].token_count = token.ctx().count
-    ast_stmt_nodes[id].file_id = support.session().active_file
-    ast_stmt_nodes[id].parent = parent
-    ast_stmt_nodes[id].first_child = -1
-    ast_stmt_nodes[id].last_child = -1
-    ast_stmt_nodes[id].next_sibling = -1
-    ast_stmt_nodes[id].root_next = -1
-    ast_stmt_nodes[id].first_expr = -1
-    ast_stmt_nodes[id].last_expr = -1
-    ast_stmt_nodes[id].first_binding = -1
-    ast_stmt_nodes[id].last_binding = -1
-    ast_stmt_count += 1
-    if (parent >= 0) {
-        if (ast_stmt_nodes[parent].last_child < 0) {
-            ast_stmt_nodes[parent].first_child = id
-        } else {
-            ast_stmt_nodes[ast_stmt_nodes[parent].last_child].next_sibling = id
-        }
-        ast_stmt_nodes[parent].last_child = id
-    } else if (ast_stmt_root_last < 0) {
-        ast_stmt_root_first = id
-        ast_stmt_root_last = id
-    } else {
-        ast_stmt_nodes[ast_stmt_root_last].root_next = id
-        ast_stmt_root_last = id
-    }
-    ast_stmt_current = id
-    return id
-}
-
-// ast_stmt_end：补齐语句 token 终点并恢复父节点为当前解析上下文。
-pub fn ast_stmt_end(id int, after int) int {
-    if (support.session().ast_capture == 0) {
-        return 0
-    }
-    if (id < 0 || id != ast_stmt_current || after < ast_stmt_nodes[id].first
-        || after > token.ctx().count || ast_stmt_nodes[id].file_id != support.session().active_file) {
-        return errors.fail("内部错误：语句 AST 结束位置或嵌套次序无效")
-    }
-    ast_stmt_nodes[id].after = after
-    ast_stmt_current = ast_stmt_nodes[id].parent
-    return 0
-}
-
-// ast_stmt_add_expr：把 parse_expr 的完整根挂到当前语句，忽略模块级表达式。
-pub fn ast_stmt_add_expr(expr_id int) int {
-    if (support.session().ast_capture == 0 || ast_stmt_current < 0) {
-        return 0
-    }
-    if (expr_id < 0 || expr_id >= ast_expr_count
-        || ast_expr_nodes[expr_id].file_id != support.session().active_file) {
-        return errors.fail("内部错误：语句 AST 引用了无效表达式根")
-    }
-    if (ast_stmt_expr_count == ast_stmt_expr_cap && ast_stmt_grow_exprs() != 0) {
-        return -1
-    }
-    let edge int = ast_stmt_expr_count
-    ast_stmt_exprs[edge].expr_id = expr_id
-    ast_stmt_exprs[edge].next = -1
-    ast_stmt_expr_count += 1
-    if (ast_stmt_nodes[ast_stmt_current].last_expr < 0) {
-        ast_stmt_nodes[ast_stmt_current].first_expr = edge
-    } else {
-        ast_stmt_exprs[ast_stmt_nodes[ast_stmt_current].last_expr].next = edge
-    }
-    ast_stmt_nodes[ast_stmt_current].last_expr = edge
-    return 0
-}
-
-// ast_stmt_count_now：语句 arena 当前节点数（模板区间测量用）。
-pub fn ast_stmt_count_now() int {
-    return ast_stmt_count
-}
-
-// ast_binding_count_now：绑定 arena 当前行数（模板区间测量用）。
-pub fn ast_binding_count_now() int {
-    return ast_binding_count
-}
-
-// ast_stmt_current_now：当前正在构建的语句节点（-1 表示不在语句内）。
-pub fn ast_stmt_current_now() int {
-    return ast_stmt_current
-}
-
-// ast_stmt_node_kind_of：语句节点类别。
-pub fn ast_stmt_node_kind_of(id int) int {
-    return ast_stmt_nodes[id].kind
-}
-
-// ast_stmt_node_first_of：语句节点 token 起点。
-pub fn ast_stmt_node_first_of(id int) int {
-    return ast_stmt_nodes[id].first
-}
-
-// ast_stmt_node_op_of：语句节点运算符槽。
-pub fn ast_stmt_node_op_of(id int) int {
-    return ast_stmt_nodes[id].op
-}
-
-// ast_stmt_node_op_set：写入语句节点运算符槽（诊断/typed `$if`/`$for` 标记）。
-pub fn ast_stmt_node_op_set(id int, op int) void {
-    ast_stmt_nodes[id].op = op
-}
 
 // ast_stmt_node_first_child_of：语句节点首子（typed 模板函数体取用）。
 pub fn ast_stmt_node_first_child_of(id int) int {
-    return ast_stmt_nodes[id].first_child
+    return g_ast_stmt.nodes[id].first_child
 }
 
 // ast_arena_grow_expr：保证表达式 arena 至少还能追加 need 行；0 成功。
 pub fn ast_arena_grow_expr(need int) int {
-    if (ast_expr_count + need <= ast_expr_cap) { return 0 }
-    let cap int = ast_expr_count + need
+    if (g_ast_expr.count + need <= g_ast_expr.cap) { return 0 }
+    let cap int = g_ast_expr.count + need
     let next *AstExpr = malloc((cap * sizeof(AstExpr)).to_type(u64)).to_type(*AstExpr)
     if (next == 0) { return -1 }
-    if (ast_expr_count > 0) {
-        memcpy(next, ast_expr_nodes, (ast_expr_count * sizeof(AstExpr)).to_type(u64))
+    if (g_ast_expr.count > 0) {
+        memcpy(next, g_ast_expr.nodes, (g_ast_expr.count * sizeof(AstExpr)).to_type(u64))
     }
-    if (ast_expr_nodes != 0) { free(ast_expr_nodes.to_type(*void)) }
-    ast_expr_nodes = next; ast_expr_cap = cap
+    if (g_ast_expr.nodes != 0) { free(g_ast_expr.nodes.to_type(*void)) }
+    g_ast_expr.nodes = next; g_ast_expr.cap = cap
     return 0
 }
 
 // ast_arena_grow_stmt：保证语句 arena 至少还能追加 need 行；0 成功。
 pub fn ast_arena_grow_stmt(need int) int {
-    if (ast_stmt_count + need <= ast_stmt_cap) { return 0 }
-    let cap int = ast_stmt_count + need
+    if (g_ast_stmt.count + need <= g_ast_stmt.cap) { return 0 }
+    let cap int = g_ast_stmt.count + need
     let next *AstStmt = malloc((cap * sizeof(AstStmt)).to_type(u64)).to_type(*AstStmt)
     if (next == 0) { return -1 }
-    if (ast_stmt_count > 0) {
-        memcpy(next, ast_stmt_nodes, (ast_stmt_count * sizeof(AstStmt)).to_type(u64))
+    if (g_ast_stmt.count > 0) {
+        memcpy(next, g_ast_stmt.nodes, (g_ast_stmt.count * sizeof(AstStmt)).to_type(u64))
     }
-    if (ast_stmt_nodes != 0) { free(ast_stmt_nodes.to_type(*void)) }
-    ast_stmt_nodes = next; ast_stmt_cap = cap
+    if (g_ast_stmt.nodes != 0) { free(g_ast_stmt.nodes.to_type(*void)) }
+    g_ast_stmt.nodes = next; g_ast_stmt.cap = cap
     return 0
 }
 
 // ast_arena_grow_edge：保证语句-表达式边 arena 至少还能追加 need 行；0 成功。
 pub fn ast_arena_grow_edge(need int) int {
-    if (ast_stmt_expr_count + need <= ast_stmt_expr_cap) { return 0 }
-    let cap int = ast_stmt_expr_count + need
+    if (g_ast_stmt.expr_count + need <= g_ast_stmt.expr_cap) { return 0 }
+    let cap int = g_ast_stmt.expr_count + need
     let next *AstStmtExpr = malloc((cap * sizeof(AstStmtExpr)).to_type(u64)).to_type(*AstStmtExpr)
     if (next == 0) { return -1 }
-    if (ast_stmt_expr_count > 0) {
-        memcpy(next, ast_stmt_exprs, (ast_stmt_expr_count * sizeof(AstStmtExpr)).to_type(u64))
+    if (g_ast_stmt.expr_count > 0) {
+        memcpy(next, g_ast_stmt.exprs, (g_ast_stmt.expr_count * sizeof(AstStmtExpr)).to_type(u64))
     }
-    if (ast_stmt_exprs != 0) { free(ast_stmt_exprs.to_type(*void)) }
-    ast_stmt_exprs = next; ast_stmt_expr_cap = cap
+    if (g_ast_stmt.exprs != 0) { free(g_ast_stmt.exprs.to_type(*void)) }
+    g_ast_stmt.exprs = next; g_ast_stmt.expr_cap = cap
     return 0
 }
 
 // ast_arena_grow_binding：保证绑定 arena 至少还能追加 need 行；0 成功。
 pub fn ast_arena_grow_binding(need int) int {
-    if (ast_binding_count + need <= ast_binding_cap) { return 0 }
-    let cap int = ast_binding_count + need
+    if (g_ast_stmt.binding_count + need <= g_ast_stmt.binding_cap) { return 0 }
+    let cap int = g_ast_stmt.binding_count + need
     let next *AstBinding = malloc((cap * sizeof(AstBinding)).to_type(u64)).to_type(*AstBinding)
     if (next == 0) { return -1 }
-    if (ast_binding_count > 0) {
-        memcpy(next, ast_bindings, (ast_binding_count * sizeof(AstBinding)).to_type(u64))
+    if (g_ast_stmt.binding_count > 0) {
+        memcpy(next, g_ast_stmt.bindings, (g_ast_stmt.binding_count * sizeof(AstBinding)).to_type(u64))
     }
-    if (ast_bindings != 0) { free(ast_bindings.to_type(*void)) }
-    ast_bindings = next; ast_binding_cap = cap
+    if (g_ast_stmt.bindings != 0) { free(g_ast_stmt.bindings.to_type(*void)) }
+    g_ast_stmt.bindings = next; g_ast_stmt.binding_cap = cap
     return 0
 }
 
 // ast_arena_grow_function：保证函数上下文 arena 至少还能追加 need 行；0 成功。
 pub fn ast_arena_grow_function(need int) int {
-    if (ast_function_count + need <= ast_function_cap) { return 0 }
-    let cap int = ast_function_count + need
+    if (g_ast_fn.count + need <= g_ast_fn.cap) { return 0 }
+    let cap int = g_ast_fn.count + need
     let next *AstFunctionContext = malloc(
         (cap * sizeof(AstFunctionContext)).to_type(u64)).to_type(*AstFunctionContext)
     if (next == 0) { return -1 }
-    if (ast_function_count > 0) {
-        memcpy(next, ast_function_nodes,
-            (ast_function_count * sizeof(AstFunctionContext)).to_type(u64))
+    if (g_ast_fn.count > 0) {
+        memcpy(next, g_ast_fn.nodes,
+            (g_ast_fn.count * sizeof(AstFunctionContext)).to_type(u64))
     }
-    if (ast_function_nodes != 0) { free(ast_function_nodes.to_type(*void)) }
-    ast_function_nodes = next; ast_function_cap = cap
+    if (g_ast_fn.nodes != 0) { free(g_ast_fn.nodes.to_type(*void)) }
+    g_ast_fn.nodes = next; g_ast_fn.cap = cap
     return 0
 }
 
 // ast_view：向调用方提供当前 AST arena 的借用视图，不分配、复制或转移所有权。
 // 视图只适用于捕获完成后的只读检查，并在下一次修改/reset 前失效。
 pub fn ast_view(out *AstView) void {
-    out.expr_nodes = ast_expr_nodes
-    out.expr_count = ast_expr_count
-    out.expr_parse_depth = ast_expr_parse_depth
-    out.expr_cap = ast_expr_cap
-    out.stmt_nodes = ast_stmt_nodes
-    out.stmt_count = ast_stmt_count
-    out.stmt_exprs = ast_stmt_exprs
-    out.stmt_expr_count = ast_stmt_expr_count
-    out.stmt_expr_cap = ast_stmt_expr_cap
-    out.stmt_current = ast_stmt_current
-    out.stmt_root_first = ast_stmt_root_first
-    out.stmt_root_last = ast_stmt_root_last
-    out.bindings = ast_bindings
-    out.binding_count = ast_binding_count
-    out.binding_cap = ast_binding_cap
-    out.comptime_fors = ast_comptime_fors
-    out.comptime_for_count = ast_comptime_for_count
-    out.decl_nodes = ast_decl_nodes
-    out.decl_count = ast_decl_count
-    out.decl_file_first = ast_decl_file_first
-    out.decl_file_cap = ast_decl_file_cap
-    out.function_nodes = ast_function_nodes
-    out.function_count = ast_function_count
-    out.function_cap = ast_function_cap
-    out.function_active = ast_function_active
+    out.expr_nodes = g_ast_expr.nodes
+    out.expr_count = g_ast_expr.count
+    out.expr_parse_depth = g_ast_expr.parse_depth
+    out.expr_cap = g_ast_expr.cap
+    out.stmt_nodes = g_ast_stmt.nodes
+    out.stmt_count = g_ast_stmt.count
+    out.stmt_exprs = g_ast_stmt.exprs
+    out.stmt_expr_count = g_ast_stmt.expr_count
+    out.stmt_expr_cap = g_ast_stmt.expr_cap
+    out.stmt_current = g_ast_stmt.stmt_current
+    out.stmt_root_first = g_ast_stmt.stmt_root_first
+    out.stmt_root_last = g_ast_stmt.stmt_root_last
+    out.bindings = g_ast_stmt.bindings
+    out.binding_count = g_ast_stmt.binding_count
+    out.binding_cap = g_ast_stmt.binding_cap
+    out.comptime_fors = g_ast_stmt.comptime_fors
+    out.comptime_for_count = g_ast_stmt.comptime_for_count
+    out.decl_nodes = g_ast_decl.nodes
+    out.decl_count = g_ast_decl.count
+    out.decl_file_first = g_ast_decl.file_first
+    out.decl_file_cap = g_ast_decl.file_cap
+    out.function_nodes = g_ast_fn.nodes
+    out.function_count = g_ast_fn.count
+    out.function_cap = g_ast_fn.cap
+    out.function_active = g_ast_fn.active
 }
 
 // ast_view_append_expr/stmt/edge/binding/function：切片导入时把新增行数提交回 arena。
 // 直接写 `v.expr_count += n` 只改视图副本不生效，必须走 arena 全局计数。
-pub fn ast_view_append_expr(n int) void { ast_expr_count += n }
+pub fn ast_view_append_expr(n int) void { g_ast_expr.count += n }
 
-pub fn ast_view_append_stmt(n int) void { ast_stmt_count += n }
+pub fn ast_view_append_stmt(n int) void { g_ast_stmt.count += n }
 
-pub fn ast_view_append_edge(n int) void { ast_stmt_expr_count += n }
+pub fn ast_view_append_edge(n int) void { g_ast_stmt.expr_count += n }
 
-pub fn ast_view_append_binding(n int) void { ast_binding_count += n }
+pub fn ast_view_append_binding(n int) void { g_ast_stmt.binding_count += n }
 
-pub fn ast_view_append_function() void { ast_function_count += 1 }
+pub fn ast_view_append_function() void { g_ast_fn.count += 1 }

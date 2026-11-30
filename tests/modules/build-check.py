@@ -40,14 +40,13 @@ WORK = ROOT / "tmp" / "modcheck"
 DEFAULT_JOBS = max(1, min(4, os.cpu_count() or 1))
 
 # 模块名 → 编译器源码目录（相对 compiler/）。模块身份由 module 声明决定，
-# 目录只是物理组织：2026-11-09 起 cache 下沉到 build/cache，2026-11-10 起
-# proj 迁到 build/proj，这里按名字映射，fixture 只认模块名不认目录。
-CORE_DIRS = {"cache": "build/cache", "proj": "build/proj"}
+# 2026-11-29 起目录名与模块名一一对应（cache/proj 已从 build/ 下迁出），
+# 这里只保留按名字查找，不再需要历史别名表。
 
 
 def core_src(module):
     """返回 module 的源码目录（供 fixture 拷贝真实编译器模块）。"""
-    return ROOT / "compiler" / CORE_DIRS.get(module, module)
+    return ROOT / "compiler" / module
 
 
 def copy_std_list(dest):

@@ -1,0 +1,180 @@
+module comptime
+import support
+import errors
+import token
+
+// ============================================================================
+// ct_ir_pool.yh —— CT IR 的 pool 执行层
+//
+// 2026-11-29 从 comptime/ct_ir.yh 按完整函数边界拆出；frame/pool 状态与
+// 入口仍在 ct_ir.yh，函数可跨文件前向调用。
+// ============================================================================
+
+// ct_ir_register_string_pool：把本编译单元内的字符串字面量指针常量登记为只读字节池。
+// 只处理与当前源文件同批次的表达式（token_count 相同），跨模块转发的正文保持原拒绝路径。
+fn ct_ir_register_string_pool(expr_dst int, expr_n int) int {
+    let i int = 0
+    for i < expr_n {
+        let e *CtExpr = &g_ct_model.ir_exprs[expr_dst + i]
+        g_ct_model.ir_expr_pool[expr_dst + i] = 0
+        if (e.is_const != 0 && e.type_id >= 0 && e.type_id < ct_types_bound()
+            && ct_type_row(e.type_id).kind == CT_TY_PTR
+            && e.token_count == token.ctx().count && e.after == e.first + 1
+            && e.first >= 0 && e.first < token.ctx().count
+            && token.ctx().tokens[e.first].kind == token.TOK_STRING) {
+            let elem int = ct_type_row(e.type_id).elem
+            if (elem == CT_TY_CHAR || elem == CT_TY_U8 || elem == CT_TY_I8) {
+                g_ct_model.ir_expr_pool[expr_dst + i] = ct_pool_register(support.src_ctx().data,
+                    token.ctx().tokens[e.first].start, token.ctx().tokens[e.first].len, elem,
+                    token.ctx().tokens[e.first].start.to_type(i64))
+            }
+        }
+        i += 1
+    }
+    return 0
+}
+
+// ct_pool_register：解码一个字符串字面量 token 并登记只读字节池，返回首槽地址。
+// 字节按转义规则解码（与后端 .data 发射一致），末尾补一个 0 槽；同一来源键
+// 重复登记时复用既有区间（循环里反复引用同一常量不会耗尽池段），失败返回 0。
+fn ct_pool_register(src *u8, start int, slen int, elem int, key i64) i64 {
+    if (slen < 2) {
+        ct_err("编译期字符串字面量为空")
+        return 0
+    }
+    let dup int = 0
+    for dup < g_ct_model.pool_span_n {
+        if (g_ct_model.pool_spans[dup].key == key && g_ct_model.pool_spans[dup].elem == elem) {
+            return g_ct_model.pool_spans[dup].addr
+        }
+        dup += 1
+    }
+    if (g_ct_model.pool_span_n >= 64) {
+        ct_err("编译期字符串字面量过多")
+        return 0
+    }
+    let bytes *u8 = malloc(slen.to_type(u64)).to_type(*u8)
+    if (bytes == 0) { return errors.fail("编译期字符串解码缓冲分配失败").to_type(i64) }
+    let i int = start + 1
+    let end int = start + slen - 1
+    let n int = 0
+    for i < end {
+        let b u8 = src[i]
+        if (b == '\\') {
+            let e u8 = src[i + 1]
+            let out int = 0
+            if (e == 'n') { out = 10 }
+            if (e == 'r') { out = 13 }
+            if (e == 't') { out = 9 }
+            if (e == '0') { out = 0 }
+            if (e == 'a') { out = 7 }
+            if (e == 'b') { out = 8 }
+            if (e == 'f') { out = 12 }
+            if (e == 'v') { out = 11 }
+            if (e == '\'') { out = 39 }
+            if (e == '"') { out = 34 }
+            if (e == '\\') { out = 92 }
+            if (e == 'x') {
+                out = support.hexval(src[i + 2]) * 16 + support.hexval(src[i + 3])
+                i += 4
+            } else {
+                i += 2
+            }
+            bytes[n] = out.to_type(u8)
+            n += 1
+            continue
+        }
+        bytes[n] = b
+        n += 1
+        i += 1
+    }
+    let slots *CtValue = malloc(((n + 1) * sizeof(CtValue)).to_type(u64)).to_type(*CtValue)
+    if (slots == 0) {
+        free(bytes.to_type(*void))
+        return errors.fail("编译期字符串池槽分配失败").to_type(i64)
+    }
+    let k int = 0
+    for k < n {
+        slots[k].type_id = elem
+        slots[k].value = bytes[k].to_type(i64)
+        slots[k].is_lit = 0
+        slots[k].lit_big = 0
+        k += 1
+    }
+    slots[n].type_id = elem
+    slots[n].value = 0
+    slots[n].is_lit = 0
+    slots[n].lit_big = 0
+    free(bytes.to_type(*void))
+    let addr i64 = slots.to_type(i64)
+    g_ct_model.pool_spans[g_ct_model.pool_span_n].addr = addr
+    g_ct_model.pool_spans[g_ct_model.pool_span_n].count = n + 1
+    g_ct_model.pool_spans[g_ct_model.pool_span_n].elem = elem
+    g_ct_model.pool_spans[g_ct_model.pool_span_n].key = key
+    g_ct_model.pool_span_n += 1
+    return addr
+}
+
+// ct_pool_hit：判断地址是否落在任一字符串字面量只读池区间内。
+fn ct_pool_hit(addr i64) int {
+    if (addr == 0) { return 0 }
+    let a u64 = addr.to_type(u64)
+    let i int = 0
+    for i < g_ct_model.pool_span_n {
+        let start u64 = g_ct_model.pool_spans[i].addr.to_type(u64)
+        let bytes u64 = (g_ct_model.pool_spans[i].count * sizeof(CtValue)).to_type(u64)
+        if (a >= start && a < start + bytes) { return 1 }
+        i += 1
+    }
+    return 0
+}
+
+// ct_pool_reset：释放字符串字面量只读池与并行地址表，供下一个编译单元复用。
+fn ct_pool_reset() void {
+    let i int = 0
+    for i < g_ct_model.pool_span_n {
+        free(g_ct_model.pool_spans[i].addr.to_type(u64).to_type(*void))
+        i += 1
+    }
+    g_ct_model.pool_span_n = 0
+    if (g_ct_model.ir_expr_pool != 0) {
+        free(g_ct_model.ir_expr_pool.to_type(*void))
+        g_ct_model.ir_expr_pool = 0
+    }
+    g_ct_model.ir_expr_pool_cap = 0
+}
+
+// ct_pool_adopt_label：把值仍是数据标签号的字符串指针常量实参换成只读池地址。
+// 顶层或普通函数里的编译期调用实参由前端直接求值，不经过 typed IR 捕获，
+// 只能按标签号在常量表里反查原样字节并登记池；查不到时保持原值不动。
+fn ct_pool_adopt_label(value *CtValue) int {
+    let elem int = ct_pool_elem_of(value.type_id)
+    if (elem < 0 || value.value <= 0) { return 0 }
+    let i int = 0
+    for i < ct_syms_bound() {
+        if ((ct_sym_row(i).flags & CT_F_ADDR) != 0
+            && ct_sym_row(i).const_expr_kind == 2
+            && ct_sym_row(i).const_expr_len >= 2
+            && ct_sym_row(i).cval == value.value) {
+            let addr i64 = ct_pool_register(support.pool_ctx().data,
+                ct_sym_row(i).const_expr_off, ct_sym_row(i).const_expr_len, elem,
+                0 - (ct_sym_row(i).const_expr_off.to_type(i64) + 1))
+            if (addr == 0) { return -1 }
+            value.value = addr
+            return 0
+        }
+        i += 1
+    }
+    // 直接写在调用实参里的字符串字面量没有符号可查，按数据标签号查前端登记的
+    // 原样字节映射（映射只覆盖当前源文件，跨模块实参仍走符号路径）。
+    let off int = 0
+    let slen int = 0
+    let quoted int = 0
+    if (ct_data_str_lookup(value.value.to_type(int), &off, &slen, &quoted) != 0) {
+        let addr2 i64 = ct_pool_register(support.pool_ctx().data, off, slen, elem,
+            0 - (off.to_type(i64) + 1))
+        if (addr2 == 0) { return -1 }
+        value.value = addr2
+    }
+    return 0
+}

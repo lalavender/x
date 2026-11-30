@@ -1,18 +1,26 @@
 module comptime
 import errors
 
+// CtPubAggState：本文件全部可变状态（单例 g_ct_pub）。
+struct CtPubAggState {
+    pub_agg_fn [64]int
+    pub_agg_fn_n int
+}
+
+let g_ct_pub CtPubAggState
+
 // ct_grow：扩大当前模块的编译期函数目录。
 fn ct_grow() int {
-    let ncap int = ct_function_cap * 2
+    let ncap int = g_ct_model.function_cap * 2
     if (ncap == 0) { ncap = 16 }
     let next *CtFunction = malloc((ncap * sizeof(CtFunction)).to_type(u64)).to_type(*CtFunction)
     if (next == 0) { return errors.fail("编译期函数目录分配失败") }
-    if (ct_function_n > 0) {
-        memcpy(next, ct_functions, (ct_function_n * sizeof(CtFunction)).to_type(u64))
+    if (g_ct_model.function_n > 0) {
+        memcpy(next, g_ct_model.functions, (g_ct_model.function_n * sizeof(CtFunction)).to_type(u64))
     }
-    if (ct_functions != 0) { free(ct_functions.to_type(*void)) }
-    ct_functions = next
-    ct_function_cap = ncap
+    if (g_ct_model.functions != 0) { free(g_ct_model.functions.to_type(*void)) }
+    g_ct_model.functions = next
+    g_ct_model.function_cap = ncap
     return 0
 }
 
@@ -21,7 +29,7 @@ fn ct_invoke_in_frame(caller *CtFrame, sym_id int, args *CtValue,
     arg_n int, out *CtValue) int {
     let row int = ct_find(sym_id)
     if (row < 0) { return ct_err("编译期函数正文不在当前编译单元中") }
-    let target CtFunction = ct_functions[row]
+    let target CtFunction = g_ct_model.functions[row]
     if (ct_layout_function_sym_pending(sym_id) != 0) {
         return ct_err("编译期函数引用了尚未完成布局的类型")
     }
@@ -61,10 +69,10 @@ fn ct_invoke_in_frame(caller *CtFrame, sym_id int, args *CtValue,
         call_values[i].lit_big = 0
         i += 1
     }
-    if (ct_eval_depth >= 64) {
+    if (g_ct_model.eval_depth >= 64) {
         return ct_err("编译期函数调用深度超过 64 层")
     }
-    ct_eval_depth += 1
+    g_ct_model.eval_depth += 1
     let value CtValue
     let status int = 0
     if (target.ir_ready != 0 && target.ir_supported != 0) {
@@ -74,7 +82,7 @@ fn ct_invoke_in_frame(caller *CtFrame, sym_id int, args *CtValue,
         // 按捕获时记录的原因码指出具体构造，便于在源码快照中定位。
         return ct_unsupported_diagnostic(target.ir_unsupported)
     }
-    ct_eval_depth -= 1
+    g_ct_model.eval_depth -= 1
     if (status != 0) { return -1 }
     if (ct_can_assign(target.ret_type, value.type_id, value.is_lit,
             value.value, value.lit_big) != 0) { return -1 }
@@ -113,6 +121,4 @@ fn ct_unsupported_diagnostic(code int) int {
 // 提供方把 `pub const TBL [3]int = $mk();` 初始化式里调用的编译期函数登记
 // 到这里（仅模块模式、pub、`$IDENT(...)` 同模块形态），.s.ct 闭包发射时
 // 把它们作为初始可达种子，保证导入方重放声明后能执行同一调用。
-let ct_pub_agg_fn [64]int
-let ct_pub_agg_fn_n int = 0
 

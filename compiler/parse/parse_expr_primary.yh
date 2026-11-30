@@ -1,0 +1,307 @@
+module parse
+import support
+import check
+import ast
+import errors
+import proj
+import table
+import token
+import types
+
+// ============================================================================
+// parse_expr_primary.yh —— 表达式解析的 primary 层
+//
+// 2026-11-29 从 parse/parse_expr.yh 按完整函数边界拆出；递归深度守卫/状态与
+// 顶层入口仍在 parse_expr.yh，函数可跨文件前向调用。
+// ============================================================================
+
+// parse_primary：基本表达式。进入时重置地址标记。
+fn parse_primary(res *support.Res) int {
+    let first int = token.ctx().pos
+    let op int = p_cur()
+    if (parse_primary_impl(res, first) != 0) {
+        return -1
+    }
+    if (support.session().ast_capture == 0) {
+        return 0
+    }
+    let child int = res.ast_id
+    let id int = ast.ast_expr_add(ast.AST_EXPR_PRIMARY, op, first, token.ctx().pos,
+        res.type_id, child, -1, -1)
+    if (id < 0) {
+        return -1
+    }
+    if (ast.ast_expr_set_semantics(id, res) != 0) {
+        return -1
+    }
+    res.ast_id = id
+    return 0
+}
+
+// parse_primary_impl：解析基本表达式；外层统一记录源范围和类型。
+fn parse_primary_impl(res *support.Res, first int) int {
+    if (support.session().syntax_ast != 0) {
+        // 纯语法模式的分支不保证写 Res；清掉上层复用的 ast_id。
+        support.res_reset(res, 0)
+    }
+    support.fc().c_res_is_addr = 0
+    let k int = p_cur()
+    // 当前 token 的源区间（各字面量分支共用；stage0 同级块禁同名局部）
+    let start int = token.ctx().tokens[token.ctx().pos].start
+    let n int = token.ctx().tokens[token.ctx().pos].len
+    if (k == token.TK_DOLLAR) {
+        return parse_comptime_call(res)
+    }
+    if (k == token.TOK_INTERP_BEGIN) {
+        return parse_interp(res)
+    }
+    if (k == token.TOK_NUMBER) {
+        p_adv()
+        return check.sem_eval_number(start, n, res)
+    }
+    if (k == token.TOK_STRING) {
+        p_adv()
+        return check.sem_eval_string(start, n, res)
+    }
+    if (k == token.TOK_CHAR) {
+        p_adv()
+        return check.sem_eval_char(start, n, res)
+    }
+    if (k == token.TK_TRUE) {
+        p_adv()
+        support.sem_res_const(res, types.TY_BOOL, 1.to_type(i64))
+        return 0
+    }
+    if (k == token.TK_FALSE) {
+        p_adv()
+        support.sem_res_const(res, types.TY_BOOL, 0.to_type(i64))
+        return 0
+    }
+    if (k == token.TK_LPAREN) {
+        p_adv()
+        if (parse_expr_iso(res) != 0) {
+            return -1
+        }
+        return p_expect(token.TK_RPAREN, "期望 ')'")
+    }
+    if (k == token.TK_SIZEOF) {
+        p_adv()
+        if (p_expect(token.TK_LPAREN, "期望 '('") != 0) {
+            return -1
+        }
+        if (sizeof_type_start_syntax() != 0) {
+            // sizeof(T)：无歧义的类型起始，走类型语法解析
+            let tid int = parse_type_ref()
+            if (tid < 0) {
+                return -1
+            }
+            if (p_expect(token.TK_RPAREN, "期望 ')'") != 0) {
+                return -1
+            }
+            return check.sem_eval_sizeof(-1, tid, res, res, first)
+        }
+        // 歧义形态（`*` 链 + 名字路径）：check 查表判定是否类型；
+        // 不是类型则回退表达式解析，诊断与旧路径一致。
+        let path_first int = token.ctx().pos
+        let path_after int = sizeof_operand_end(path_first)
+        if (path_after > path_first && sizeof_path_shape(path_first, path_after) != 0) {
+            let tid int = check.sem_eval_sizeof_path(path_first, path_after)
+            if (tid >= 0) {
+                token.ctx().pos = path_after
+                if (p_expect(token.TK_RPAREN, "期望 ')'") != 0) {
+                    return -1
+                }
+                return check.sem_eval_sizeof(-1, tid, res, res, first)
+            }
+        }
+        // sizeof(expr)：发射层静默求型（表达式不求值、不发码），
+        // 取结果类型的大小。同型名的场景类型优先。
+        let er support.Res
+        let ererr int = parse_expr_iso(&er)
+        if (ererr != 0) {
+            return -1
+        }
+        if (er.ct_diag != 0) {
+            return p_err_ct_diag_stmt()
+        }
+        if (p_expect(token.TK_RPAREN, "期望 ')'") != 0) {
+            return -1
+        }
+        return check.sem_eval_sizeof(-1, er.type_id, &er, res, first)
+    }
+    if (k == token.TK_LEN) {
+        p_adv()
+        if (p_expect(token.TK_LPAREN, "期望 '('") != 0) {
+            return -1
+        }
+        if (parse_expr_iso(res) != 0) {
+            return -1
+        }
+        if (p_expect(token.TK_RPAREN, "期望 ')'") != 0) {
+            return -1
+        }
+        let len_child int = res.ast_id
+        // len 的语义只依赖操作数类型：数组折成长度常量，切片是运行期 TY_I32。
+        // 纯语法模式（compile==0）下类型尚未解析，与 sem_len 一样直接返回。
+        if (support.session().compile == 0) {
+            res.type_id = 0
+        } else {
+            let lk int = table.ms().types[res.type_id].kind
+            if (lk == types.TY_ARRAY) {
+                support.sem_res_const(res, types.TY_I32,
+                    table.ms().types[res.type_id].len.to_type(i64))
+                support.fc().c_res_is_addr = 0
+            } else if (lk == types.TY_SLICE) {
+                if (support.fc().c_fold != 0) {
+                    return token.err_at(first, "切片长度不是编译期常量")
+                }
+                support.res_reset(res, types.TY_I32)
+                support.fc().c_res_is_addr = 0
+            } else {
+                return token.err_at(first, "len 需要一个数组或切片")
+            }
+        }
+        if (support.session().ast_capture != 0
+            && ast.ast_expr_finish(res, ast.AST_EXPR_UNARY, token.TK_LEN, first,
+                len_child, -1, -1) != 0) { return -1 }
+        return 0
+    }
+    if (k == token.TK_LBRACKET) {
+        // 数组/切片字面量（目标类型来自 let 初始化/赋值上下文）
+        p_adv()
+        return parse_array_literal(res, first)
+    }
+    if (k == token.TOK_IDENT) {
+        return parse_ident_primary(res)
+    }
+    return token.err_tok("此处需要一个表达式")
+}
+
+// parse_ident_primary：标识符作为基本表达式（含结构体字面量决策与
+// 模块限定名分派）。
+fn parse_ident_primary(res *support.Res) int {
+    // 注意：stage0 中 if/while 体不开新词法作用域，同名局部必须提升到函数级
+    let istart int = token.ctx().tokens[token.ctx().pos].start
+    let ilen int = token.ctx().tokens[token.ctx().pos].len
+    if (support.session().compile != 0 && support.fc().c_ct_target_ctx != 0) {
+        let target_name int = check.ct_target_symbol(istart, ilen, res)
+        if (target_name != 0) {
+            p_adv()
+            return 0
+        }
+    }
+    if (support.session().compile != 0 && p_peek(1) != token.TK_LPAREN) {
+        let direct_sym int = table.sym_lookup(istart, ilen)
+        if (direct_sym >= 0 && table.ms().syms[direct_sym].kind == table.SYM_FN
+            && (table.ms().syms[direct_sym].flags & table.F_COMPTIME) != 0) {
+            return token.err_tok("编译期函数不能作为运行时函数值使用")
+        }
+    }
+    // 枚举成员限定引用 `EnumName.member`：枚举类型名不是值，直接解析到成员常量。
+    // 基名被局部/全局符号占用时保持原路径（词法作用域优先）。
+    if (support.session().compile != 0 && p_peek(1) == token.TK_DOT && p_peek(2) == token.TOK_IDENT
+        && table.sym_lookup(istart, ilen) < 0) {
+        let etid int = table.ty_lookup_name(istart, ilen)
+        if (etid >= 0 && table.ms().types[etid].kind == types.TY_ENUM) {
+            let mlen2 int = token.ctx().tokens[token.ctx().pos + 2].len
+            let mstart int = token.ctx().tokens[token.ctx().pos + 2].start
+            let direct int = table.sym_lookup(mstart, mlen2)
+            let msym int = direct
+            // 成员名被同名形参/局部变量遮蔽时，sym_lookup 命中的不是枚举成员；
+            // 此时按名字在符号表里反查属于该枚举的成员符号（`.` 右侧总是成员名）。
+            if (direct < 0
+                || (table.ms().syms[direct].flags & table.F_ENUM_MEMBER) == 0) {
+                msym = table.sym_find_enum_member(etid, support.src_ctx().data, mstart, mlen2)
+            }
+            // 不检查 const_ready：延迟求值的枚举成员被引用时可能还没回填，
+            // 交给 sem_ident_val 给出「常量尚未就绪」这类准确诊断。
+            if (msym >= 0 && (table.ms().syms[msym].flags & table.F_ENUM_MEMBER) != 0
+                && table.ms().syms[msym].type_id == etid) {
+                p_adv()
+                p_adv()
+                p_adv()
+                return check.sem_eval_ident_val(msym, res)
+            }
+        }
+    }
+    // 模块限定名（编译模式）：名字解析失败且是当前文件的导入绑定
+    //（局部声明按词法作用域遮蔽导入）。语法模式不解析（U1 行为）。
+    if (support.session().compile != 0 && support.module_mode() != 0 && p_peek(1) == token.TK_DOT && p_peek(2) == token.TOK_IDENT) {
+        if (table.sym_lookup(istart, ilen) < 0) {
+            let b int = proj.mod_file_binding(istart, ilen)
+            if (b >= 0) {
+                // m.T { …：限定结构体字面量（仅非块跟随上下文）
+                if (p_peek(3) == token.TK_LBRACE && ctx().ctx_block == 0) {
+                    return parse_module_struct_lit(res, b)
+                }
+                return parse_module_qualified(res, b, 0)
+            }
+        }
+    }
+    if (p_peek(1) == token.TK_LBRACE) {
+        if (ctx().ctx_block != 0) {
+            if (try_struct_init() == 0) {
+                return parse_struct_init_forced(res)
+            }
+            // 回退：该 '{' 是 for/switch/case 体，标识符保持裸形式
+            p_adv()
+            return check.sem_eval_ident(istart, ilen, res)
+        }
+        return parse_struct_init_forced(res)
+    }
+    p_adv()
+    return check.sem_eval_ident(istart, ilen, res)
+}
+
+// parse_module_qualified：m.member 的模块成员访问（消费 m . member）。
+// 命名空间命中后按普通名字求值（跨模块符号已带后缀且为外部引用）；
+// 未使用的导入在此标记。want_type=0。
+fn parse_module_qualified(res *support.Res, mi int, unused int) int {
+    p_adv() // 绑定名
+    p_adv() // '.'
+    let mstart int = token.ctx().tokens[token.ctx().pos].start
+    let mlen int = token.ctx().tokens[token.ctx().pos].len
+    let mline int = token.ctx().tokens[token.ctx().pos].line
+    let mcol int = token.ctx().tokens[token.ctx().pos].col
+    p_adv()
+    let e int = proj.mod_ns_lookup(mi, mstart, mlen, 0)
+    if (e < 0) {
+        return errors.err_lc(mline, mcol, "模块没有导出该名字（或它是类型名不能作值）")
+    }
+    // 标记导入已使用（未使用导入检查在文件编译完后做）
+    let i int = 0
+    for i < proj.fs().import_n {
+        if (proj.fs().import_mod[i] == mi) {
+            proj.fs().import_used[i] = 1
+            break
+        }
+        i += 1
+    }
+    return check.sem_eval_ident_val(proj.fs().mods[mi].ns[e].sym, res)
+}
+
+// parse_module_struct_lit：m.T { … } 限定结构体字面量（消费 m . T）。
+// tid 来自接口命名空间；构造检查与本地类型一致（跨模块私有字段拒绝）。
+fn parse_module_struct_lit(res *support.Res, mi int) int {
+    p_adv()
+    p_adv()
+    let tstart int = token.ctx().tokens[token.ctx().pos].start
+    let tlen int = token.ctx().tokens[token.ctx().pos].len
+    let tline int = token.ctx().tokens[token.ctx().pos].line
+    let tcol int = token.ctx().tokens[token.ctx().pos].col
+    p_adv()
+    let e int = proj.mod_ns_lookup(mi, tstart, tlen, 1)
+    if (e < 0) {
+        return errors.err_lc(tline, tcol, "模块没有导出该类型")
+    }
+    let tid int = proj.fs().mods[mi].ns[e].tid
+    let i int = 0
+    for i < proj.fs().import_n {
+        if (proj.fs().import_mod[i] == mi) {
+            proj.fs().import_used[i] = 1
+            break
+        }
+        i += 1
+    }
+    return parse_struct_init_tid(tid, res)
+}

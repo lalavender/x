@@ -299,7 +299,7 @@ fn main() int {
    `lex_char` `:412`、`lex_escape` `:358`、`lex_op` `:444`），所有对
    `src_ctx().data[i]` 的读都有 `i < length` 前置；未终止字符串/未知转义/换行
    都产生诊断（`unterm.yh` 得到「字符串中不允许换行」）。
-3. **编译期指针模型有界**（`compiler/comptime/ct_ir_place.yh:226`）：CT 指针是
+3. **编译期指针模型有界**（`compiler/comptime/ct_ir_place_index.yh`（原 `ct_ir_place.yh:226`））：CT 指针是
    合成地址，解析时必须落在已登记的存活 span 内
    （`ct_ir_block_slot_hit` 用 `count` 上界，`:204`），偏移上限 ±100000；
    执行器还有 100000 步预算（`compiler/comptime/ct_ir.yh:182`）。**攻击者无法
@@ -309,7 +309,7 @@ fn main() int {
    `libs/json/json.test.yh:473`）；TOML `TOML_MAX_DEPTH = 128`
    （`libs/toml/base.yh:20`）；check 循环栈 64 层拒绝
    （`compiler/support/api.yh:1261`）；lower 循环栈 16 层拒绝
-   （`compiler/lower/module_snapshot_ctx.yh:50` + `module_snapshot_lower_flow.yh:528`）。
+   （`compiler/lower/module_snapshot_ctx.yh:50` + `module_snapshot_lower_flow_loop.yh`（原 `module_snapshot_lower_flow.yh:528`））。
 5. **增长有溢出意识的库**：`libs/string` 有 `STRING_MAX_LENGTH`
    （`libs/string/base.yh:17`）与 `string_grow_capacity` 的
    `STRING_MAX_LENGTH / 2` 预判（`libs/string/owned.yh:88`），扩容走

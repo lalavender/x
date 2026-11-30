@@ -1,0 +1,196 @@
+module ast
+import support
+import errors
+import token
+
+// ============================================================================
+// ast_type.yh —— 类型语法节点 arena
+//
+// 从 ast/api.yh 拆出：类型节点追加、子节点/名字/数组/函数签名设置与读取。
+// 节点种类常量与 AstType 结构在 api.yh，语句/表达式/函数 arena 在各自主题文件。
+// ============================================================================
+
+// ast_type_grow：扩容类型节点连续表并保留节点编号。
+fn ast_type_grow() int {
+    let ncap int = g_ast_type.cap * 2
+    if (ncap == 0) { ncap = 32 }
+    let next *AstType = malloc((ncap * sizeof(AstType)).to_type(u64)).to_type(*AstType)
+    if (next == 0) { return errors.fail("类型语法 AST 内存分配失败") }
+    if (g_ast_type.count > 0) {
+        memcpy(next, g_ast_type.nodes, (g_ast_type.count * sizeof(AstType)).to_type(u64))
+    }
+    if (g_ast_type.nodes != 0) { free(g_ast_type.nodes.to_type(*void)) }
+    g_ast_type.nodes = next
+    g_ast_type.cap = ncap
+    return 0
+}
+
+// ast_type_param_grow：扩容 fn 参数类型编号表并保留下标。
+fn ast_type_param_grow() int {
+    let ncap int = g_ast_type.param_cap * 2
+    if (ncap == 0) { ncap = 16 }
+    let next *int = malloc((ncap * sizeof(int)).to_type(u64)).to_type(*int)
+    if (next == 0) { return errors.fail("类型语法参数表内存分配失败") }
+    if (g_ast_type.param_count > 0) {
+        memcpy(next, g_ast_type.params, (g_ast_type.param_count * sizeof(int)).to_type(u64))
+    }
+    if (g_ast_type.params != 0) { free(g_ast_type.params.to_type(*void)) }
+    g_ast_type.params = next
+    g_ast_type.param_cap = ncap
+    return 0
+}
+
+// ast_type_add：追加一个类型语法节点；只校验 token 范围与节点类别。
+pub fn ast_type_add(kind int, op int, first int, after int,
+    line int, col int, err_line int, err_col int) int {
+    if (kind < AST_TYPE_BUILTIN || kind > AST_TYPE_FN
+        || first < 0 || after < first || after > token.ctx().count) {
+        return errors.fail("内部错误：类型语法节点范围无效")
+    }
+    if (g_ast_type.count == g_ast_type.cap && ast_type_grow() != 0) { return -1 }
+    let id int = g_ast_type.count
+    g_ast_type.nodes[id].kind = kind
+    g_ast_type.nodes[id].op = op
+    g_ast_type.nodes[id].first = first
+    g_ast_type.nodes[id].after = after
+    g_ast_type.nodes[id].token_count = token.ctx().count
+    g_ast_type.nodes[id].file_id = support.session().active_file
+    g_ast_type.nodes[id].line = line
+    g_ast_type.nodes[id].col = col
+    g_ast_type.nodes[id].err_line = err_line
+    g_ast_type.nodes[id].err_col = err_col
+    g_ast_type.nodes[id].child = -1
+    g_ast_type.nodes[id].len = -1
+    g_ast_type.nodes[id].deferred_sym = -1
+    g_ast_type.nodes[id].deferred_line = 0
+    g_ast_type.nodes[id].deferred_col = 0
+    g_ast_type.nodes[id].deferred_expr = 0
+    g_ast_type.nodes[id].deferred_first = -1
+    g_ast_type.nodes[id].deferred_after = -1
+    g_ast_type.nodes[id].name_off = -1
+    g_ast_type.nodes[id].name_len = 0
+    g_ast_type.nodes[id].qual_off = -1
+    g_ast_type.nodes[id].qual_len = 0
+    g_ast_type.nodes[id].param_first = -1
+    g_ast_type.nodes[id].param_n = 0
+    g_ast_type.nodes[id].abi = 0
+    g_ast_type.count += 1
+    return id
+}
+
+// ast_type_set_span：覆盖节点 token 范围（`@[extern]` 前缀需要包含属性）。
+pub fn ast_type_set_span(id int, first int, after int, line int, col int,
+    err_line int, err_col int) int {
+    if (id < 0 || id >= g_ast_type.count || first < 0 || after < first
+        || after > g_ast_type.nodes[id].token_count) {
+        return errors.fail("内部错误：类型语法节点范围无效")
+    }
+    g_ast_type.nodes[id].first = first
+    g_ast_type.nodes[id].after = after
+    g_ast_type.nodes[id].line = line
+    g_ast_type.nodes[id].col = col
+    g_ast_type.nodes[id].err_line = err_line
+    g_ast_type.nodes[id].err_col = err_col
+    return 0
+}
+
+// ast_type_set_child：写入元素类型或函数返回类型节点。
+pub fn ast_type_set_child(id int, child int) int {
+    if (id < 0 || id >= g_ast_type.count || child < -1 || child >= g_ast_type.count) {
+        return errors.fail("内部错误：类型语法子节点编号无效")
+    }
+    g_ast_type.nodes[id].child = child
+    return 0
+}
+
+// ast_type_set_named：写入具名类型的内联名字与可选限定模块名。
+pub fn ast_type_set_named(id int, name_off int, name_len int,
+    qual_off int, qual_len int) int {
+    if (id < 0 || id >= g_ast_type.count || name_off < 0 || name_len < 0
+        || qual_off < -1 || qual_len < 0) {
+        return errors.fail("内部错误：类型语法名字无效")
+    }
+    g_ast_type.nodes[id].name_off = name_off
+    g_ast_type.nodes[id].name_len = name_len
+    g_ast_type.nodes[id].qual_off = qual_off
+    g_ast_type.nodes[id].qual_len = qual_len
+    return 0
+}
+
+// ast_type_set_array：写入数组元素、已求值长度与延迟长度信息。
+pub fn ast_type_set_array(id int, child int, len int, dsym int,
+    dline int, dcol int, dexpr int, dfirst int, dafter int) int {
+    if (id < 0 || id >= g_ast_type.count || child < 0 || child >= g_ast_type.count
+        || len < -1 || dsym < -1 || dline < 0 || dcol < 0
+        || (dexpr != 0 && dexpr != 1)) {
+        return errors.fail("内部错误：数组类型语法节点无效")
+    }
+    g_ast_type.nodes[id].child = child
+    g_ast_type.nodes[id].len = len
+    g_ast_type.nodes[id].deferred_sym = dsym
+    g_ast_type.nodes[id].deferred_line = dline
+    g_ast_type.nodes[id].deferred_col = dcol
+    g_ast_type.nodes[id].deferred_expr = dexpr
+    g_ast_type.nodes[id].deferred_first = dfirst
+    g_ast_type.nodes[id].deferred_after = dafter
+    return 0
+}
+
+// ast_type_set_fn：写入函数返回类型、参数区间与调用约定。
+pub fn ast_type_set_fn(id int, child int, param_first int, param_n int, abi int) int {
+    if (id < 0 || id >= g_ast_type.count || child < -1 || child >= g_ast_type.count
+        || param_first < -1 || param_n < 0 || abi < 0) {
+        return errors.fail("内部错误：函数类型语法节点无效")
+    }
+    g_ast_type.nodes[id].child = child
+    g_ast_type.nodes[id].param_first = param_first
+    g_ast_type.nodes[id].param_n = param_n
+    g_ast_type.nodes[id].abi = abi
+    return 0
+}
+
+// ast_type_get：按编号读取类型语法节点；越界返回零节点（kind=0）。
+pub fn ast_type_get(id int) AstType {
+    if (id < 0 || id >= g_ast_type.count) {
+        let empty AstType
+        return empty
+    }
+    return g_ast_type.nodes[id]
+}
+
+// ast_type_count_now：当前模块类型 arena 的节点数（影子门按区间反查根类型节点）。
+pub fn ast_type_count_now() int {
+    return g_ast_type.count
+}
+
+// ast_type_param_add：追加一个 fn 参数类型节点编号，返回参数表下标。
+pub fn ast_type_param_add(tid int) int {
+    if (tid < 0 || tid >= g_ast_type.count) {
+        return errors.fail("内部错误：函数类型参数节点无效")
+    }
+    if (g_ast_type.param_count == g_ast_type.param_cap && ast_type_param_grow() != 0) {
+        return -1
+    }
+    let idx int = g_ast_type.param_count
+    g_ast_type.params[idx] = tid
+    g_ast_type.param_count += 1
+    return idx
+}
+
+// ast_type_param_get：读取 fn 参数表中的一个节点编号。
+pub fn ast_type_param_get(index int) int {
+    if (index < 0 || index >= g_ast_type.param_count) { return -1 }
+    return g_ast_type.params[index]
+}
+
+// ast_type_reset：释放类型语法 arena 与参数表。
+pub fn ast_type_reset() void {
+    if (g_ast_type.nodes != 0) { free(g_ast_type.nodes.to_type(*void)) }
+    if (g_ast_type.params != 0) { free(g_ast_type.params.to_type(*void)) }
+    g_ast_type.nodes = 0
+    g_ast_type.count = 0
+    g_ast_type.cap = 0
+    g_ast_type.params = 0
+    g_ast_type.param_count = 0
+    g_ast_type.param_cap = 0
+}

@@ -1,0 +1,354 @@
+module comptime
+import errors
+
+// ============================================================================
+// ct_ir_place_struct.yh —— CT IR 位置/聚合的 struct 层
+//
+// 2026-11-29 从 comptime/ct_ir_place.yh 按完整函数边界拆出；frame/表状态在
+// ct_ir.yh 与 ct_ir_place.yh，函数可跨文件前向调用。
+// ============================================================================
+
+// ct_ir_struct_field_count：统计结构体字面量字段链，限制并校验每个 IR 引用。
+fn ct_ir_struct_field_count(frame *CtFrame, list_id int) int {
+    let count int = 0
+    let node_id int = list_id
+    for node_id >= 0 {
+        if (node_id < frame.target.ir_expr_first
+            || node_id >= frame.target.ir_expr_after) { return -1 }
+        let node CtExpr = g_ct_model.ir_exprs[node_id]
+        if (node.kind != 12 || node.child1 < 0 || node.child2 >= 0) {
+            return -1
+        }
+        count += 1
+        if (count > 100000) { return -1 }
+        node_id = node.child0
+    }
+    return count
+}
+
+// ct_ir_struct_field_supported：限制字段为整数/浮点、受支持切片/数组或嵌套结构体。
+fn ct_ir_struct_field_supported(type_id int, depth int) int {
+    if (type_id < 0 || type_id >= ct_types_bound()) { return 0 }
+    if (ct_ty_is_integer(type_id) != 0 || ct_ty_is_float(type_id) != 0) { return 1 }
+    let kind int = ct_type_row(type_id).kind
+    if (kind == CT_TY_ARRAY) { return ct_ir_array_supported(type_id, depth + 1) }
+    if (kind == CT_TY_STRUCT) { return ct_ir_struct_supported(type_id, depth + 1) }
+    if (kind == CT_TY_SLICE) {
+        return ct_ir_slice_elem_supported(ct_type_row(type_id).elem, depth + 1)
+    }
+    return 0
+}
+
+// ct_ir_union_supported：联合体首片只接受整数叶字段。
+// 编译期按小端整数截断/补零模拟共享存储；浮点、指针与聚合字段仍拒绝。
+fn ct_ir_union_supported(type_id int, depth int) int {
+    if (depth >= 32 || type_id < 0 || type_id >= ct_types_bound()
+        || ct_type_row(type_id).kind != CT_TY_UNION) { return 0 }
+    let st CtTypeRow = ct_type_row(type_id)
+    if (st.len <= 0 || st.len > 100000 || st.sub < 0
+        || st.sub > ct_fields_bound() || st.len > ct_fields_bound() - st.sub) {
+        return 0
+    }
+    let i int = 0
+    for i < st.len {
+        let field CtFieldRow = ct_field_row(st.sub + i)
+        if (field.type_id < 0 || field.type_id >= ct_types_bound()
+            || ct_ty_is_integer(field.type_id) == 0) { return 0 }
+        i += 1
+    }
+    return 1
+}
+
+// ct_ir_union_broadcast：联合体写入后把同一存储按各字段类型重解释到其他字段槽。
+// 编译期每个字段各占一个 CtValue 槽，共享存储用「写入即广播」模拟：写 u8 得到
+// 零扩展后的 int 视图，写 int 得到截断后的 u8 视图（小端整数语义）。
+fn ct_ir_union_broadcast(aggregate *CtAggregate, index int, value i64) int {
+    if (aggregate == 0 || index < 0 || index >= aggregate.count) { return -1 }
+    if (aggregate.elem_type < 0 || aggregate.elem_type >= ct_types_bound()
+        || ct_type_row(aggregate.elem_type).kind != CT_TY_UNION) { return 0 }
+    let st CtTypeRow = ct_type_row(aggregate.elem_type)
+    let i int = 0
+    for i < st.len {
+        if (i != index) {
+            let field CtFieldRow = ct_field_row(st.sub + i)
+            aggregate.values[i].type_id = field.type_id
+            aggregate.values[i].value = ct_ir_norm_scalar(field.type_id, value)
+            aggregate.values[i].is_lit = 0
+            aggregate.values[i].lit_big = 0
+        }
+        i += 1
+    }
+    return 0
+}
+
+// ct_ir_struct_supported：受限聚合支持判定（结构体字段闭包，或整数叶联合体）。
+fn ct_ir_struct_supported(type_id int, depth int) int {
+    if (depth >= 32 || type_id < 0 || type_id >= ct_types_bound()) { return 0 }
+    if (ct_type_row(type_id).kind == CT_TY_UNION) {
+        return ct_ir_union_supported(type_id, depth)
+    }
+    if (ct_type_row(type_id).kind != CT_TY_STRUCT) { return 0 }
+    let st CtTypeRow = ct_type_row(type_id)
+    if (st.len < 0 || st.len > 100000 || st.sub < 0
+        || st.sub > ct_fields_bound() || st.len > ct_fields_bound() - st.sub) {
+        return 0
+    }
+    let i int = 0
+    for i < st.len {
+        let field CtFieldRow = ct_field_row(st.sub + i)
+        if (field.type_id < 0 || field.type_id >= ct_types_bound()) { return 0 }
+        if (ct_ir_struct_field_supported(field.type_id, depth) == 0) { return 0 }
+        i += 1
+    }
+    return 1
+}
+
+// ct_ir_struct_eval：按前端字段编号构造受限结构体，并按源码顺序求值字段。
+fn ct_ir_struct_eval(frame *CtFrame, expr_id int, out *CtValue) int {
+    if (expr_id < 0 || expr_id >= frame.target.ir_expr_after) { return -1 }
+    let expr CtExpr = g_ct_model.ir_exprs[expr_id]
+    if (expr.kind != 13 || expr.type_id < 0 || expr.type_id >= ct_types_bound()
+        || (ct_type_row(expr.type_id).kind != CT_TY_STRUCT
+            && ct_type_row(expr.type_id).kind != CT_TY_UNION)) {
+        return ct_err("编译期结构体字面量类型无效")
+    }
+    let st CtTypeRow = ct_type_row(expr.type_id)
+    if (st.len < 0 || st.len > 100000 || st.sub < 0
+        || st.sub > ct_fields_bound() || st.len > ct_fields_bound() - st.sub) {
+        return ct_err("内部错误：编译期结构体字段范围无效")
+    }
+    let is_union int = (ct_type_row(expr.type_id).kind == CT_TY_UNION).to_type(int)
+    if (ct_ir_struct_supported(expr.type_id, 0) == 0) {
+        if (is_union != 0) {
+            return ct_err("编译期联合体字段只支持整数标量")
+        }
+        return ct_err("编译期结构体字段只支持整数、浮点、受支持切片/定长数组或嵌套结构体类型")
+    }
+    let aggregate *CtAggregate = ct_ir_aggregate_new(frame,
+        expr.type_id, st.len)
+    if (aggregate == 0) { return -1 }
+    let i int = 0
+    for i < st.len {
+        let field CtFieldRow = ct_field_row(st.sub + i)
+        aggregate.values[i].type_id = field.type_id
+        aggregate.values[i].value = 0
+        aggregate.values[i].is_lit = 0
+        aggregate.values[i].lit_big = 0
+        i += 1
+    }
+    let init_n int = ct_ir_struct_field_count(frame, expr.child0)
+    if (init_n < 0 || (is_union == 0 && init_n != st.len)
+        || (is_union != 0 && (init_n < 1 || init_n > st.len))) {
+        if (is_union != 0) {
+            return ct_err("编译期联合体字面量必须初始化一个字段")
+        }
+        return ct_err("编译期结构体字面量必须为每个字段提供一个初值")
+    }
+    let only_index int = -1
+    let order *int = malloc((init_n * sizeof(int)).to_type(u64)).to_type(*int)
+    let seen *u8 = malloc(init_n.to_type(u64)).to_type(*u8)
+    if (order == 0 || seen == 0) {
+        if (order != 0) { free(order.to_type(*void)) }
+        if (seen != 0) { free(seen.to_type(*void)) }
+        return errors.fail("编译期结构体字段列表分配失败")
+    }
+    i = 0
+    for i < init_n { seen[i] = 0; i += 1 }
+    let node_id int = expr.child0
+    let order_i int = init_n - 1
+    for node_id >= 0 {
+        order[order_i] = node_id
+        order_i -= 1
+        node_id = g_ct_model.ir_exprs[node_id].child0
+    }
+    i = 0
+    for i < init_n {
+        let field_node CtExpr = g_ct_model.ir_exprs[order[i]]
+        let field_index int = field_node.op - st.sub
+        if (field_index < 0 || field_index >= st.len || seen[field_index] != 0) {
+            free(order.to_type(*void))
+            free(seen.to_type(*void))
+            return ct_err("编译期结构体字段编号重复或越界")
+        }
+        seen[field_index] = 1
+        only_index = field_index
+        let value CtValue
+        if (ct_ir_eval_expr(frame, field_node.child1, &value) != 0) {
+            free(order.to_type(*void))
+            free(seen.to_type(*void))
+            return -1
+        }
+        let target int = ct_field_row(field_node.op).type_id
+        if (ct_can_assign(target, value.type_id, value.is_lit,
+                value.value, value.lit_big) != 0) {
+            free(order.to_type(*void))
+            free(seen.to_type(*void))
+            return -1
+        }
+        aggregate.values[field_index].type_id = target
+        if (ct_type_row(target).kind == CT_TY_STRUCT
+            || ct_type_row(target).kind == CT_TY_UNION) {
+            let source *CtAggregate = value.value.to_type(u64) .
+                to_type(*CtAggregate)
+            let copy *CtAggregate = ct_ir_struct_clone(frame, target, source)
+            if (copy == 0) {
+                free(order.to_type(*void))
+                free(seen.to_type(*void))
+                return -1
+            }
+            aggregate.values[field_index].value = copy.to_type(u64).to_type(i64)
+        } else if (ct_type_row(target).kind == CT_TY_ARRAY) {
+            let source *CtAggregate = value.value.to_type(u64).to_type(*CtAggregate)
+            let copy *CtAggregate = ct_ir_array_clone(frame, target, source)
+            if (copy == 0) {
+                free(order.to_type(*void))
+                free(seen.to_type(*void))
+                return -1
+            }
+            aggregate.values[field_index].value = copy.to_type(u64).to_type(i64)
+        } else if (ct_type_row(target).kind == CT_TY_SLICE) {
+            let view *CtAggregate = ct_ir_slice_clone_view(frame, target, &value)
+            if (view == 0) {
+                free(order.to_type(*void))
+                free(seen.to_type(*void))
+                return -1
+            }
+            aggregate.values[field_index].value = view.to_type(u64).to_type(i64)
+        } else {
+            aggregate.values[field_index].value = ct_ir_norm_scalar(target, value.value)
+        }
+        aggregate.values[field_index].is_lit = 0
+        aggregate.values[field_index].lit_big = 0
+        i += 1
+    }
+    if (is_union != 0) {
+        // 联合体字段共享存储：把最后初始化的字段值按各字段类型广播到其他槽。
+        if (only_index < 0
+            || ct_ir_union_broadcast(aggregate, only_index,
+                aggregate.values[only_index].value) != 0) {
+            free(order.to_type(*void))
+            free(seen.to_type(*void))
+            return ct_err("编译期联合体字面量必须初始化一个字段")
+        }
+    }
+    free(order.to_type(*void))
+    free(seen.to_type(*void))
+    out.type_id = expr.type_id
+    out.value = aggregate.to_type(u64).to_type(i64)
+    out.is_lit = 0
+    out.lit_big = 0
+    return 0
+}
+
+// ct_ir_struct_clone_mode：递归复制结构体；逃逸返回时复制切片可见元素。
+fn ct_ir_struct_clone_mode(frame *CtFrame, type_id int,
+    source *CtAggregate, copy_slices int) *CtAggregate {
+    if (type_id < 0 || type_id >= ct_types_bound()
+        || (ct_type_row(type_id).kind != CT_TY_STRUCT
+            && ct_type_row(type_id).kind != CT_TY_UNION)) {
+        ct_err("编译期结构体复制目标类型无效")
+        return 0
+    }
+    let st CtTypeRow = ct_type_row(type_id)
+    if (ct_ir_struct_supported(type_id, 0) == 0
+        || source == 0 || source.values == 0 || source.elem_type != type_id
+        || source.count != st.len) {
+        ct_err("内部错误：编译期结构体源值无效")
+        return 0
+    }
+    let copy *CtAggregate = ct_ir_aggregate_new(frame, type_id, st.len)
+    if (copy == 0) { return 0 }
+    let i int = 0
+    for i < st.len {
+        if (ct_ir_tick() != 0) { return 0 }
+        let field CtFieldRow = ct_field_row(st.sub + i)
+        if (source.values[i].type_id != field.type_id) {
+            ct_err("内部错误：编译期结构体字段类型不匹配")
+            return 0
+        }
+        copy.values[i] = source.values[i]
+        if (ct_type_row(field.type_id).kind == CT_TY_STRUCT) {
+            let nested_source *CtAggregate = source.values[i].value .
+                to_type(u64).to_type(*CtAggregate)
+            let nested_copy *CtAggregate = ct_ir_struct_clone_mode(frame,
+                field.type_id, nested_source, copy_slices)
+            if (nested_copy == 0) { return 0 }
+            copy.values[i].value = nested_copy.to_type(u64).to_type(i64)
+        } else if (ct_type_row(field.type_id).kind == CT_TY_ARRAY) {
+            let array_source *CtAggregate = source.values[i].value .
+                to_type(u64).to_type(*CtAggregate)
+            let array_copy *CtAggregate = ct_ir_array_clone_mode(frame,
+                field.type_id, array_source, copy_slices)
+            if (array_copy == 0) { return 0 }
+            copy.values[i].value = array_copy.to_type(u64).to_type(i64)
+        } else if (ct_type_row(field.type_id).kind == CT_TY_SLICE) {
+            if (ct_ir_slice_param_valid(field.type_id, &source.values[i]) == 0) {
+                ct_err("内部错误：编译期结构体切片字段存储无效")
+                return 0
+            }
+            if (copy_slices != 0) {
+                let source_slice *CtAggregate = source.values[i].value .
+                    to_type(u64).to_type(*CtAggregate)
+                let slice_copy *CtAggregate = ct_ir_aggregate_new(frame,
+                    ct_type_row(field.type_id).elem, source_slice.count)
+                if (slice_copy == 0) { return 0 }
+                let j int = 0
+                for j < source_slice.count {
+                    if (ct_ir_clone_value(frame, slice_copy.elem_type,
+                            &source_slice.values[j], 1,
+                            &slice_copy.values[j]) != 0) { return 0 }
+                    j += 1
+                }
+                copy.values[i].value = slice_copy.to_type(u64).to_type(i64)
+            } else {
+                let view *CtAggregate = ct_ir_slice_clone_view(frame,
+                    field.type_id, &source.values[i])
+                if (view == 0) { return 0 }
+                copy.values[i].value = view.to_type(u64).to_type(i64)
+            }
+        }
+        copy.values[i].is_lit = 0
+        copy.values[i].lit_big = 0
+        i += 1
+    }
+    return copy
+}
+
+// ct_ir_struct_clone：按普通值复制策略复制结构体，切片字段只复制视图描述。
+fn ct_ir_struct_clone(frame *CtFrame, type_id int,
+    source *CtAggregate) *CtAggregate {
+    return ct_ir_struct_clone_mode(frame, type_id, source, 0)
+}
+
+// ct_ir_clone_value：按结构体/数组值规则复制切片元素及其嵌套存储。
+fn ct_ir_clone_value(frame *CtFrame, type_id int, source *CtValue,
+    copy_slices int, out *CtValue) int {
+    if (source == 0 || out == 0 || type_id < 0 || type_id >= ct_types_bound()
+        || source.type_id != type_id
+        || ct_ir_slice_elem_supported(type_id, 0) == 0) {
+        return ct_err("编译期聚合元素复制的源类型无效")
+    }
+    out.type_id = source.type_id
+    out.value = source.value
+    out.is_lit = source.is_lit
+    out.lit_big = source.lit_big
+    out.type_id = type_id
+    out.is_lit = 0
+    out.lit_big = 0
+    let kind int = ct_type_row(type_id).kind
+    if (ct_ty_is_integer(type_id) != 0 || ct_ty_is_float(type_id) != 0) {
+        out.value = ct_ir_norm_scalar(type_id, source.value)
+        return 0
+    }
+    let aggregate *CtAggregate = source.value.to_type(u64) .
+        to_type(*CtAggregate)
+    let copy *CtAggregate = 0
+    if (kind == CT_TY_ARRAY) {
+        copy = ct_ir_array_clone_mode(frame, type_id, aggregate, copy_slices)
+    } else if (kind == CT_TY_STRUCT || kind == CT_TY_UNION) {
+        copy = ct_ir_struct_clone_mode(frame, type_id, aggregate, copy_slices)
+    }
+    if (copy == 0) { return -1 }
+    out.value = copy.to_type(u64).to_type(i64)
+    return 0
+}

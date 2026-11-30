@@ -1,0 +1,412 @@
+module lower
+import ast
+import ir
+import proj
+import token
+
+// ============================================================================
+// module_snapshot_lower_flow_loop.yh —— 纯快照 loop 控制流 lowering
+//
+// 2026-11-29 从 module_snapshot_lower_flow.yh 按完整函数边界拆出；CheckedFlow/
+// CheckedLower 状态与 if/合流入口仍在 flow.yh，函数可跨文件前向调用。
+// ============================================================================
+
+// checked_loop_carry_add：单层循环携带表去重追加（保持源码顺序）。
+// 循环体内声明的绑定每次迭代重新初始化，不进入携带 phi；stmt_id 大于本层
+// for 语句即该绑定声明在循环体内。
+fn checked_loop_carry_add(l *CheckedLower, loop *CheckedLoop, binding_id int) int {
+    if (binding_id < 0 || binding_id >= l.function_binding_count) { return -1 }
+    if (loop.forin != 0 && (binding_id == loop.forin_elem
+        || binding_id == loop.forin_index)) { return 0 }
+    let binding ast.AstBinding = l.store.bindings[l.function_binding_first + binding_id]
+    if (binding.stmt_id > loop.stmt_id) { return 0 }
+    let probe int = 0
+    for 1 {
+        if (probe >= loop.carry_count) { break }
+        if (loop.carry[probe] == binding_id) { return 0 }
+        probe += 1
+    }
+    if (loop.carry_count >= loop.carry_cap) {
+        let capacity int = loop.carry_cap == 0 ? 8 : loop.carry_cap * 2
+        let next *int = malloc((capacity * sizeof(int)).to_type(u64)).to_type(*int)
+        if (next == 0) { return -1 }
+        if (loop.carry_count > 0) {
+            memcpy(next, loop.carry, (loop.carry_count * sizeof(int)).to_type(u64))
+        }
+        if (loop.carry != 0) { free(loop.carry.to_type(*void)) }
+        loop.carry = next
+        loop.carry_cap = capacity
+    }
+    loop.carry[loop.carry_count] = binding_id
+    loop.carry_count += 1
+    return 0
+}
+
+// checked_lower_carry_record：把被赋值的绑定记录进**所有**活跃循环的携带表。
+// 内层循环体的赋值同样影响外层循环的跨迭代值，因此逐层去重记录。
+fn checked_lower_carry_record(l *CheckedLower, flow *CheckedFlow, binding_id int) int {
+    let level int = 0
+    for level < flow.loop_depth {
+        if (checked_loop_carry_add(l, &flow.loops[level], binding_id) != 0) { return -1 }
+        level += 1
+    }
+    return 0
+}
+
+// checked_loop_finish：弹出栈顶循环并释放该层独占数组；未压栈时空操作。
+fn checked_loop_finish(flow *CheckedFlow) void {
+    if (flow.loop_depth <= 0) { return }
+    flow.loop_depth -= 1
+    let loop *CheckedLoop = &flow.loops[flow.loop_depth]
+    if (loop.carry != 0) { free(loop.carry.to_type(*void)) }
+    if (loop.carry_phis != 0) { free(loop.carry_phis.to_type(*void)) }
+    if (loop.break_blocks != 0) { free(loop.break_blocks.to_type(*void)) }
+    if (loop.break_vals != 0) { free(loop.break_vals.to_type(*void)) }
+    loop.carry = 0; loop.carry_count = 0; loop.carry_cap = 0
+    loop.carry_phis = 0; loop.break_blocks = 0; loop.break_vals = 0
+    loop.break_capacity = 0; loop.continue_done = 0; loop.break_done = 0
+    loop.break_target = -1; loop.continue_target = -1; loop.stmt_id = -1
+}
+
+// checked_loop_restore：把循环栈收缩回调用前深度；内层失败时逐层释放。
+fn checked_loop_restore(flow *CheckedFlow, depth int) void {
+    for flow.loop_depth > depth { checked_loop_finish(flow) }
+}
+
+// checked_lower_break_snapshot：按本层发现趟站点数记录 break 携带值快照（真实趟）。
+fn checked_lower_break_snapshot(l *CheckedLower, flow *CheckedFlow, index int) int {
+    let b *AstIRBuilder = &l.builder
+    if (flow.loop_depth <= 0) { return -1 }
+    let loop *CheckedLoop = &flow.loops[flow.loop_depth - 1]
+    if (index < 0 || index >= loop.break_capacity || loop.break_vals == 0
+        || loop.carry_count <= 0) { return -1 }
+    let j int = 0
+    for j < loop.carry_count {
+        loop.break_vals[index * loop.carry_count + j] = b.local_values[loop.carry[j]]
+        j += 1
+    }
+    return 0
+}
+
+// checked_binding_has_assign：只检查一个 let 绑定范围内是否有初始化赋值号。
+// 以同语句下一绑定的名字作为上界，避免前一个初始化误判后续的零初始化绑定。
+fn checked_binding_has_assign(l *CheckedLower, stmt *ast.AstStmt,
+    binding *ast.AstBinding) int {
+    if (stmt.file_id < 0 || stmt.file_id >= l.store.file_n
+        || binding.name_token < 0) { return 0 }
+    let file proj.PFile = l.store.files[stmt.file_id]
+    let after int = stmt.after
+    if (binding.next >= 0 && binding.next < l.store.binding_n) {
+        after = l.store.bindings[binding.next].name_token
+    }
+    let i int = binding.name_token
+    for i < after && i < file.token_n {
+        if (file.tokens[i].kind == token.TK_ASSIGN) { return 1 }
+        i += 1
+    }
+    return 0
+}
+
+// checked_lower_loop：降低条件循环 `for cond { 体 }` 与无限循环 `for { 体 }`。
+// 每层嵌套在 CheckedFlow.loops 独占携带/break 状态；两趟协议与旧构造器一致：
+// 发现趟收集携带绑定与 continue/break 站点数，真实趟据此预留 header/exit phi。
+// 本包装只负责压栈/弹栈与失败清理，主体见 checked_lower_loop_body。
+fn checked_lower_loop(l *CheckedLower, flow *CheckedFlow, stmt_id int) int {
+    let depth int = flow.loop_depth
+    let status int = checked_lower_loop_body(l, flow, stmt_id)
+    checked_loop_restore(flow, depth)
+    return status
+}
+
+// checked_lower_loop_body：单层循环主体；has_condition=0 表示 `for {}`，
+// header 无条件进入循环体，唯一出口是 break。调用方保证栈深未满。
+fn checked_lower_loop_body(l *CheckedLower, flow *CheckedFlow, stmt_id int) int {
+    let b *AstIRBuilder = &l.builder
+    let stmt ast.AstStmt = l.store.statements[stmt_id]
+    if (flow.loop_depth >= CHECKED_LOOP_MAX) { return -2 }
+    let is_forin int = stmt.first_binding >= 0 ? 1 : 0
+    let has_condition int = is_forin != 0 || stmt.first_expr >= 0 ? 1 : 0
+    let edge ast.AstStmtExpr
+    if (is_forin == 0 && has_condition != 0) {
+        if (stmt.first_expr >= l.store.edge_n) { return -2 }
+        edge = l.store.edges[stmt.first_expr]
+        if (edge.next >= 0 || edge.expr_id < 0 || edge.expr_id >= l.store.expression_n) { return -2 }
+    }
+    let body int = stmt.first_child
+    if (body < 0 || body != stmt.last_child || body >= l.store.statement_n
+        || l.store.statements[body].kind != ast.AST_STMT_BLOCK) { return -2 }
+    let loop *CheckedLoop = &flow.loops[flow.loop_depth]
+    loop.carry = 0; loop.carry_count = 0; loop.carry_cap = 0
+    loop.carry_phis = 0; loop.break_blocks = 0; loop.break_vals = 0
+    loop.break_capacity = 0; loop.continue_done = 0; loop.break_done = 0
+    loop.break_target = -1; loop.continue_target = -1
+    loop.stmt_id = stmt_id
+    loop.forin = 0; loop.forin_elem = -1; loop.forin_index = -1
+    loop.forin_phi = -1; loop.forin_next = -1; loop.forin_zero = -1
+    loop.forin_value = -1; loop.forin_index_value = -1
+    loop.forin_data = -1; loop.forin_length = -1
+    loop.forin_start = -1; loop.forin_end = -1; loop.forin_range_kind = -1
+    loop.forin_elem_type = -1; loop.forin_stride = 0
+    if (is_forin != 0) {
+        let prepared int = checked_lower_forin_prepare(l, flow, stmt_id, loop)
+        if (prepared != 0) { return prepared }
+        l.local_count += loop.forin_index >= 0 ? 2 : 1
+    }
+    flow.loop_depth += 1
+    // 发现趟：在一次性块上降低体，收集携带绑定与站点数后完全回滚。
+    let mark_inst int = b.inst_count
+    let mark_phi int = b.phi_count
+    let mark_pinput int = b.phi_input_count
+    let mark_block int = b.block_count
+    let mark_cur int = b.cur_block
+    let mark_local int = l.local_count
+    let mark_call int = b.calls.call_count
+    let mark_arg int = b.calls.arg_count
+    let mark_sym int = b.calls.symbol_size
+    let mark_values *int = checked_lower_value_copy(l, flow)
+    if (b.binding_count > 0 && mark_values == 0) { return -1 }
+    let break_b int = ast_ir_b_alloc_block(b)
+    let cont_b int = ast_ir_b_alloc_block(b)
+    let entry_b int = ast_ir_b_alloc_block(b)
+    if (break_b < 0 || cont_b < 0 || entry_b < 0) {
+        free(mark_values.to_type(*void)); return -1
+    }
+    loop.break_target = break_b
+    loop.continue_target = cont_b
+    loop.break_done = 0
+    loop.continue_done = 0
+    ast_ir_b_enter_block(b, entry_b)
+    if (loop.forin != 0) {
+        let discovered int = checked_lower_forin_bind(l, flow, loop)
+        if (discovered == -2) { return -2 }
+        if (discovered < 0) { return -1 }
+    }
+    let facts int = checked_lower_stmts(l, flow, l.store.statements[body].first_child)
+    let continue_sites int = loop.continue_done
+    let break_sites int = loop.break_done
+    let has_latch int = facts == 1 ? 1 : 0
+    loop.break_target = -1
+    loop.continue_target = -1
+    b.cur_block = mark_cur
+    l.local_count = mark_local
+    b.inst_count = mark_inst
+    b.phi_count = mark_phi
+    b.phi_input_count = mark_pinput
+    b.block_count = mark_block
+    b.calls.call_count = mark_call
+    b.calls.arg_count = mark_arg
+    b.calls.symbol_size = mark_sym
+    if (b.binding_count > 0) {
+        memcpy(b.local_values, mark_values, (b.binding_count * sizeof(int)).to_type(u64))
+    }
+    free(mark_values.to_type(*void))
+    // 发现趟可能进入/封闭过标签块（goto 目标在体内时为真）；回滚其块状态，
+    // 让真实趟在同一块号上重新进入，避免 first_inst 指向已丢弃的指令区间。
+    let li int = 0
+    for li < l.label_count {
+        let lb int = l.labels[li].block
+        if (lb >= 0 && lb < b.block_count && b.blocks[lb].first_inst >= mark_inst) {
+            b.blocks[lb].first_inst = -1
+            b.blocks[lb].inst_count = 0
+            b.blocks[lb].term = ir.IR_TERM_UNREACHABLE
+            b.blocks[lb].term_value = -1
+            b.blocks[lb].succ0 = -1
+            b.blocks[lb].succ1 = -1
+        }
+        li += 1
+    }
+    if (facts == -2) { return -2 }
+    if (facts < 0) { return facts }
+    let input_count int = 1 + continue_sites + has_latch
+    let preheader int = b.cur_block
+    let header int = ast_ir_b_alloc_block(b)
+    if (header < 0) { return -1 }
+    if (ast_ir_b_term_br(b, header) != 0) { return -1 }
+    ast_ir_b_enter_block(b, header)
+    if (loop.carry_phis != 0) { free(loop.carry_phis.to_type(*void)) }
+    loop.carry_phis = 0
+    if (loop.carry_count > 0) {
+        loop.carry_phis = malloc((loop.carry_count * sizeof(int)).to_type(u64)).to_type(*int)
+        if (loop.carry_phis == 0) { return -1 }
+    }
+    let ci int = 0
+    for ci < loop.carry_count {
+        let binding ast.AstBinding = l.store.bindings[l.function_binding_first + loop.carry[ci]]
+        let kind int = checked_lower_type(l, binding.sym_type_id)
+        if (kind < 0) { return -1 }
+        let phi int = ast_ir_b_add_phi(b, kind, input_count)
+        if (phi < 0) { return -1 }
+        loop.carry_phis[ci] = phi
+        if (ast_ir_b_set_phi_input(b, phi, 0, preheader, b.local_values[loop.carry[ci]]) != 0) {
+            return -1
+        }
+        b.local_values[loop.carry[ci]] = phi
+        ci += 1
+    }
+    let cond int = -1
+    if (loop.forin != 0) {
+        let iterator_phi int = ast_ir_b_add_phi(b, ir.IR_TY_U64, input_count)
+        if (iterator_phi < 0) { return -1 }
+        loop.forin_phi = iterator_phi
+        if (ast_ir_b_set_phi_input(b, iterator_phi, 0, preheader, loop.forin_zero) != 0) {
+            return -1
+        }
+        loop.forin_index_value = iterator_phi
+        let one int = ast_ir_b_add_inst(b, ir.IR_OP_CONST, ir.IR_TY_U64, -1, -1, 1)
+        if (one < 0) { return -1 }
+        loop.forin_next = ast_ir_b_add_inst(b, ir.IR_OP_ADD, ir.IR_TY_U64,
+            iterator_phi, one, 0)
+        if (loop.forin_next < 0) { return -1 }
+        cond = checked_lower_forin_condition(l, loop)
+        if (cond == -2) { return -2 }
+        if (cond < 0) { return -1 }
+    } else if (has_condition != 0) {
+        cond = checked_lower_cond(l, flow, edge.expr_id)
+        if (cond == -2) { return -2 }
+        if (cond < 0) { return -1 }
+    }
+    // 短路循环条件会在 header 后创建合流块；退出边从条件末块发出。
+    let condition_end int = b.cur_block
+    let body_b int = ast_ir_b_alloc_block(b)
+    let exit_b int = ast_ir_b_alloc_block(b)
+    if (body_b < 0 || exit_b < 0) { return -1 }
+    if (has_condition != 0) {
+        if (ast_ir_b_term_cond(b, cond, body_b, exit_b) != 0) { return -1 }
+    } else {
+        // 无限循环：header 无条件进入体，退出只经 break。
+        if (ast_ir_b_term_br(b, body_b) != 0) { return -1 }
+    }
+    if (loop.break_blocks != 0) { free(loop.break_blocks.to_type(*void)) }
+    if (loop.break_vals != 0) { free(loop.break_vals.to_type(*void)) }
+    loop.break_blocks = 0
+    loop.break_vals = 0
+    loop.break_capacity = break_sites
+    if (break_sites > 0 && loop.carry_count > 0) {
+        loop.break_blocks = malloc((break_sites * sizeof(int)).to_type(u64)).to_type(*int)
+        loop.break_vals = malloc((break_sites * loop.carry_count * sizeof(int))
+            .to_type(u64)).to_type(*int)
+        if (loop.break_blocks == 0 || loop.break_vals == 0) { return -1 }
+    }
+    loop.break_target = exit_b
+    loop.continue_target = header
+    loop.continue_done = 0
+    loop.break_done = 0
+    ast_ir_b_enter_block(b, body_b)
+    if (loop.forin != 0) {
+        let bound int = checked_lower_forin_bind(l, flow, loop)
+        if (bound == -2) { return -2 }
+        if (bound < 0) { return -1 }
+    }
+    let fall int = checked_lower_stmts(l, flow, l.store.statements[body].first_child)
+    let latch int = b.cur_block
+    loop.break_target = -1
+    loop.continue_target = -1
+    if (fall == -2) { return -2 }
+    if (fall < 0) { return fall }
+    if (has_latch != 0) {
+        // 发现趟判定体贯穿：真实趟必须同样贯穿，否则两趟结构不一致。
+        if (fall != 1) { return -1 }
+        if (ast_ir_b_term_br(b, header) != 0) { return -1 }
+        if (loop.forin_phi >= 0 && ast_ir_b_set_phi_input(b, loop.forin_phi,
+            1 + continue_sites, latch, loop.forin_next) != 0) { return -1 }
+        let lj int = 0
+        for lj < loop.carry_count {
+            if (ast_ir_b_set_phi_input(b, loop.carry_phis[lj],
+                1 + continue_sites, latch, b.local_values[loop.carry[lj]]) != 0) { return -1 }
+            lj += 1
+        }
+    }
+    // 循环后视角恢复为 header phi。
+    let rj int = 0
+    for rj < loop.carry_count {
+        b.local_values[loop.carry[rj]] = loop.carry_phis[rj]
+        rj += 1
+    }
+    if (has_condition == 0 && break_sites == 0) {
+        // 无条件循环没有 break 时，后继块不可达；保持函数路径终结，允许循环体内
+        // 的 return 分支覆盖全部出口。仍进入占位 exit 块，满足 SSA 每个块都有起点的校验。
+        ast_ir_b_enter_block(b, exit_b)
+        b.cur_block = -1
+        return 0
+    }
+    ast_ir_b_enter_block(b, exit_b)
+    if (break_sites > 0 && loop.carry_count > 0) {
+        // 条件循环的退出块有两个来源：条件为假（header）与 break 站点；无限循环
+        // 的 header 不连退出块，exit phi 只能以 break 站点为前驱。
+        let exit_base int = has_condition != 0 ? 1 : 0
+        let ej int = 0
+        for ej < loop.carry_count {
+            let header_value int = -1
+            let differ int = 1
+            if (exit_base != 0) {
+                header_value = b.local_values[loop.carry[ej]]
+                differ = 0
+                let ei int = 0
+                for ei < loop.break_done {
+                    if (loop.break_vals[ei * loop.carry_count + ej] != header_value) {
+                        differ = 1
+                        break
+                    }
+                    ei += 1
+                }
+            }
+            if (differ != 0) {
+                let binding2 ast.AstBinding = l.store.bindings[l.function_binding_first + loop.carry[ej]]
+                let kind2 int = checked_lower_type(l, binding2.sym_type_id)
+                if (kind2 < 0) { return -1 }
+                let exit_phi int = ast_ir_b_add_phi(b, kind2, exit_base + loop.break_done)
+                if (exit_phi < 0) { return -1 }
+                if (exit_base != 0) {
+                    if (ast_ir_b_set_phi_input(b, exit_phi, 0, condition_end, header_value) != 0) { return -1 }
+                }
+                let ei2 int = 0
+                for ei2 < loop.break_done {
+                    if (ast_ir_b_set_phi_input(b, exit_phi, exit_base + ei2, loop.break_blocks[ei2],
+                        loop.break_vals[ei2 * loop.carry_count + ej]) != 0) { return -1 }
+                    ei2 += 1
+                }
+                b.local_values[loop.carry[ej]] = exit_phi
+            }
+            ej += 1
+        }
+    }
+    // 退出块收尾：补无条件分支并进入续块，返回 1 表示路径继续。
+    return checked_lower_exit_block(l)
+}
+
+// checked_lower_break：break 站点记录携带值快照并跳出**最内层**循环；循环外拒绝。
+fn checked_lower_break(l *CheckedLower, flow *CheckedFlow) int {
+    let b *AstIRBuilder = &l.builder
+    if (flow.loop_depth <= 0) { return -2 }
+    let loop *CheckedLoop = &flow.loops[flow.loop_depth - 1]
+    if (loop.break_target < 0) { return -2 }
+    if (loop.break_vals != 0) {
+        if (checked_lower_break_snapshot(l, flow, loop.break_done) != 0) { return -1 }
+        loop.break_blocks[loop.break_done] = b.cur_block
+    }
+    loop.break_done += 1
+    if (ast_ir_b_term_br(b, loop.break_target) != 0) { return -1 }
+    return 0
+}
+
+// checked_lower_continue：continue 站点回填**最内层**循环 header phi 并跳回循环头。
+fn checked_lower_continue(l *CheckedLower, flow *CheckedFlow) int {
+    let b *AstIRBuilder = &l.builder
+    if (flow.loop_depth <= 0) { return -2 }
+    let loop *CheckedLoop = &flow.loops[flow.loop_depth - 1]
+    if (loop.continue_target < 0) { return -2 }
+    // 发现趟只计数站点；header phi 在真实趟才存在（carry_phis 为 0）。
+    if (loop.forin_phi >= 0 && ast_ir_b_set_phi_input(b, loop.forin_phi,
+        1 + loop.continue_done, b.cur_block, loop.forin_next) != 0) { return -1 }
+    if (loop.carry_phis != 0) {
+        let j int = 0
+        for j < loop.carry_count {
+            if (ast_ir_b_set_phi_input(b, loop.carry_phis[j], 1 + loop.continue_done,
+                b.cur_block, b.local_values[loop.carry[j]]) != 0) { return -1 }
+            j += 1
+        }
+    }
+    loop.continue_done += 1
+    if (ast_ir_b_term_br(b, loop.continue_target) != 0) { return -1 }
+    return 0
+}

@@ -1,0 +1,301 @@
+module cli
+import io
+
+// ============================================================================
+// help_suggest.yh —— 参数解析失败的警告渲染与编辑距离建议
+//
+// 2026-11-29 从 libs/cli/help.yh 拆出；底层拼接与模板渲染在 help_render.yh。
+// ============================================================================
+
+// render_warnings 把运行期警告写到 error_fd；0 成功、-1 写入失败。
+fn render_warnings(result *Result, error_fd int) int {
+    if (result == 0) {
+        return -1
+    }
+    let i int = 0
+    for i < len(result.warnings) {
+        if (io.write_all(error_fd, "警告: ", 8) != 0) {
+            return -1
+        }
+        let message *char = result.warnings[i]
+        if (message != 0
+            && io.write_all(error_fd, message, strlen(message).to_type(int)) != 0) {
+            return -1
+        }
+        if (io.write_all(error_fd, "\n", 1) != 0) {
+            return -1
+        }
+        i += 1
+    }
+    return 0
+}
+
+// clear_warnings 清空已输出的警告，避免调用者之后 render 时重复打印。
+fn clear_warnings(result *Result) void {
+    if (result == 0) {
+        return
+    }
+    let empty []*char
+    result.warnings = empty
+}
+
+// edit_distance 计算两个 NUL 串的 Levenshtein 距离；长度超限返回 99。
+fn edit_distance(left *char, right *char) int {
+    let nl int = strlen(left).to_type(int)
+    let nr int = strlen(right).to_type(int)
+    if (nl > 64 || nr > 64) {
+        return 99
+    }
+    let previous [65]int
+    let current [65]int
+    let j int = 0
+    for j <= nr {
+        previous[j] = j
+        j += 1
+    }
+    let i int = 1
+    for i <= nl {
+        current[0] = i
+        j = 1
+        for j <= nr {
+            let cost int = 1
+            if (left[i - 1] == right[j - 1]) {
+                cost = 0
+            }
+            let del int = previous[j] + 1
+            let ins int = current[j - 1] + 1
+            let sub int = previous[j - 1] + cost
+            let best int = del
+            if (ins < best) {
+                best = ins
+            }
+            if (sub < best) {
+                best = sub
+            }
+            current[j] = best
+            j += 1
+        }
+        j = 0
+        for j <= nr {
+            previous[j] = current[j]
+            j += 1
+        }
+        i += 1
+    }
+    return previous[nr]
+}
+
+// suggest_choice 在 choices 的文本候选里找距离不超过 2 的最优项；没有返回 -1。
+fn suggest_choice(row *arg_row, token *char) int {
+    let best int = -1
+    let best_distance int = 3
+    let i int = 0
+    for i < len(row.choices) {
+        if (row.choices[i].kind == ValueKind.text && row.choices[i].data.text != 0) {
+            let distance int = edit_distance(token, row.choices[i].data.text)
+            if (distance < best_distance) {
+                best_distance = distance
+                best = i
+            }
+        }
+        i += 1
+    }
+    return best
+}
+
+// suggest_command 在子命令规范名里找距离不超过 2 的最优项；没有返回 -1。
+fn suggest_command(state *parser_state, token *char) int {
+    let best int = -1
+    let best_distance int = 3
+    let i int = 0
+    for i < state.child_count {
+        let child *child_row = &state.children[i]
+        if (child.used != 0) {
+            let distance int = edit_distance(token, child.name)
+            if (distance < best_distance) {
+                best_distance = distance
+                best = i
+            }
+        }
+        i += 1
+    }
+    return best
+}
+
+// choices_message 构造「值不在候选集合」诊断：给出参数名、可选候选与（启用
+// suggest_on_error 时的）建议；写入 buffer，返回写入长度，越界返回 -1。
+fn choices_message(state *parser_state, row *arg_row, token *char, buffer *char) int {
+    let at int = put_text(buffer, 0, "选项 ")
+    if (at < 0) {
+        return -1
+    }
+    at = put_escaped(buffer, at, row.names[0])
+    if (at < 0) {
+        return -1
+    }
+    at = put_text(buffer, at, " 的值不在候选集合中")
+    if (at < 0) {
+        return -1
+    }
+    if (state != 0 && state.suggest_on_error != 0 && token != 0) {
+        let index int = suggest_choice(row, token)
+        if (index >= 0) {
+            at = put_text(buffer, at, "，是否想用 ")
+            if (at < 0) {
+                return -1
+            }
+            at = put_value_text(buffer, at, row.choices[index])
+            if (at < 0) {
+                return -1
+            }
+            at = put_text(buffer, at, "？")
+            if (at < 0) {
+                return -1
+            }
+        }
+    }
+    at = put_text(buffer, at, "（可选：")
+    if (at < 0) {
+        return -1
+    }
+    let i int = 0
+    for i < len(row.choices) {
+        if (i > 0) {
+            at = put_text(buffer, at, ", ")
+            if (at < 0) {
+                return -1
+            }
+        }
+        at = put_value_text(buffer, at, row.choices[i])
+        if (at < 0) {
+            return -1
+        }
+        i += 1
+    }
+    at = put_text(buffer, at, "）")
+    if (at < 0) {
+        return -1
+    }
+    buffer[at] = 0
+    return at
+}
+
+// subcommand_message 构造「未知子命令」诊断：列出规范命令名与建议；失败返回 -1。
+fn subcommand_message(state *parser_state, token *char, buffer *char) int {
+    let at int = put_text(buffer, 0, "未知子命令 ")
+    if (at < 0) {
+        return -1
+    }
+    at = put_escaped(buffer, at, token)
+    if (at < 0) {
+        return -1
+    }
+    if (state.suggest_on_error != 0) {
+        let index int = suggest_command(state, token)
+        if (index >= 0) {
+            at = put_text(buffer, at, "，是否想用 ")
+            if (at < 0) {
+                return -1
+            }
+            at = put_escaped(buffer, at, state.children[index].name)
+            if (at < 0) {
+                return -1
+            }
+            at = put_text(buffer, at, "？")
+            if (at < 0) {
+                return -1
+            }
+        }
+    }
+    at = put_text(buffer, at, "（可选：")
+    if (at < 0) {
+        return -1
+    }
+    let i int = 0
+    let first int = 1
+    for i < state.child_count {
+        let child *child_row = &state.children[i]
+        if (child.used != 0) {
+            if (first == 0) {
+                at = put_text(buffer, at, ", ")
+                if (at < 0) {
+                    return -1
+                }
+            }
+            at = put_escaped(buffer, at, child.name)
+            if (at < 0) {
+                return -1
+            }
+            first = 0
+        }
+        i += 1
+    }
+    at = put_text(buffer, at, "）")
+    if (at < 0) {
+        return -1
+    }
+    buffer[at] = 0
+    return at
+}
+
+// put_extra_args 写「多余的位置参数：a b c」；越界返回 -1。
+fn put_extra_args(tokens []*char, buffer *char) int {
+    let at int = put_text(buffer, 0, "多余的位置参数：")
+    if (at < 0) {
+        return -1
+    }
+    let i int = 0
+    for i < len(tokens) {
+        if (i > 0) {
+            at = put_char(buffer, at, ' ')
+            if (at < 0) {
+                return -1
+            }
+        }
+        at = put_escaped(buffer, at, tokens[i])
+        if (at < 0) {
+            return -1
+        }
+        i += 1
+    }
+    return at
+}
+
+// extra_args_message 构造「多余的位置参数」诊断：按输入顺序列出剩余 token；
+// 超出 buffer 上限时退化为不加列表的短消息。
+fn extra_args_message(tokens []*char, buffer *char) int {
+    let at int = put_extra_args(tokens, buffer)
+    if (at < 0) {
+        at = put_text(buffer, 0, "多余的位置参数")
+    }
+    if (at < 0) {
+        return -1
+    }
+    buffer[at] = 0
+    return at
+}
+
+// suggest_option 在注册的长名称里找距离不超过 2 的最优候选；没有返回空指针。
+fn suggest_option(state *parser_state, token *char) *char {
+    let best *char = 0
+    let best_distance int = 3
+    let i int = 0
+    for i < state.row_count {
+        let row *arg_row = &state.rows[i]
+        if (row.used != 0 && row.positional == 0) {
+            let j int = 0
+            for j < row.name_count {
+                if (name_is_long(state, row.names[j]) != 0) {
+                    let distance int = edit_distance(token, row.names[j])
+                    if (distance < best_distance) {
+                        best_distance = distance
+                        best = row.names[j]
+                    }
+                }
+                j += 1
+            }
+        }
+        i += 1
+    }
+    return best
+}

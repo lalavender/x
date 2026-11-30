@@ -2,6 +2,24 @@ module table
 
 import support
 
+const DATA_STR_CAP int = 4096
+
+// TablesState：字符串标签/枚举成员两类定长表（单例 g_tables）。
+struct TablesState {
+    data_str_n int
+    data_str_lbl [DATA_STR_CAP]int
+    data_str_off [DATA_STR_CAP]int
+    data_str_len [DATA_STR_CAP]int
+    data_str_quoted [DATA_STR_CAP]int
+    em_n int
+    em_name_off [512]int
+    em_name_len [512]int
+    em_val [512]i64
+    em_ready [512]int
+}
+
+let g_tables TablesState
+
 // ============================================================================
 // tables.yh —— 语义内核表：字符串字面量标签映射 + 枚举成员值表
 //
@@ -12,38 +30,26 @@ import support
 // 所以必须待在 support。写入不带诊断（表满返回 -1，由调用方报错）。
 // ============================================================================
 
-let c_data_str_n int = 0
-pub const DATA_STR_CAP int = 4096
-let c_data_str_lbl [DATA_STR_CAP]int
-let c_data_str_off [DATA_STR_CAP]int
-let c_data_str_len [DATA_STR_CAP]int
-let c_data_str_quoted [DATA_STR_CAP]int
-
 // data_str_add_entry：登记池内字节，并标记其是否含有源码字符串引号与转义。
 fn data_str_add_entry(lbl int, off int, slen int, quoted int) int {
-    if (c_data_str_n >= DATA_STR_CAP || off < 0 || slen < 0
+    if (g_tables.data_str_n >= DATA_STR_CAP || off < 0 || slen < 0
         || off > support.pool_ctx().length || slen > support.pool_ctx().length - off) { return -1 }
-    c_data_str_lbl[c_data_str_n] = lbl
-    c_data_str_off[c_data_str_n] = off
-    c_data_str_len[c_data_str_n] = slen
-    c_data_str_quoted[c_data_str_n] = quoted
-    c_data_str_n += 1
+    g_tables.data_str_lbl[g_tables.data_str_n] = lbl
+    g_tables.data_str_off[g_tables.data_str_n] = off
+    g_tables.data_str_len[g_tables.data_str_n] = slen
+    g_tables.data_str_quoted[g_tables.data_str_n] = quoted
+    g_tables.data_str_n += 1
     return 0
 }
 
 // 枚举成员登记表：模块 worker 会二次解析编译期正文，那时名字表里可能查不到枚举成员
 // 符号（实测）。登记时快照名字池偏移与值，反查不经过符号表，绕开符号可见性问题。
 // 独立全局数组（与 c_data_str_* 同理，避免撑大 GenState 字段偏移）。
-let em_n int = 0
-let em_name_off [512]int
-let em_name_len [512]int
-let em_val [512]i64
-let em_ready [512]int
 
 // em_name_eq：比较登记项名字（名字池字节）与源码缓冲字节 [start,start+n)。
 fn em_name_eq(idx int, src *u8, start int, n int) int {
-    if (em_name_len[idx] != n) { return 0 }
-    let off int = em_name_off[idx]
+    if (g_tables.em_name_len[idx] != n) { return 0 }
+    let off int = g_tables.em_name_off[idx]
     let i int = 0
     for i < n {
         let a int = support.pool_ctx().data[off + i].to_type(int)
@@ -56,9 +62,117 @@ fn em_name_eq(idx int, src *u8, start int, n int) int {
 
 // —— 只读表槽：供 check 把指针交给 CT 执行器的镜像（不复制、不转移所有权）——
 
-
 // tables_reset：字符串标签表与枚举成员表计数清零（会话/语义初始化调用）。
 pub fn tables_reset() void {
-    c_data_str_n = 0
-    em_n = 0
+    g_tables.data_str_n = 0
+    g_tables.em_n = 0
+}
+
+// data_str_add：登记字符串字面量的数据标签与原样字节，返回非零表示表满或分配失败。
+// 字节 intern 进名字池（np_data），消费侧（ct_pool_adopt_label）按同一个池取字节。
+pub fn data_str_add(lbl int, start int, slen int) int {
+    if (g_tables.data_str_n >= DATA_STR_CAP) { return -1 }
+    let off int = support.name_intern(start, slen)
+    if (off < 0) { return -1 }
+    return data_str_add_entry(lbl, off, slen, 1)
+}
+
+// data_str_add_pool：直接登记已经位于名字池中的字节，不把池偏移误当源文件偏移。
+pub fn data_str_add_pool(lbl int, off int, slen int) int {
+    return data_str_add_entry(lbl, off, slen, 0)
+}
+
+// data_str_add_body：登记不含首尾引号的字符串体；quoted=2 让解码器仍处理
+// 转义，但不剥引号。插值字面文本/说明符使用该模式直接引用源码区间。
+pub fn data_str_add_body(lbl int, start int, slen int) int {
+    let off int = support.name_intern(start, slen)
+    if (off < 0) { return -1 }
+    return data_str_add_entry(lbl, off, slen, 2)
+}
+
+// data_str_count / data_str_row：字符串登记表规模与逐行读取（check 切片 v3 携带用）。
+pub fn data_str_count() int { return g_tables.data_str_n }
+
+pub fn data_str_lookup(lbl int, off *int, slen *int, quoted *int) int {
+    let i int = 0
+    for i < g_tables.data_str_n {
+        if (g_tables.data_str_lbl[i] == lbl) {
+            *off = g_tables.data_str_off[i]
+            *slen = g_tables.data_str_len[i]
+            *quoted = g_tables.data_str_quoted[i]
+            return 1
+        }
+        i += 1
+    }
+    return 0
+}
+
+// em_update_value：延迟回填枚举成员值时同步表内快照（按名字池偏移匹配，不依赖符号下标）。
+pub fn em_update_value(name_off int, val i64) void {
+    let i int = 0
+    for i < g_tables.em_n {
+        if (g_tables.em_name_off[i] == name_off) {
+            g_tables.em_val[i] = val
+            g_tables.em_ready[i] = 1
+        }
+        i += 1
+    }
+}
+
+// em_find_src：按给定源码缓冲的名字字节反查登记项下标，找不到返回 -1。
+// 编译期目标另有一份源码缓冲（frame.target.src），与前端 c_src 不一定同一个。
+fn em_find_src(src *u8, start int, n int) int {
+    let i int = 0
+    for i < g_tables.em_n {
+        if (em_name_eq(i, src, start, n) != 0) { return i }
+        i += 1
+    }
+    return -1
+}
+
+// em_find：按前端当前源文件（c_src）的名字字节反查登记项下标。
+pub fn em_find(start int, n int) int {
+    return em_find_src(support.src_ctx().data, start, n)
+}
+
+// em_get_val / em_get_ready：读取登记项的值与就绪位。
+pub fn em_get_val(idx int) i64 {
+    return g_tables.em_val[idx]
+}
+
+pub fn em_get_ready(idx int) int {
+    return g_tables.em_ready[idx]
+}
+
+// data_str_slots：字符串标签表四列的地址（CT 镜像用；行数走 data_str_n_slot）。
+pub fn data_str_slots(lbl **int, off **int, slen **int, quoted **int) void {
+    lbl[0] = &g_tables.data_str_lbl[0]
+    off[0] = &g_tables.data_str_off[0]
+    slen[0] = &g_tables.data_str_len[0]
+    quoted[0] = &g_tables.data_str_quoted[0]
+}
+
+// data_str_n_slot：字符串标签表行数的地址（表增长后 CT 镜像自动跟随）。
+pub fn data_str_n_slot() *int { return &g_tables.data_str_n }
+
+// em_slots：枚举成员登记表的列与行数（`n` 是活行数，由 CT 每次重读）。
+pub fn em_slots(off **int, slen **int, val **i64, ready **int) void {
+    off[0] = &g_tables.em_name_off[0]
+    slen[0] = &g_tables.em_name_len[0]
+    val[0] = &g_tables.em_val[0]
+    ready[0] = &g_tables.em_ready[0]
+}
+
+// em_n_slot：枚举成员登记行数的地址（表增长后 CT 镜像自动跟随）。
+pub fn em_n_slot() *int { return &g_tables.em_n }
+
+// em_add：登记一个枚举成员（必须在成员的值与就绪位写完之后调用，否则快照到 0）。
+pub fn em_add(sym int) int {
+    if (g_tables.em_n >= 512) { return -1 }
+    g_tables.em_name_off[g_tables.em_n] = ms().syms[sym].name_off
+    g_tables.em_name_len[g_tables.em_n] = ms().syms[sym].name_len
+    g_tables.em_val[g_tables.em_n] = ms().syms[sym].cval
+    g_tables.em_ready[g_tables.em_n] = ms().syms[sym].const_ready
+    g_tables.em_n += 1
+    return 0
 }

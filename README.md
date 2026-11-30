@@ -6,7 +6,7 @@ yh 是极简的静态类型语言。本仓库提供 yh 编译器与标准库。
 - 代码生成：唯一后端是 LLVM 21。
 - 链接：内嵌的 lld。
 - 目标平台：Linux/x86_64、Linux/AArch64、macOS/ARM64、Windows/x86_64。
-- 当前版本：`0.0.12`。
+- 当前版本：`0.0.16`。
 - 自举：编译器源码用 yh 编写，靠种子编译。
 
 下文中的 `yh` 指仓库根目录的编译器可执行文件。Windows 上该文件名为 `yh.exe`。
@@ -281,29 +281,34 @@ just selfhost-native    # 自举主门
 ## 工具
 
 - `just code-stats`：统计 `compiler/` 下 yh 源码的行数与目录分布。
+- `just arch-report` / `just arch-check`：架构事实与守卫（依赖环、越界边、导出债、大文件预算）。
 - `just codeflow`：扫描 `compiler/` 生成自包含 HTML 代码流程图
   （`tmp/codeflow/index.html`，模块依赖 / 模块调用 / 模块内文件调用三视图）。
 - `just explorer`：启动本地 Compiler Explorer。
 
 ## 目录结构
 
-- `compiler/`：编译器源码，17 个模块。
-  - `gen`：全局状态与共享工具
-  - `lex`：词法与行尾归一化
-  - `parse`：语法分析
-  - `ast`：AST
-  - `check`：只读一致性校验
-  - `comptime`：编译期求值
+- `compiler/`：编译器源码，20 个模块；目录名 = 模块名（`main` 例外，在 `cmd/yh/`）。
+  - `errors`：诊断与源码片段
+  - `types`：语言类型模型
+  - `ir`：目标无关 SSA
+  - `support`：源/名字池/目标/会话叶子内核
+  - `token`：词法/语法共享 token
+  - `table`：语义存储与值规则
+  - `cache`：ActionID/OutputID 与全局 content store
+  - `lex`：词法、插值与隐式分号布局
+  - `proj`：项目清单、模块/文件表、三层导入
+  - `ast`：纯语法 AST arena
+  - `comptime`：编译期执行器
+  - `check`：语义中心、受检快照、接口发射
+  - `parse`：语法分析与接口加载
   - `builtin`：prelude 登记表
   - `lower`：受检快照 → IR
-  - `ir`：目标无关 SSA
   - `backend`：LLVM 发射
-  - `build`：构建引擎
-  - `proj`：项目模型与产物路径
-  - `cache`（目录 `build/cache/`）：缓存键 schema 与 ActionID/OutputID
-  - `link`：汇编、链接与进程
+  - `build`：构建编排、调度、缓存接线
+  - `link`：链接驱动与进程
   - `testkit`：语言内测试执行器
-  - `main`（目录 `cmd/yh/`）：CLI 声明/解析（`libs/cli`）、参数映射与分派
+  - `cmd/yh/`（module main）：CLI 声明/解析（`libs/cli`）与分派
 - `libs/`：标准库
 - `tests/`：语法、运行、模块、自举与专项语料
 - `tools/`：门禁脚本与 `yh-explorer`

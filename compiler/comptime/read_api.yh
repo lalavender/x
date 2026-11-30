@@ -1,0 +1,435 @@
+module comptime
+import errors
+import support
+import table
+import token
+
+// ============================================================================
+// read_api.yh —— CT 表绑定与只读访问器
+//
+// 从 comptime/api.yh 拆出：类型/符号/字段/导入表槽绑定、类型与符号行读取、
+// 字符串标签/枚举成员/静态数据读取、位置游标与诊断。模型结构在 api.yh。
+// ============================================================================
+
+// ct_diag_emit：从当前编译单元源码触发普通函数体中的诊断指令。
+pub fn ct_diag_emit(kind int, value i64, line int, col int,
+    msg_start int, msg_len int) int {
+    return ct_diag_emit_source(kind, value, line, col, support.src_ctx().data,
+        msg_start, msg_len, 0, 0)
+}
+
+// ct_can_assign：隐式转换判定（规则在 table.vk_can_assign）。
+fn ct_can_assign(dst int, src int, is_lit int, ival i64, big int) int {
+    return ct_report(table.vk_can_assign(dst, src, is_lit, ival, big))
+}
+
+// ct_fold_binop：常量二元折叠（规则在 table.vk_fold_binop）。
+fn ct_fold_binop(op int, tid int, left i64, right i64, result *i64) int {
+    return ct_report(table.vk_fold_binop(op, tid, left, right, result))
+}
+
+// ct_fold_unary：常量一元折叠（规则在 table.vk_fold_unary）。
+fn ct_fold_unary(op int, tid int, value i64, is_lit int, result *i64) int {
+    return ct_report(table.vk_fold_unary(op, tid, value, is_lit, result))
+}
+
+// ct_enum_member_count：统计枚举类型已登记的成员，保持符号表中的声明顺序。
+pub fn ct_enum_member_count(enum_type int) int {
+    if (enum_type < 0 || enum_type >= ct_types_bound()
+        || ct_type_row(enum_type).kind != CT_TY_ENUM) { return -1 }
+    let count int = 0
+    let i int = 0
+    for i < ct_syms_bound() {
+        if (ct_sym_row(i).kind == CT_SYM_CONST
+            && ct_sym_row(i).type_id == enum_type
+            && (ct_sym_row(i).flags & CT_F_ENUM_MEMBER) != 0
+            && ct_sym_row(i).const_ready != 0) {
+            count += 1
+        }
+        i += 1
+    }
+    return count
+}
+
+// ct_enum_member_at：按声明序号取枚举符号；无效序号返回 -1。
+pub fn ct_enum_member_at(enum_type int, ordinal int) int {
+    if (enum_type < 0 || enum_type >= ct_types_bound()
+        || ct_type_row(enum_type).kind != CT_TY_ENUM || ordinal < 0) { return -1 }
+    let seen int = 0
+    let i int = 0
+    for i < ct_syms_bound() {
+        if (ct_sym_row(i).kind == CT_SYM_CONST
+            && ct_sym_row(i).type_id == enum_type
+            && (ct_sym_row(i).flags & CT_F_ENUM_MEMBER) != 0
+            && ct_sym_row(i).const_ready != 0) {
+            if (seen == ordinal) { return i }
+            seen += 1
+        }
+        i += 1
+    }
+    return -1
+}
+
+// ct_types_bind：绑定类型表的「槽」；rows_slot 是 `&TaskCtx.t_types`，
+// n_slot 是 `&TaskCtx.t_type_n`。绑定一次即对后续扩容免疫（每次读都解引用）。
+// 由 check.ct_facts_sync() 在任务初始化时调用。
+pub fn ct_types_bind(rows_slot *void, n_slot *int) void {
+    g_ct_facts.rows_slot = rows_slot
+    g_ct_facts.n_slot = n_slot
+}
+
+// ct_types_bound：当前类型表行数；0 表示尚未绑定。
+pub fn ct_types_bound() int {
+    if (g_ct_facts.n_slot == 0) { return 0 }
+    return g_ct_facts.n_slot[0]
+}
+
+// ct_type_row：取第 tid 行镜像；调用方必须保证 0 <= tid < ct_types_bound()。
+fn ct_type_row(tid int) CtTypeRow {
+    let rows *CtTypeRow = ct_rows()
+    return rows[tid]
+}
+
+// ct_type_at：第 tid 行类型的**可写视图**。
+// 注意：`ct_type_row(tid)` 按值返回一行，对它字段赋值只改临时副本（静默丢失）；
+// 写表一律走本函数返回的指针。
+pub fn ct_type_at(tid int) *CtTypeRow {
+    let rows *CtTypeRow = ct_rows()
+    return &rows[tid]
+}
+
+// ct_ty_kind：类型种类（TY_*）。
+pub fn ct_ty_kind(tid int) int {
+    let rows *CtTypeRow = ct_rows()
+    return rows[tid].kind
+}
+
+// ct_ty_size：类型的字节大小。
+pub fn ct_ty_size(tid int) int {
+    let rows *CtTypeRow = ct_rows()
+    return rows[tid].size
+}
+
+// ct_ty_align：类型的字节对齐。
+pub fn ct_ty_align(tid int) int {
+    let rows *CtTypeRow = ct_rows()
+    return rows[tid].align
+}
+
+// ct_ty_elem：指针/数组/切片的元素类型；其余为 -1。
+pub fn ct_ty_elem(tid int) int {
+    let rows *CtTypeRow = ct_rows()
+    return rows[tid].elem
+}
+
+// ct_ty_len：数组长度或结构体字段数；其余为 -1。
+pub fn ct_ty_len(tid int) int {
+    let rows *CtTypeRow = ct_rows()
+    return rows[tid].len
+}
+
+// ct_ty_sub：结构体字段表起点或函数签名号。
+pub fn ct_ty_sub(tid int) int {
+    let rows *CtTypeRow = ct_rows()
+    return rows[tid].sub
+}
+
+// ct_ty_is_integer：整数类（bool..u64 与 enum），与 table.ty_is_integer 同定义。
+pub fn ct_ty_is_integer(tid int) int {
+    let k int = ct_ty_kind(tid)
+    if (k >= CT_TY_BOOL && k <= CT_TY_U64) { return 1 }
+    return (k == CT_TY_ENUM).to_type(int)
+}
+
+// ct_ty_is_signed：有符号整数类（char..i64 与 enum），与 table.ty_is_signed 同定义。
+pub fn ct_ty_is_signed(tid int) int {
+    let k int = ct_ty_kind(tid)
+    return ((k >= CT_TY_CHAR && k <= CT_TY_I64) || k == CT_TY_ENUM).to_type(int)
+}
+
+// ct_ty_is_float：f32/f64。
+pub fn ct_ty_is_float(tid int) int {
+    let k int = ct_ty_kind(tid)
+    return (k == CT_TY_F32 || k == CT_TY_F64).to_type(int)
+}
+
+// ct_syms_bind：绑定符号表的槽（`&TaskCtx.c_syms` / `&TaskCtx.c_sym_n`）。
+pub fn ct_syms_bind(rows_slot *void, n_slot *int) void {
+    g_ct_facts.sym_slot = rows_slot
+    g_ct_facts.sym_n_slot = n_slot
+}
+
+// ct_syms_bound：当前符号表行数；0 表示未绑定。
+pub fn ct_syms_bound() int {
+    if (g_ct_facts.sym_n_slot == 0) { return 0 }
+    return g_ct_facts.sym_n_slot[0]
+}
+
+// ct_sym_row：取第 idx 行符号镜像；未绑定或越界由调用方保证不发生。
+pub fn ct_sym_row(idx int) CtSymRow {
+    if (g_ct_facts.sym_slot == 0) {
+        errors.fail("内部错误：CT 符号表未绑定（缺 check.ct_facts_sync）")
+        exit(1)
+    }
+    let slot **CtSymRow = g_ct_facts.sym_slot.to_type(**CtSymRow)
+    let rows *CtSymRow = slot[0]
+    return rows[idx]
+}
+
+// ct_sym_at：第 idx 行符号的可写视图（写表一律走指针，理由同 ct_type_at）。
+fn ct_sym_at(idx int) *CtSymRow {
+    if (g_ct_facts.sym_slot == 0) {
+        errors.fail("内部错误：CT 符号表未绑定（缺 check.ct_facts_sync）")
+        exit(1)
+    }
+    let slot **CtSymRow = g_ct_facts.sym_slot.to_type(**CtSymRow)
+    let rows *CtSymRow = slot[0]
+    return &rows[idx]
+}
+
+// ct_sym_declared_before：符号声明位置是否早于 (line,col)（同一文件内）。
+// 从 check.sym_declared_before 搬到镜像侧（F4：纯读查询，执行器不再进 gen）。
+// 越界符号一律返回 0（与 gen 版一致：下标不可信时按「未声明在前」处理）。
+pub fn ct_sym_declared_before(sym int, line int, col int) int {
+    if (sym < 0 || sym >= ct_syms_bound()) { return 0 }
+    let row CtSymRow = ct_sym_row(sym)
+    if (row.def_line < line) { return 1 }
+    if (row.def_line == line && row.def_col < col) { return 1 }
+    return 0
+}
+
+// ct_field_at：第 idx 行字段的可写视图（写表一律走指针，理由同 ct_type_at）。
+fn ct_field_at(idx int) *CtFieldRow {
+    if (g_ct_facts.field_slot == 0) {
+        errors.fail("内部错误：CT 字段表未绑定（缺 check.ct_facts_sync）")
+        exit(1)
+    }
+    let slot **CtFieldRow = g_ct_facts.field_slot.to_type(**CtFieldRow)
+    let rows *CtFieldRow = slot[0]
+    return &rows[idx]
+}
+
+// ct_fields_bind：绑定字段表的槽（`&TaskCtx.t_fields` / `&TaskCtx.t_field_n`）。
+pub fn ct_fields_bind(rows_slot *void, n_slot *int) void {
+    g_ct_facts.field_slot = rows_slot
+    g_ct_facts.field_n_slot = n_slot
+}
+
+// ct_fields_bound：当前字段表行数；0 表示未绑定。
+fn ct_fields_bound() int {
+    if (g_ct_facts.field_n_slot == 0) { return 0 }
+    return g_ct_facts.field_n_slot[0]
+}
+
+// ct_field_row：取第 idx 行字段镜像。
+fn ct_field_row(idx int) CtFieldRow {
+    if (g_ct_facts.field_slot == 0) {
+        errors.fail("内部错误：CT 字段表未绑定（缺 check.ct_facts_sync）")
+        exit(1)
+    }
+    let slot **CtFieldRow = g_ct_facts.field_slot.to_type(**CtFieldRow)
+    let rows *CtFieldRow = slot[0]
+    return rows[idx]
+}
+
+// ct_imports_bind：绑定文件导入表（`&TaskCtx.mod_imports` / `&mod_import_n` /
+// `&mod_import_mod`）。只传槽，表扩容后镜像自动跟随；每任务一次。
+pub fn ct_imports_bind(rows_slot *void, n_slot *int, mod_slot *void) void {
+    g_ct_facts.imp_slot = rows_slot
+    g_ct_facts.imp_n_slot = n_slot
+    g_ct_facts.imp_mod_slot = mod_slot
+}
+
+// ct_import_count：当前文件导入表行数；未绑定为 0。
+pub fn ct_import_count() int {
+    if (g_ct_facts.imp_n_slot == 0) { return 0 }
+    return g_ct_facts.imp_n_slot[0]
+}
+
+// ct_import_row：第 idx 行导入镜像；调用方保证下标有效且已绑定。
+fn ct_import_row(idx int) CtImportRow {
+    if (g_ct_facts.imp_slot == 0) {
+        errors.fail("内部错误：CT 导入表未绑定（缺 check.ct_facts_sync）")
+        exit(1)
+    }
+    let slot **CtImportRow = g_ct_facts.imp_slot.to_type(**CtImportRow)
+    let rows *CtImportRow = slot[0]
+    return rows[idx]
+}
+
+// ct_import_module：第 idx 个导入绑定的模块编号（-1 = 未绑定模块）。
+pub fn ct_import_module(idx int) int {
+    if (g_ct_facts.imp_mod_slot == 0) { return -1 }
+    let slot **int = g_ct_facts.imp_mod_slot.to_type(**int)
+    return slot[0][idx]
+}
+
+// ct_mode_bind：绑定折叠开关与结果寻址位的槽；由 check.ct_facts_sync 调用。
+pub fn ct_mode_bind(fold_slot *void, addr_slot *void) void {
+    g_ct_facts.fold_slot = fold_slot
+    g_ct_facts.addr_slot = addr_slot
+}
+
+// ct_fold_mode：当前是否处于「只做常量折叠」模式；未绑定按 0 处理。
+pub fn ct_fold_mode() int {
+    if (g_ct_facts.fold_slot == 0) { return 0 }
+    let slot *int = g_ct_facts.fold_slot.to_type(*int)
+    return slot[0]
+}
+
+// ct_res_is_addr_set：把「刚求得的表达式在栈上留下地址」写回前端。
+// 未绑定时静默忽略（调用方一定在 ct_facts_sync 之后才进执行器）。
+pub fn ct_res_is_addr_set(v int) void {
+    if (g_ct_facts.addr_slot == 0) { return }
+    let slot *int = g_ct_facts.addr_slot.to_type(*int)
+    slot[0] = v
+}
+
+// ct_pos_save：取出当前编码值（用于稍后恢复）。
+pub fn ct_pos_save() int {
+    return g_ct_pos
+}
+
+// ct_pos_enter：登记诊断落点 token 下标（-1 表示清除登记）。
+pub fn ct_pos_enter(index int) void {
+    g_ct_pos = index + 1
+}
+
+// ct_pos_restore：恢复到 ct_pos_save 取出的编码值。
+pub fn ct_pos_restore(saved int) void {
+    g_ct_pos = saved
+}
+
+// ct_err：编译期诊断（带位置），返回 -1 便于链式返回。
+// 位置优先用 ct_pos 登记的构造 token；未登记时退回 token 游标；
+// token 表缺失时退化为无位置诊断。放在 ct_facts 是为了让执行器不再依赖
+// gen 的诊断入口（F4-4）。
+fn ct_err(msg *char) int {
+    let tk *token.TokenCtx = token.ctx()
+    if (tk.tokens == 0 || tk.count <= 0) {
+        return errors.fail(msg)
+    }
+    let i int = g_ct_pos - 1
+    if (i < 0 || i >= tk.count) { i = tk.pos }
+    if (i < 0 || i >= tk.count) {
+        return errors.fail(msg)
+    }
+    return token.err_at(i, msg)
+}
+
+// ct_tables_bind：绑定字符串标签、枚举成员、静态数据目录的槽。
+// 全部传「槽的地址」，表增长/搬迁后读时自动跟随。
+pub fn ct_tables_bind(ds_lbl *int, ds_off *int, ds_len *int, ds_q *int,
+    ds_n *int, em_off *int, em_len *int, em_val *i64, em_ready *int,
+    em_n *int, static_rows **CtStaticRow, static_n *int) void {
+    g_ct_facts.ds_lbl_slot = ds_lbl
+    g_ct_facts.ds_off_slot = ds_off
+    g_ct_facts.ds_len_slot = ds_len
+    g_ct_facts.ds_q_slot = ds_q
+    g_ct_facts.ds_n_slot = ds_n
+    g_ct_facts.em_off_slot = em_off
+    g_ct_facts.em_len_slot = em_len
+    g_ct_facts.em_val_slot = em_val
+    g_ct_facts.em_ready_slot = em_ready
+    g_ct_facts.em_n_slot = em_n
+    g_ct_facts.static_rows_slot = static_rows
+    g_ct_facts.static_n_slot = static_n
+}
+
+// ct_data_str_lookup：按数据标签查字符串字面式字节；1 命中、0 未命中。
+pub fn ct_data_str_lookup(lbl int, off *int, slen *int, quoted *int) int {
+    if (g_ct_facts.ds_n_slot == 0) { return 0 }
+    let n int = g_ct_facts.ds_n_slot[0]
+    let lbls *int = g_ct_facts.ds_lbl_slot
+    let i int = 0
+    for i < n {
+        if (lbls[i] == lbl) {
+            off[0] = g_ct_facts.ds_off_slot[i]
+            slen[0] = g_ct_facts.ds_len_slot[i]
+            quoted[0] = g_ct_facts.ds_q_slot[i]
+            return 1
+        }
+        i += 1
+    }
+    return 0
+}
+
+// ct_em_count：枚举成员登记行数。
+pub fn ct_em_count() int {
+    if (g_ct_facts.em_n_slot == 0) { return 0 }
+    return g_ct_facts.em_n_slot[0]
+}
+
+// ct_em_val / ct_em_ready：枚举成员的值与就绪位。
+fn ct_em_val(idx int) i64 { return g_ct_facts.em_val_slot[idx] }
+
+fn ct_em_ready(idx int) int { return g_ct_facts.em_ready_slot[idx] }
+
+// ct_em_find_src：按源码字节 [start,start+n) 反查枚举成员登记行；-1 未命中。
+fn ct_em_find_src(src *u8, start int, n int) int {
+    let rows int = ct_em_count()
+    let offs *int = g_ct_facts.em_off_slot
+    let lens *int = g_ct_facts.em_len_slot
+    let i int = 0
+    for i < rows {
+        if (lens[i] == n) {
+            let match int = 1
+            let j int = 0
+            for j < n {
+                if (pool_byte(offs[i] + j) != src[start + j]) { match = 0; break }
+                j += 1
+            }
+            if (match != 0) { return i }
+        }
+        i += 1
+    }
+    return -1
+}
+
+// ct_static_count：静态数据目录行数。
+fn ct_static_count() int {
+    if (g_ct_facts.static_n_slot == 0) { return 0 }
+    return g_ct_facts.static_n_slot[0]
+}
+
+// ct_static_at：取第 row 行静态数据镜像；越界返回 0/1 状态。
+fn ct_static_at(row int, out *CtStaticRow) int {
+    if (g_ct_facts.static_rows_slot == 0 || row < 0 || row >= ct_static_count()) { return -1 }
+    let rows *CtStaticRow = g_ct_facts.static_rows_slot[0]
+    out[0] = rows[row]
+    return 0
+}
+
+// ct_pool_elem_of：指针类型指向单字节元素（char/u8/i8）时返回元素类型，否则 -1。
+pub fn ct_pool_elem_of(type_id int) int {
+    if (type_id < 0 || type_id >= ct_types_bound()) { return -1 }
+    if (ct_type_row(type_id).kind != CT_TY_PTR) { return -1 }
+    let elem int = ct_type_row(type_id).elem
+    if (elem == CT_TY_CHAR || elem == CT_TY_U8 || elem == CT_TY_I8) { return elem }
+    return -1
+}
+
+// ct_pool_register_src：按当前源文件的字节区间登记只读池（参数全为标量，供 parse
+// 侧在实参位置直接登记字面量，避免跨模块传递 *u8 参数）。
+pub fn ct_pool_register_src(start int, slen int, elem int) i64 {
+    return ct_pool_register(support.src_ctx().data, start, slen, elem, start.to_type(i64))
+}
+
+// ct_arg_pool_agg：在临时构造区建一个聚合对象，按源码顺序填入 n 个元素/字段值，
+// 返回对象指针（0 表示失败，诊断已给出）。elem_type 对结构体是它自身类型，对数组是
+// **元素**类型（与 ct_ir_aggregate_new 的约定一致）。
+// 参数用扁平标量数组（值 + 各自类型）而不是 CtValue 数组：调用方在 parse 侧，
+// 拿不到 comptime 私有类型 CtValue 的构造能力。
+pub fn ct_arg_pool_agg(elem_type int, vals *i64, tys *int, n int) i64 {
+    let aggregate *CtAggregate = ct_ir_aggregate_new(&ct_arg_pool, elem_type, n)
+    if (aggregate == 0) { return 0 }
+    let i int = 0
+    for i < n {
+        aggregate.values[i].type_id = tys[i]
+        aggregate.values[i].value = vals[i]
+        aggregate.values[i].is_lit = 0
+        aggregate.values[i].lit_big = 0
+        i += 1
+    }
+    return aggregate.to_type(u64).to_type(i64)
+}

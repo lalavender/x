@@ -1,26 +1,26 @@
 # yh 编译器架构设计
 
-修改时间：2026-11-08
+修改时间：2026-11-29
 
 状态：**现行唯一的系统/编译器架构文档**。本文合并并取代 2026-09-30 至 2026-11-05
 期间的架构分析、目标设计、代码复核、差距分析与迁移方案；被合并文件的清单见
 [附录 A](#附录-a已合并文档)。历史版本仍可从 git 历史取回。
-基线：`llvm` 分支（0.0.12 + C0–C6 + GEN1–GEN4 + F4 + 模块归组），`compiler/`
-**17 个 yh 模块 / 179 个 `.yh` / 60,970 行 / 76 条依赖边**（2026-11-10 实测；原
-`arch-check` 已于 2026-11-09 删除，数字由 `just code-stats` + 手工汇总得到）。
+基线：`llvm` 分支（0.0.16 之后），`compiler/` **20 个模块 / 221 个 `.yh` /
+66,709 行 / 110 条依赖边 / 0 个环 / 0 个 >1000 行文件**（2026-11-29 `just arch-report` 实测）。
+目录名与模块名一一对应（`compiler/<module>/`，`main` 在 `compiler/cmd/yh/`）。
 
 > **阅读约定（2026-11-08）**：`compiler/gen/` 已于 2026-11-07 删除（模块 19→18，
 > `import gen` 归零）。文中凡以现在时描述 `gen` 的段落（§0.2、§4.1、§5.2、
 > §6.3.1–§6.3.2）都是该日期之前的**历史快照**，只解释当时的拆分动因；现行约束
 > 以 §3.1 允许边与 §6.3 矩阵为准。
 >
-> **门禁变更（2026-11-09）**：`tools/arch-check.py` 与它的自测已删除，依赖边和
-> 状态/资源预算不再有机器校验（`just test` 里的这一层也移除了）。§3.1 的允许边、
-> §6 的实测数字、§10.1 的预算基线现在都只是**评审基准**，违例靠 code review 发现，
-> 数字也会随代码漂移。
+> **门禁变更（2026-11-29）**：2026-11-09 删除的 `arch-check` 已由
+> `tools/arch-audit.py` 恢复为机器守卫（`just arch-check`，已接入 `just test`）：
+> §3.1 的允许边、模块目录归位、`pub`/模块级 `let`/大文件预算都按“只减不增”
+> 判定；`just arch-report` 输出当前事实。§6 的历史数字保留作演进记录。
 >
 > 前端两遍化的 **F0–F7 已于 2026-11-08 重估为 S1–S4**，实测依据见
-> [`02-plan/yh-前端两遍化-重新分析-2026-11-08.md`](../02-plan/yh-前端两遍化-重新分析-2026-11-08.md)：
+> [`01-finished/yh-前端两遍化-重新分析-2026-11-08.md`](../01-finished/yh-前端两遍化-重新分析-2026-11-08.md)：
 > `parse` 9,626 行、`check.*` 190 次调用、`Res` 读取 370 处中 167 处决定语法分支、
 > `lower` 直读 AST 语义字段 257 处；结论是**不再全量重写**。本文其余 F0–F7 引用
 > （§6.11、§8–§10）是 2026-11-06 的计划快照；现行切片与验收以
@@ -34,16 +34,15 @@
 
 ## 0. 结论摘要
 
-1. **分层方向是对的**：17 个模块的显式 import 图无环，`support` 与 `ir` 是依赖根
-   （`gen` 已于 2026-11-07 删除），
-   `proj` 是项目数据层，`build` 是总装层，`cmd` 只做参数映射与分派。依赖矩阵见 §3.1
-   （评审基准；2026-11-09 起无自动门禁）。
+1. **分层方向是对的**：20 个模块的显式 import 图无环（110 条边），`errors`/`types`/
+   `ir`/`support` 是底座，`proj` 是项目数据层，`build` 是总装层，`main` 只做参数
+   映射与分派。依赖矩阵见 §3.1，由 `just arch-check` 机器校验。
 2. **真正的乱不在依赖环，而在“名字、所有权、契约”三件事**：
    - （历史）`gen` 曾是基础设施、语义模型、语义分析、C ABI 与平台层，15/17 个模块
      依赖它、183 个 `pub fn`；拆分决定见 [ADR-0021](../adr/0021-yh-gen职责拆分.md)，
      已于 2026-11-07 实施完毕（值内核迁 `support/value_kernel.yh`）；
-   - `parse` 不是纯 parser，它边解析边做语义动作并写 AST；`check` 当前仍是只读
-     verifier；`ast` 不只装 AST，还装 `CheckedModule` 快照；
+   - `parse` 不是纯 parser，声明/类型级仍做语义动作并写 AST；`check` 已是语义中心
+     （规则 + eval 入口 + 受检快照）；`ast` 只装纯语法节点；
    - 会话状态分散在 `gen.state`、`proj.ctx`、`build.BuildCtx`、`link.context`，
      缓存分散在 `build/module_cache`、`build/function_ir_cache`、`link/link_cache`；
    - 契约版本是六处独立常量，没有统一入口。
@@ -70,7 +69,7 @@ yh 不是“一个编译器源码目录”，而是 **语言 + 前端 + 语言 I
 | 编译器本体 | `compiler/` | 单个 yh 项目；一个 `yh` 二进制内含前端、IR、LLVM 发射、构建引擎与链接驱动 |
 | 标准库 | `libs/` | 独立 `project.toml` 项目，经三层来源解析接入；不是编译器内部模块 |
 | 测试语料 | `tests/` | 与编译器同语言的运行/语法/模块/自举/性能语料 |
-| 工具与门禁 | `tools/` | `link-closure.py`、性能/发布/种子脚本（架构守护 `arch-check.py` 已于 2026-11-09 删除） |
+| 工具与门禁 | `tools/` | `arch-audit.py`（架构守卫）、`link-closure.py`、性能/发布/种子脚本 |
 | 固定 LLVM/lld 闭包 | `vendor/`、`tmp/llvm-migration/` | 由 `just llvm-host`/`just bootstrap` 准备；种子不烘焙构建机路径 |
 | 种子 | `bin/yh-<平台>-<架构>` | 上一代编译器二进制，不入库；`just fetch-seed` 从 Release 下载并核对哈希 |
 
@@ -138,8 +137,8 @@ bin/yh-<平台>-<架构>（Release 种子）
 - `lld` 继续放一次性子进程，不进入共享线程；LLVM 每次调用使用私有
   Context/TargetMachine。
 - `gen` 已删除（2026-11-07）：跨模块状态经 `support.session()`/`proj.ctx()`/
-  `build.BuildCtx`/`link.context` 访问。但模块级可变 `let` 仍有 203 处
-  （`tools/arch-check.py` 2026-11-08 实测），**“会话入口显式化”不等于“状态可线程化”**。
+  `build.BuildCtx`/`link.context` 访问。但模块级可变 `let` 仍有 42 处
+  （`just arch-report` 2026-11-29 实测），**“会话入口显式化”不等于“状态可线程化”**。
 - 线程池/常驻编译/LSP 的前置：AST、CT、诊断、缓存全部显式上下文化；当前不做。
 
 ---
@@ -149,8 +148,8 @@ bin/yh-<平台>-<架构>（Release 种子）
 ### 2.1 目录表
 
 **逐模块职责、规模、依赖与内部拆分的唯一清单已迁到
-[`yh-模块职责-当前实现.md`](yh-模块职责-当前实现.md)**（2026-11-10 实测：
-19 个模块 / 183 个文件 / 63,396 行；语言类型模型已拆到 `types` 模块）。
+[`yh-模块职责-当前实现.md`](yh-模块职责-当前实现.md)**（2026-11-29 实测：
+20 个模块 / 221 个文件 / 66,709 行；目录名与模块名一一对应，全部文件 ≤1000 行）。
 
 本节只保留分层意图：`support`/`ir` 是无依赖底座，`token`/`cache`/`lex`/`proj`/`ast`/
 `comptime` 依次叠到语义层，`check` 是语义中心，`parse` 是前端装配，
@@ -159,50 +158,53 @@ bin/yh-<平台>-<架构>（Release 种子）
 
 ### 2.2 一句话记忆
 
-**当前前端是 `lex → parse(语义动作 + ast 捕获) → check(验证) → lower`。
-`support` 是共享底座（状态与纯规则都在这里），`check` 是语义中心（值内核在
-`support/value_kernel.yh`，`gen` 已删除）；`build` 是总装车间，`proj` 是数据层，`link` 是工具链
-调用层，`cmd` 是薄入口。**
+**当前前端是 `lex → parse(声明/类型级语义动作 + ast 捕获) → check(规则与 eval
+入口) → lower`。`support` 是共享底座，`table` 是语义存储，`check` 是语义中心；
+`build` 是总装车间，`proj` 是数据层，`link` 是工具链调用层，`main` 是薄入口。**
 
 （历史上「`parse` 纯语法化」的目标已评估为前端重构级，改为「核收缩」路线并落地：
 见 `docs/01-finished/yh-F2-核收缩与parse纯语法化结论-2026-11-06.md` §3.5。）
 
 ### 2.3 耦合读数
 
-出度/入度、模块级 `let` 与 `pub fn` 的实测值随代码演进，原本由
-`tools/arch-check.py` 输出（该工具 2026-11-09 已删除，重测需另写脚本），当时的
-逐模块快照见
-[`yh-模块职责-当前实现.md`](yh-模块职责-当前实现.md) §3 与 §6。
+出度/入度、模块级 `let`、`pub` 与未跨模块引用的导出债随代码演进，由
+`just arch-report` 重新生成；逐模块摘要与预算见
+[`yh-模块职责-当前实现.md`](yh-模块职责-当前实现.md) §2、§5、§6。
 
 ---
 
 ## 3. 依赖规则
 
-### 3.1 允许的依赖边（评审基准）
+### 3.1 允许的依赖边（机器校验）
+
+唯一真源是 `tools/arch-audit.py` 的 `ALLOWED`；下面是它的可读镜像（2026-11-29）。
+`errors` 是诊断叶子，任何模块都可依赖；`libs.*` 只允许表内出现的白名单。
 
 ```text
+errors     → （无）
 types      → （无）
-support    → types, errors
-table      → types, support, errors, token
 ir         → （无）
-token      → support
-cache      → support, token, hash
-lex        → support, token
-proj       → support, token
-ast        → types, table, support, token, proj, comptime
-comptime   → table, types, support, errors, token
-check      → types, table, support, ir, token, cache, proj, ast, comptime
-builtin    → types, table, support, check
-parse      → types, table, support, ir, token, lex, proj, ast, comptime, check
-lower      → types, table, support, ir, token, cache, proj, ast, check
-backend    → support, ir
-link       → support, proj, backend, hash
-build      → support, ir, token, cache, lex, proj, ast, comptime, check, builtin, parse, lower, backend, link, hash, libs
-testkit    → support, token, proj, ast, parse, link, build, libs
-main       → support, ir, lex, proj, ast, comptime, check, builtin, parse, lower, backend, link, build, testkit, libs
+support    → types, errors
+token      → support, errors
+table      → types, support, errors
+cache      → support, token, errors, hash, list
+lex        → support, token, errors
+proj       → support, token, errors, list
+ast        → types, table, support, token, errors, proj, comptime
+comptime   → table, support, token, errors
+check      → types, table, support, token, errors, proj, ast, comptime, cache, ir
+builtin    → types, table, support, check, errors
+parse      → types, table, support, token, errors, proj, ast, comptime, check, ir, lex
+lower      → types, table, support, token, errors, proj, ast, check, cache, ir
+backend    → support, ir, errors
+link       → support, proj, backend, errors, hash, os
+build      → 上述下层 + cache, hash, list, os
+testkit    → support, token, errors, proj, ast, parse, link, build, time
+main       → build, check, lex, link, parse, proj, support, testkit, errors, cli, os
 ```
 
-新增边必须同时改本文与 §6.3 矩阵，并人工核对环数为 0。
+新增边必须同时改 `ALLOWED`、本文与
+[模块职责 §3](yh-模块职责-当前实现.md)，并让 `just arch-check` 保持 0 环。
 
 ### 3.2 分层与根
 
@@ -345,12 +347,12 @@ eval 入口 **45**（表达式层 36 + 语句层 9）。
 
 | 契约 | 常量 | 当前值 | 位置 |
 | --- | --- | ---: | --- |
-| 模块接口 | `IFACE_VERSION_MIN/MAX` | 1–3 | `parse/iface.yh` |
-| 编译期接口 | `CTIFACE_VERSION` | 1 | `parse/iface.yh` |
-| SSA 函数编码 | `IR_SERIAL_VERSION` | 9 | `ir/ssa_serialize.yh` |
-| 模块 IR 编码 | `IR_MODULE_SERIAL_VERSION` | 3 | `ir/ssa_module_30_serialize.yh` |
-| 缓存键 schema | `CACHE_SCHEMA_VERSION` | 3 | `build/cache/cache_key.yh` |
-| 函数缓存 | `IR_FUNCTION_CACHE_VERSION` | 3 | `ir/ssa_module_40_function_cache.yh` |
+| 模块接口 | `IFACE_VERSION_MIN/MAX` | 1–3 | `check/api.yh` |
+| 编译期接口 | `CTIFACE_VERSION` | 1 | `check/api.yh` |
+| SSA 函数编码 | `IR_SERIAL_VERSION` | 9 | `ir/api.yh` |
+| 模块 IR 编码 | `IR_MODULE_SERIAL_VERSION` | 3 | `ir/api.yh` |
+| 缓存键 schema | `CACHE_SCHEMA_VERSION` | 3 | `cache/api.yh` |
+| 函数缓存 | `IR_FUNCTION_CACHE_VERSION` | 3 | `ir/api.yh` |
 
 读取端各自校验、各自拒绝；升级一处不会提示其余四处。这是“契约没有统一入口”，
 不是“完全没有版本号”。下一步应建立统一注册表，至少让 `yh version` 能列出全部版本。
@@ -392,8 +394,9 @@ eval 入口 **45**（表达式层 36 + 语句层 9）。
 | 目标数据模型、ABI 描述 | 目标实例 | 初始化后只读 |
 | 调度、缓存记录、输出提交 | 构建协调者 | 统一处理依赖和提交 |
 
-2026-11-08 实测有 203 个模块级可变 `let`（`tools/arch-check.py` 输出；`gen` 已删除，
-其原 18 处随值内核并入 `support`/`check`）。判据：**fork 后子进程是否允许各自不同**。
+2026-11-29 实测有 42 个模块级可变 `let`（`just arch-report`；主要分布在
+`ast` 6、`comptime` 6、`proj` 5、`check` 4、`build`/`link`/`parse`/`table` 3、`main`/`support` 2）。
+判据：**fork 后子进程是否允许各自不同**。
 是则必须是每任务态（`TaskCtx` 或模块私有上下文）；不是则归构建会话/目标/符号表。
 状态入口已归位到 `support`/`proj`/`build`/`link` 的显式上下文，但字段读次数仍高，
 不能靠“加窄口”代替状态归位。
@@ -442,11 +445,11 @@ eval 入口 **45**（表达式层 36 + 语句层 9）。
 | 编号 | 问题 | 证据 | 状态 |
 | --- | --- | --- | --- |
 | S1 | 驱动与内核未分离 | 已大体解决：`build`/`proj`/`link`/`cmd` 拆分；`testkit → build` 仍有 15 处（8 个符号）内部引用 | 部分 |
-| S2 | 状态隐式且进程级 | 203 个模块级 `let`（2026-11-08）；会话入口显式化但字段读仍多；无线程隔离 | 部分 |
+| S2 | 状态隐式且进程级 | 42 个模块级 `let`（2026-11-29）；会话入口显式化但字段读仍多；无线程隔离 | 部分 |
 | S3 | 产物契约未版本化 | 六处独立常量；`.s.i` 已支持区间，IR/缓存各自相等判定 | 部分 |
-| A1 | `build` 仍过载 | 6,990 行；project*/toml/cache 可下沉 | 未解决 |
+| A1 | `build` 仍过载 | 6,069 行 / 16 文件；项目模型已迁 `proj/`（index/load 留 build） | 部分 |
 | A3 | `gen` 无内部分层 | 183 `pub fn`、14 入度、基础设施+语义+ABI+平台混居 | 已解决（2026-11-07 `gen` 删除） |
-| A4 | 文档与代码漂移 | 2026-11-06 已把 `compiler/README.md` 模块表改为实测 17/158/59,815；曾计划把 README 断言纳入 `arch-check`，该工具已于 2026-11-09 删除 | 部分 |
+| A4 | 文档与代码漂移 | 2026-11-29 已把 README 模块表改为“由 `arch-report` 生成”的指路形态；关键数字仍靠人工同步 | 部分 |
 | A6 | `testkit → build` 泄漏 | 15 处（8 个符号）`mb_*`/`cmd_*` 直接引用 | 未解决 |
 | A7 | 平台适配靠文件复制 | `clock`/`project_dir`/`argv`/`console`/`llvm_bind`/`*_runtime` 各 4 份 | 未解决 |
 | A8 | 增量粒度 | 函数 check/IR 缓存已用；对象粒度固定模块级（ADR-0020）；`module_worker` 废参数链仍在 | 部分 |
@@ -455,14 +458,14 @@ eval 入口 **45**（表达式层 36 + 语句层 9）。
 
 | 编号 | 项 | 当前值 | 观察 |
 | --- | --- | ---: | --- |
-| N1 | `link` 模块行数 | 4,272 | 当前最大模块；下一次 Windows 链接功能前建议先拆分 |
-| N2 | `parse/parse_expr.yh` 文件行数 | 2,042 | 当前最大文件；表达式语法扩展前建议先拆文件 |
-| N3 | `compiler/README.md` 模块表 | 已同步 | 原建议把模块表纳入 `arch-check` 断言；该工具已删除，改为随代码演进人工重测 |
-| N4 | `ir` 增长速度 | 5,384 行 | 函数缓存/序列化扩展快；契约版本升级成本落在该模块 |
+| N1 | `link` 模块行数 | 4,845 | 当前第 4 大模块；下一次平台链接功能前建议先拆分 |
+| N2 | `parse/parse_expr.yh` 文件行数 | 517 | 2026-11-29 P1 已拆成 binary/ct/primary/struct 四个文件 |
+| N3 | `compiler/README.md` 模块表 | 指向 `just arch-report` | 不再硬编码逐文件清单；关键数字仍需人工同步 |
+| N4 | `ir` 增长速度 | 5,485 行 | 函数缓存/序列化扩展快；契约版本升级成本落在该模块 |
 
 ### 5.4 其他未解决项
 
-- `build/toml.yh`（604 行）与 `libs/toml` 两套 TOML 解析器并存；编译器侧尚未迁移。
+- `libs/toml` 与 `proj/toml.yh` 两套解析器并存；P3 已决定保留编译器专用实现（[ADR-0029](../adr/0029-yh清单解析器保留编译器专用实现.md)）。
 - `module_worker.yh` 的 `out_dir`/`ir_cache_salt` 是旧文件汇编路径的遗留参数。
 - 函数级 IR 缓存有三个前置契约（符号/type_map/locs 重绑定、语义依赖键、体键与
   源位置分离），实现中仍需逐项验收。
@@ -495,7 +498,7 @@ eval 入口 **45**（表达式层 36 + 语句层 9）。
 | P4 | 契约版本化 | 每个产物有 magic + 版本 + 兼容策略 |
 | P5 | 扩展用静态注册表，不做动态插件 | 新增目标/命令 = 加表项，不改内核分支 |
 | P6 | 一切可对照 | 每个切片有“改前/改后”字节、固定点、差分、负例 |
-| P7 | 一个关注点一个家 | 缓存进 `build/cache/`，项目模型进 `proj/`，命令进 `cmd/` |
+| P7 | 一个关注点一个家 | 缓存原语进 `cache/`，项目模型进 `proj/`，命令进 `cmd/`，构建编排进 `build/` |
 
 P5 是刻意克制：不引入通用插件框架、全仓库查询数据库或常驻守护进程。扩展点应是
 编译期确定的表，不是运行时加载的 `.so`——后者会破坏可重现构建、自举闭包与固定点。
@@ -513,28 +516,31 @@ L1 后端     backend（LLVM 描述）  link（工具链调用，缓存移出）
 L0 支撑     types（语言类型模型）  support（含诊断/目标身份）  table（语义存储）  token
 ```
 
-### 6.3 允许依赖矩阵（2026-11-08 快照，已无机器校验）
+### 6.3 允许依赖矩阵（2026-11-29 快照，`just arch-check` 校验）
 
 | 模块 | 允许依赖 |
 | --- | --- |
-| types / ir | 无 |
-| table | types, support, errors, token |
+| errors / types / ir | 无 |
 | support | types, errors |
-| token | support |
-| cache | hash, support, token |
-| lex | support, token |
-| proj | support, token |
-| comptime | table, types, support, errors, token |
-| ast | types, table, support, token, proj, comptime |
-| check | types, table, support, ir, token, cache, proj, ast, comptime |
-| builtin | types, table, support, check |
-| parse | types, table, support, ir, token, lex, proj, ast, comptime, check |
-| lower | types, table, support, ir, token, cache, proj, ast, check |
-| backend | support, ir |
-| link | support, proj, backend, hash |
-| build | support, ir, token, cache, lex, proj, ast, comptime, check, builtin, parse, lower, backend, link, hash, libs |
-| testkit | support, token, proj, ast, parse, link, build, libs |
-| main（cmd/yh） | 全部（入口唯一例外；唯一允许 libs/cli 的模块） |
+| token | support, errors |
+| table | types, support, errors |
+| cache | support, token, errors, hash, list |
+| lex | support, token, errors |
+| proj | support, token, errors, list |
+| comptime | table, support, token, errors |
+| ast | types, table, support, token, errors, proj, comptime |
+| check | types, table, support, token, errors, proj, ast, comptime, cache, ir |
+| builtin | types, table, support, check, errors |
+| parse | types, table, support, token, errors, proj, ast, comptime, check, ir, lex |
+| lower | types, table, support, token, errors, proj, ast, check, cache, ir |
+| backend | support, ir, errors |
+| link | support, proj, backend, errors, hash, os |
+| build | 上述下层 + cache, hash, list, os |
+| testkit | support, token, errors, proj, ast, parse, link, build, time |
+| main（cmd/yh） | build, check, lex, link, parse, proj, support, testkit, errors, cli, os |
+
+实测 110 条边、0 个环（2026-11-29）。新增边必须同时改
+`tools/arch-audit.py` 的 `ALLOWED` 与本表，并过 `just arch-check`。
 
 ### 6.3.1 历史快照：依赖实测与两条解锁链（2026-11-06；`gen` 已于 2026-11-07 删除）
 
@@ -611,8 +617,8 @@ TaskCtx 按所有者拆（SemaCtx→check / ParseCtx→parse / SourceCtx→suppo
 **与 ADR 的对应**：链 A = F4 + F3 剩余；链 B = GEN4。两者均已完成（2026-11-07），
 `gen` 已删除（模块数 19 → 18）；2026-11-09 `cmdline` 并入 `main` 后为 17；
 0.0.15 起拆出 `types`/`table`/`errors` 后为 20（模块清单见
-[模块职责-当前实现](yh-模块职责-当前实现.md)）。原句「当前 76 条依赖边」是
-2026-11-09 的实测值，之后新增的 import 未复测。
+[模块职责-当前实现](yh-模块职责-当前实现.md)）。2026-11-29 实测为
+20 模块 / 110 条边 / 0 环；依赖事实由 `just arch-report` 重新生成。
 
 现有 `import gen` 的边按符号实际归属 1:1 改写为 `import support`/`token`/
 `check`；除表中列出的边外不得新增。过渡期临时边
@@ -675,12 +681,13 @@ cache/
 
 ### 6.6 `proj/`：项目模型 + 扫描 + TOML + 产物路径
 
-迁移清单：`build/project.yh`、`project_index.yh`、`project_resolve.yh`、
-`project_link.yh`、`project_dir.<平台>.yh`×4、`toml.yh` → `proj/`。
+迁移状态（2026-11-29 P3）：`project.yh`、`project_resolve.yh`、`project_link.yh`、
+`project_dir.<平台>.yh`×4、`toml.yh` 已迁 `proj/`；`project_index.yh` 与
+`project_load.yh` 留在 `build`（需要 lex/parse/link，迁 `proj` 会成环）。
 
 - 前置校验：这批文件不得引用 `build` 其余符号；若有引用，先把被引符号下沉
   `proj` 或改经 `proj.ctx()` 传递。
-- `toml.yh` 与 `libs/toml` 二选一：先评估 `libs/toml` 对 `project.toml` 解析需求
+- `proj/toml.yh` 与 `libs/toml` 二选一：已由 ADR-0029 决定保留编译器专用实现；后续若 `libs/toml` 提供清单适配层再评估
   的覆盖度（含 `tools/link-closure.py` 生成节的容错读取）。能覆盖则删除编译器侧
   自研解析器；不能覆盖则保留并在本文记录差异清单。
 - 迁移后 `build/` 只剩流水线与缓存；`proj/` 职责 = 项目模型 + 源码扫描 + TOML +
@@ -1060,11 +1067,11 @@ F7  删除旧语义动作路径、固定点、滚种子
 
 | 阶段 | 内容 | 风险 | 前置 |
 | --- | --- | --- | --- |
-| A1 | `link/link_cache.yh`（1,647 行）迁 `cache/` + `build/`；`link` 回到纯工具链调用层 | 中：缓存键/接口变化，固定点注意 | 无 |
-| A2 | `build/project*.yh` + `toml.yh` 迁 `proj/`；评估删除自研 TOML | 中：需先校验 `pj_*` 符号引用 | A1 |
+| A1 | `link/link_cache.yh` 拆分（2026-11-29 已拆 `link_plan`/`tool_identity`）；迁 `cache/` 待评 | 中：缓存键/接口变化，固定点注意 | 无 |
+| A2 | 项目模型文件迁 `proj/`（已完成 project/link/resolve/toml/dir；index/load 留 build） | 中：需先校验 `pj_*` 符号引用 | A1 |
 | A3 | `gen` 按 GEN0–GEN4 拆到 `support`/`token`，语义归 `check`（`diag`/`target` 并入 `support`）；先 GEN1，再 GEN2/F5；GEN3/GEN4 收尾 | 高：全仓 import/状态改写 | A1/A2、前端 F0–F7 |
 | A4 | `ast` 快照独立（P5，候选） | 中 | A3 |
-| A5 | `testkit` 15 处（8 个符号）`build` 内部引用改走 `proj`/`link` 窄口 | 小 | A1/A2 |
+| A5 | `testkit` 直接 build 引用 15 → 8 处；`pj_bind/topo` 已改 `proj`，`pj_out_*` 下沉 support，`mb_build_modules` 合并 mkdir+调度，项目装载收成 `mb_test_open_*` 门面 | 小 | A1/A2 |
 | A6 | 平台 `TargetDesc` 描述符表 + 平台变体收敛 | 中 | A1–A3 |
 
 ### 9.2 阶段 B：前端契约重构（高成本，单独决策）
@@ -1095,11 +1102,11 @@ F7  删除旧语义动作路径、固定点、滚种子
 
 ### 9.5 立即可做（不改变语义）
 
-1. `parse_expr.yh` 文件级拆分（primary/postfix/binary），降低当前最大文件规模；
-2. `link` 文件级拆分（platform/link_driver/coff），降低当前最大模块规模；
-3. `compiler/README.md` 模块表改为实测数据，并随代码演进人工重测（原计划纳入 `arch-check` 断言，该工具已删除）；
-4. `testkit` 的 15 处（8 个符号）`mb_*`/`cmd_*` 引用改走 `proj`/`link` 窄口；
-5. 契约版本统一入口（至少 `yh version --contracts` 列出六处版本）。
+1. ~~15 个 >1000 行文件拆分~~（2026-11-29 P1 完成，见
+   [P1 记录](../01-finished/yh-架构降熵与规范化P1-2026-11-29.md)）；
+2. `testkit` 的 15 处（8 个符号）`mb_*`/`cmd_*` 引用改走 `proj`/`link` 窄口；
+3. 契约版本统一入口（至少 `yh version --contracts` 列出六处版本）；
+4. 逐模块清理未跨模块引用的 `pub`（2026-11-29 P2a 从 256 降到 34；P3 迁 proj 后为 35，剩余为 public 访问器类型与测试 API）。
 
 ### 9.6 风险
 
@@ -1111,7 +1118,7 @@ F7  删除旧语义动作路径、固定点、滚种子
 | 拆分导出面 | 跨模块搬家导致 `.s.i` 身份变化 | 同模块搬家比字节；跨模块改用固定点 + 全量语料等价，不把编译器自身 `.s.i` 当基准 |
 | 增量正确性 | 偶发陈旧对象 | 保守失效面 + 依赖矩阵测试 + 负例 |
 | 平台扩张 | 某平台只有“能编译”没有“能自举” | 每平台四格验收（构建/运行/自举/性能） |
-| 文档漂移 | README/注释与实现不符 | 随切片更新 + 评审（原 `arch-check` 断言已随工具删除） |
+| 文档漂移 | README/注释与实现不符 | 随切片更新 + `arch-report` 对照 + 评审 |
 
 ### 9.7 项目布局与依赖查找（候选，未实施）
 
@@ -1123,7 +1130,7 @@ F7  删除旧语义动作路径、固定点、滚种子
 2. **解除 64 条依赖快照上限**：`load_project` 用栈上定长数组静默截断；改为
    堆快照，并补 >64 条依赖的生成式用例。
 3. **`path` 可省略**：`b = {}` 时按 `../<键>` → `<键>` 搜索兄弟目录；需改
-   `build/toml.yh` 的空表诊断与 `project_index` 装载循环。
+   `proj/toml.yh` 的空表诊断与 `project_index` 装载循环。
 4. **非传递依赖的智能诊断**：导入未命中时遍历直接依赖的 deps，命中则提示“在
    依赖 b 的依赖 c 中，请声明 c”；导入语义保持非传递。
 5. **workspace 根清单（后置）**：`workspace.toml` 的 `members` + 名字→路径推导；
@@ -1133,30 +1140,34 @@ F7  删除旧语义动作路径、固定点、滚种子
 
 ## 10. 架构守护
 
-### 10.1 原有 `arch-check`（已删除）
+### 10.1 现行架构守卫（2026-11-29 起）
 
-`tools/arch-check.py` 曾在 `just test` 里检查三件事：
+`tools/arch-audit.py` 是唯一的架构事实来源；`just arch-report` 输出 Markdown，
+`just arch-check` 按预算判定，已接入 `just test`。自测在
+`tests/tools/arch-audit/check.py`。检查项：
 
-1. **依赖矩阵**：模块间 import 必须在 `ALLOWED` 内，且无环；
-2. **状态/资源预算**：模块级可变全局、`gen.G()` 读点、未判空 `malloc`、未接线
-   `pub fn`、容量安全追加点，只减不增；
-3. **报告**：依赖边与状态读数一览，便于 release 记录跟踪趋势。
+1. **依赖矩阵**：模块间 import 必须在 `ALLOWED` 内，且无环、无未知导入；
+2. **目录归位**：除 `main` 外，模块文件必须在 `compiler/<module>/`；
+3. **模块集合**：新增/删除模块必须同步 `EXPECTED_MODULES`、本文与
+   [模块职责](yh-模块职责-当前实现.md)；
+4. **只减不增预算**：逐模块未跨模块引用的 `pub`、模块级 `let`、超过 1000 行的
+   文件（`LARGE_FILE_LINES`）；
+5. **报告**：规模、依赖边、导出债清单与预算余量，供 release 记录与 Agent 分工。
 
-代码行数从来不在它里检查（规模由 `just code-stats` 单独报告）。**2026-11-09 删除**：
-上述约束不再自动校验，本节保留作为评审清单；要恢复机器校验需重新实现并把自测
-（原 `tests/tools/arch-check/check.py`）一起接回 `just test`。
+代码行数仍由 `just code-stats` 单独报告；大文件预算只是防止继续膨胀，不是
+“行数门禁”。历史 `arch-check`（2026-11-09 删除）曾覆盖 `gen.G()`/未判空分配/
+未接线 `pub fn` 等资源预算，这些尚未恢复；需要时按同一工具扩展。
 
-### 10.2 建议新增的断言
+### 10.2 下一步可加的断言
 
 | 断言 | 目的 |
 | --- | --- |
-| `compiler/README.md` 模块表与实测一致（原 `arch-check` 已删除） | 终结 README 漂移（N3） |
-| 目录职责表与 `compiler/` 实际模块集合一致 | 新增/删除模块必须同步本文 |
 | 缓存键在 `cache/`、提交在 `build/` | 防止第四套缓存出现 |
 | `testkit` 不得新增对 `build` 内部符号的引用 | 守住 A6 |
-| 契约版本统一注册表 | 让 `yh version --contracts` 可核对 |
+| 契约版本统一注册表 | `yh version --contracts` 可核对；版本号三处一致由 `just version-check` 守住 |
 | 平台变体文件数量与目标数匹配 | 防止第 5 份复制悄悄出现 |
-| Markdown 链接检查 | 防止合并/删除文档后留下死链 |
+| Markdown 链接检查 | 已实现：`just docs-check`（当前文档） |
+| `compiler/README.md` 的关键数字与 `arch-report` 一致 | 终结 README 漂移（N3） |
 
 ### 10.3 健康度指标
 
@@ -1164,12 +1175,11 @@ F7  删除旧语义动作路径、固定点、滚种子
 
 | 指标 | 采集方式 | 期望 |
 | --- | --- | --- |
-| 依赖环数 / 越界边数 | `rg '^import '` 人工核对（原 `arch-check`） | 0 / 0 |
-| 模块/文件规模、单文件/函数最大行数 | `just code-stats`（仅报告，不作门禁） | 趋势可追踪 |
-| 单模块 `pub fn` 数 | `grep -c '^pub fn '` | 稳定；新增需说明消费者 |
-| 模块级可变 `let` 数 / `G()` 点 | `grep` | 下降 |
-| 无界拼接点 / 未判空分配 / 未接线 `pub` | 静态扫描 | 0 / 0 / 0 |
-| 契约版本覆盖率 | 产物清单核对 | 100% |
+| 依赖环数 / 越界边数 | `just arch-check` | 0 / 0 |
+| 模块/文件规模、单文件最大行数 | `just arch-report` | 趋势可追踪 |
+| 未跨模块引用的 `pub` | `just arch-report`（预算表） | 下降 |
+| 模块级可变 `let` | `just arch-report`（预算表） | 下降 |
+| 契约版本覆盖率 | `yh version --contracts` + 产物清单 | 100% |
 | 增量命中率 / 单函数时间 / 冷编时间 | 性能脚本 | 上升 / 下降 |
 | 新增平台改动面 | `git diff` 模块数 | ≤3 |
 | 文档与实现差异项 | 人工清单 + 链接检查 | 0 |
@@ -1258,16 +1268,17 @@ F7  删除旧语义动作路径、固定点、滚种子
 ## 附录 B：测量与复现
 
 ```bash
-# 模块/文件/依赖边（行数见 just code-stats）；原 `python3 tools/arch-check.py`
-# 已于 2026-11-09 删除，依赖边用下面两条人工核对
+# 架构事实（模块/文件/依赖边/导出债/全局 let/大文件）与预算
+just arch-report
+just arch-check
 
-# 模块规模
+# 行级统计（代码/注释/空白）
 just code-stats
 
-# 依赖边（无环核对）
+# 依赖边人工复核（arch-report 已按模块列出）
 rg -n '^import ' compiler --glob '*.yh'
 
-# 模块级可变 let / pub fn / G() 读点
+# 单模块读数
 rg -c '^let ' compiler/<module>
 rg -c '^pub fn ' compiler/<module>
 rg -o 'gen\.G\(\)' compiler | wc -l

@@ -1,0 +1,113 @@
+module support
+import errors
+
+// ============================================================================
+// source.yh —— support 模块的 source 实现
+//
+// 2026-11-29 从 support/api.yh 按主题拆出；上下文结构、全局状态与公开面
+// 仍在 api.yh，本文件只放实现函数。
+// ============================================================================
+
+// src_ctx：源文件上下文窄口；返回单例中的 src 指针。
+pub fn src_ctx() *SourceCtx {
+    return &g_support.src
+}
+
+// set_source_path：把当前文件路径复制进任务私有可扩容缓冲，避免可扩容
+// 字符串池搬迁后 path 悬空。成功返回 0；路径为空/分配失败返回 -1。
+pub fn set_source_path(path *char) int {
+    if (path == 0) {
+        return errors.fail("源文件路径为空")
+    }
+    let n int = 0
+    for path[n] != 0 {
+        n += 1
+    }
+    let buf *u8 = task_buf_reserve(&src_ctx().path_buf, &src_ctx().path_buf_cap, n + 1)
+    if (buf == 0) {
+        return errors.fail("路径快照缓冲分配失败")
+    }
+    let i int = 0
+    for i < n {
+        buf[i] = path[i].to_type(u8)
+        i += 1
+    }
+    buf[n] = 0
+    src_ctx().path = buf.to_type(*char)
+    return 0
+}
+
+// read_source：读取完整源文件到 SourceCtx.data/length。
+// 流程：open（O_RDONLY=0）→ 循环 read 到倍增缓冲（0 即 EOF，负数错误）→
+// close。缓冲初始 64 KiB，每次翻倍并整体拷贝；NUL 字节按普通字节保留。
+// 成功返回 0；任何一步失败释放资源、输出诊断并返回 -1。
+pub fn read_source(path *char) int {
+    let fd int = open(path, 0)
+    if (fd < 0) {
+        return errors.fail_path("无法打开文件: ", path)
+    }
+    let cap int = 65536
+    let data *u8 = malloc(cap.to_type(u64)).to_type(*u8)
+    if (data == 0) {
+        close(fd)
+        return errors.fail("内存分配失败")
+    }
+    let blen int = 0
+    for 1 {
+        // 保证至少 64 KiB 余量再读（read 一次最多取 64 KiB）
+        if (cap - blen < 65536) {
+            let ncap int = cap * 2
+            let nd *u8 = malloc(ncap.to_type(u64)).to_type(*u8)
+            if (nd == 0) {
+                free(data)
+                close(fd)
+                return errors.fail("内存分配失败")
+            }
+            memcpy(nd, data, blen.to_type(u64))
+            free(data)
+            data = nd
+            cap = ncap
+        }
+        let n i64 = read(fd, data + blen, (cap - blen).to_type(u64))
+        if (n < 0) {
+            free(data)
+            close(fd)
+            return errors.fail_path("读取失败: ", path)
+        }
+        if (n == 0) {
+            break
+        }
+        blen += n.to_type(int)
+    }
+    close(fd)
+    src_ctx().data = data
+    src_ctx().length = blen
+    // 源码与路径成对登记：片段渲染前会核对路径槽是否仍是同一条路径
+    errors.bind_source_path(src_ctx().path)
+    return 0
+}
+
+// mod_file_binding / mod_ns_lookup / mod_import_find 已迁到 proj（ADR-0024）。
+
+// data_str_add：登记字符串字面量的数据标签与原样字节，返回非零表示表满或分配失败。
+// 字节 intern 进名字池（np_data），消费侧（ct_pool_adopt_label）按同一个池取字节。
+
+// data_str_add_pool：直接登记已经位于名字池中的字节，不把池偏移误当源文件偏移。
+
+// data_str_add_body：登记不含首尾引号的字符串体；quoted=2 让解码器仍处理
+// 转义，但不剥引号。插值字面文本/说明符使用该模式直接引用源码区间。
+
+pub fn session_reset() void {
+    // 诊断槽位登记一次：errors 在调用时刻读本字段，直写换源也可见。
+    errors.set_path_slot(&g_support.src.path)
+    errors.set_source_slot(&g_support.src.data, &g_support.src.length)
+    session().active_file = -1
+    fc().c_expect_tid = -1
+    fc().c_expr_first = -1
+    fc().c_pending_lparen = -1
+    fc().c_ct_diag_first = -1
+    data_label_reset()
+    fc().c_ct_target_ctx = 0
+    fc().c_ct_diag_stmt = 0
+    msym().off = -1
+}

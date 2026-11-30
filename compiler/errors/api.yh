@@ -39,48 +39,39 @@ pub struct DiagCtx {
     color int // 1 = 允许 ANSI 颜色（由驱动按 TTY/环境变量决定）
 }
 
-// g_diag：进程内唯一诊断状态（零初始化即全部默认值：富格式、无颜色）。
-let g_diag DiagCtx
+// ErrState：errors 模块的全部进程级状态，单例 g_err 持有。
+// diag 是开关/计数；path/src 槽位借用持有方字段，不拥有；src_path 是
+// bind_source_path 写的路径快照；version 是 ICE 用的编译器版本文本。
+struct ErrState {
+    diag DiagCtx
+    path_slot **char
+    src_data_slot **u8
+    src_len_slot *int
+    src_path [512]u8
+    src_path_n int
+    version *char
+}
 
-// g_path_slot：当前源文件路径字段的地址（槽位，借用不拥有）。
-// 登记一次后，带位置的诊断在调用时刻读 *g_path_slot：无论持有方经
-// set_source_path 还是直写路径字段（comptime 展开换源等），都自动可见，
-// 避免快照在字段改写/缓冲搬迁后过期或悬空。
-let g_path_slot **char
-
-// g_src_data_slot / g_src_len_slot：当前源码字节与长度的字段地址（槽位）。
-// 与 g_path_slot 同构：read_source 会整体换指针、模块 worker 的
-// mb_restore_front_file 会切文件快照，读槽位自动跟随，不会悬空。
-// 未登记（如内置/生成源码）时为 0，诊断退化为单行头。
-let g_src_data_slot **u8
-
-let g_src_len_slot *int
-
-// g_src_path / g_src_path_n：当前源码所属路径的副本与长度（bind_source_path 写）。
-let g_src_path [512]u8
-
-let g_src_path_n int
-
-// g_version：编译器版本文本（ICE 行用；0 = 未知）。由驱动入口登记一次。
-let g_version *char
+// g_err：进程内唯一诊断状态（零初始化即全部默认值：富格式、无颜色）。
+let g_err ErrState
 
 // diag：诊断上下文窄口；返回进程单例指针。
 pub fn diag() *DiagCtx {
-    return &g_diag
+    return &g_err.diag
 }
 
 // set_path_slot：登记存放当前源文件路径的字段地址（如 &ctx.path）。
 // slot 必须是进程内稳定存储（单例字段），在首次带位置诊断前由会话初始化
 // 登记一次；本函数不判空、不分配，不拷贝路径本身。
 pub fn set_path_slot(slot **char) void {
-    g_path_slot = slot
+    g_err.path_slot = slot
 }
 
 // set_source_slot：登记当前源码字节与长度的字段地址（&src.data、&src.length）。
 // 与 set_path_slot 成对调用；槽位借用不拥有，源码换指针后自动跟随。
 pub fn set_source_slot(data **u8, len *int) void {
-    g_src_data_slot = data
-    g_src_len_slot = len
+    g_err.src_data_slot = data
+    g_err.src_len_slot = len
 }
 
 // bind_source_path：登记「当前源码属于哪个路径」，最多保存 511 字节。
@@ -91,22 +82,22 @@ pub fn set_source_slot(data **u8, len *int) void {
 pub fn bind_source_path(path *char) void {
     let n int = 0
     for n < SRC_PATH_MAX - 1 && path != 0 && path[n] != 0 {
-        g_src_path[n] = path[n].to_type(u8)
+        g_err.src_path[n] = path[n].to_type(u8)
         n += 1
     }
-    g_src_path[n] = 0
-    g_src_path_n = n
+    g_err.src_path[n] = 0
+    g_err.src_path_n = n
 }
 
 // source_path_matches：路径槽的当前值是否与 bind_source_path 登记的一致。
 fn source_path_matches() int {
-    if (g_src_path_n <= 0 || g_path_slot == 0) { return 0 }
-    let path *char = *g_path_slot
+    if (g_err.src_path_n <= 0 || g_err.path_slot == 0) { return 0 }
+    let path *char = *g_err.path_slot
     if (path == 0) { return 0 }
     let i int = 0
-    for i < g_src_path_n {
+    for i < g_err.src_path_n {
         if (path[i] == 0) { return 0 }
-        if (path[i].to_type(u8) != g_src_path[i]) { return 0 }
+        if (path[i].to_type(u8) != g_err.src_path[i]) { return 0 }
         i += 1
     }
     return (path[i] == 0).to_type(int)
@@ -116,18 +107,18 @@ fn source_path_matches() int {
 // 由驱动入口按 YH_DIAG_PLAIN 环境变量设置一次，也可被 CT 来源映射
 // （path 与源码不同源）临时打开；0 恢复默认富格式。
 pub fn set_plain(on int) void {
-    g_diag.plain = on
+    g_err.diag.plain = on
 }
 
 // set_color：开关 ANSI 颜色（1 = 开）。判定在驱动入口完成（YH_DIAG_COLOR
 // 覆盖 > NO_COLOR > isatty(2)），errors 只负责按位着色。
 pub fn set_color(on int) void {
-    g_diag.color = on
+    g_err.diag.color = on
 }
 
 // set_version：登记版本文本，供 ICE 行使用（不拷贝，借用调用方常量的存储）。
 pub fn set_version(text *char) void {
-    g_version = text
+    g_err.version = text
 }
 
 // fail：报告一条不带位置的编译器级错误（打开失败、内存不足等），返回 -1。
@@ -159,8 +150,8 @@ fn fmt_ice(buf *u8, cap int, msg *char) int {
     n = append_str_cap(buf, cap, n, "yh: 内部错误: ")
     n = append_str_cap(buf, cap, n, msg)
     n = append_str_cap(buf, cap, n, "（版本 ")
-    if (g_version != 0) {
-        n = append_str_cap(buf, cap, n, g_version)
+    if (g_err.version != 0) {
+        n = append_str_cap(buf, cap, n, g_err.version)
     } else {
         n = append_str_cap(buf, cap, n, "未知")
     }
@@ -223,15 +214,6 @@ pub fn err_path_pos(path *char, line int, col int, msg *char) int {
     return -1
 }
 
-// err_path：只有路径、没有行列的错误（项目清单根等），语义同 err_path_pos。
-pub fn err_path(path *char, msg *char) int {
-    return err_path_pos(path, 0, 0, msg)
-}
-
-// err_span：报告一条带位置与跨度的错误，计一次错误并返回 -1。
-// line/col 是 1 基行列（col 为字节列），width 是同一行内的源字节数
-// （<=0 视为 1）；片段下划线按 width 覆盖的显示宽度画出。
-// 推测解析期间静默：不打印、不计数，仅以返回值示意失败。
 pub fn err_span(line int, col int, width int, msg *char) int {
     return err_emit(0, line, col, width, msg, 0)
 }
@@ -242,19 +224,6 @@ pub fn err_span_note(line int, col int, width int, msg *char, note *char) int {
     return err_emit(0, line, col, width, msg, note)
 }
 
-// warn_span：报告一条带位置与跨度的警告，不增加错误数。
-// 推测解析期间静默并返回 0；返回 0 成功、-1 表示写 stderr 失败。
-pub fn warn_span(line int, col int, width int, msg *char) int {
-    return err_emit(1, line, col, width, msg, 0)
-}
-
-// warn_span_note：同 warn_span，另带一条说明行。
-pub fn warn_span_note(line int, col int, width int, msg *char, note *char) int {
-    return err_emit(1, line, col, width, msg, note)
-}
-
-// err_emit：错误/警告的统一出口：渲染整块并一次写完。
-// is_warn=0 计一次错误并返回 -1；is_warn=1 不计数，返回写入结果。
 fn err_emit(is_warn int, line int, col int, width int, msg *char, note *char) int {
     if (diag().spec > 0) {
         if (is_warn != 0) { return 0 }
@@ -272,6 +241,12 @@ fn err_emit(is_warn int, line int, col int, width int, msg *char, note *char) in
 // 兼容层：老调用点不改也立即获得源码片段，语义同 err_span。
 pub fn err_lc(line int, col int, msg *char) int {
     return err_span(line, col, 1, msg)
+}
+
+// warn_span：报告一条带位置与跨度的警告，不增加错误数。
+// 推测解析期间静默并返回 0；返回 0 成功、-1 表示写 stderr 失败。
+fn warn_span(line int, col int, width int, msg *char) int {
+    return err_emit(1, line, col, width, msg, 0)
 }
 
 // warn_lc：报告一条带位置的警告（跨度按 1 字节）；语义同 warn_span。

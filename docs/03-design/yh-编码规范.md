@@ -1,6 +1,6 @@
 # yh 编码规范
 
-修改时间：2026-11-06
+修改时间：2026-11-29
 
 状态：**生效**。适用于本仓库全部 `.yh` 源码（`compiler/`、`libs/`、`tests/`、
 `examples/`）与用 yh 写的新项目。
@@ -298,6 +298,11 @@ pub fn buf_write(b *Buf, text *char) int {
 
 - **[强制] 一个文件一个主题，500–1000 行。** 超了就按职责拆（数据 / 算法 /
   输出各一份），不按行数硬切；小于 200 行的碎文件合并到同主题文件。
+- **[强制] 目录名 = 模块名**：`compiler/<module>/`；唯一例外是 `main` 放在
+  `compiler/cmd/yh/`。新增模块要同步 `tools/arch-audit.py` 的 `EXPECTED_MODULES`、
+  `ALLOWED` 与 `docs/03-design/yh-架构设计.md` §3.1，并让 `just arch-check` 通过。
+- **[强制] 不新增超过 1000 行的文件**；2026-11-29 P1 后已没有超大文件，
+  `tools/arch-audit.py` 的 `LARGE_FILE_LINES` 保持为空，新增即失败。
 - **[强制] 文件头说明块**（`module` 与 `import` 之后）：
 
 ```yh
@@ -416,6 +421,7 @@ pub fn buf_write(b *Buf, text *char) int {
 - [ ] 每条提前返回路径都释放了资源。
 - [ ] 没有新增未判空的 `malloc`、没有不校验容量的写入。
 - [ ] 没有新增 `goto`、`while`、尾分号、tab、行首运算符续行。
+- [ ] `just arch-check` 通过（依赖环/越界边/目录归位/pub、let、大文件预算）。
 - [ ] 计划记入 `docs/todo.md`，完成后记入 `docs/finish.md`（临时产物只在 `tmp/`）。
 
 ## 附录 A：规则来源

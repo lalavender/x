@@ -1,0 +1,690 @@
+module comptime
+import errors
+import table
+import token
+
+// ============================================================================
+// ct_ir_stmt.yh —— CT IR 的 stmt 执行层
+//
+// 2026-11-29 从 comptime/ct_ir.yh 按完整函数边界拆出；frame/pool 状态与
+// 入口仍在 ct_ir.yh，函数可跨文件前向调用。
+// ============================================================================
+
+// ct_ir_assign_op：把复合赋值符映射到对应的二元运算符。
+fn ct_ir_assign_op(op int) int {
+    if (op == token.TK_PLUSEQ) { return token.TK_PLUS }
+    if (op == token.TK_MINUSEQ) { return token.TK_MINUS }
+    if (op == token.TK_STAREQ) { return token.TK_STAR }
+    if (op == token.TK_SLASHEQ) { return token.TK_SLASH }
+    if (op == token.TK_PERCENTEQ) { return token.TK_PERCENT }
+    if (op == token.TK_AMPEQ) { return token.TK_AMP }
+    if (op == token.TK_PIPEEQ) { return token.TK_PIPE }
+    if (op == token.TK_CARETEQ) { return token.TK_CARET }
+    if (op == token.TK_LSHIFTEQ) { return token.TK_LSHIFT }
+    if (op == token.TK_RSHIFTEQ) { return token.TK_RSHIFT }
+    return 0
+}
+
+// ct_ir_exec_diag：执行一条 typed 诊断语句，读取已捕获条件和函数源快照消息。
+fn ct_ir_exec_diag(frame *CtFrame, stmt_id int, stmt CtStmt) int {
+    let kind int = stmt.op
+    let relative int = stmt.first - frame.target.body_token_first
+    let after int = stmt.after - frame.target.body_token_first
+    if (kind != CT_DIAG_ASSERT && kind != CT_DIAG_ERROR
+        && kind != CT_DIAG_WARN) {
+        return ct_err("编译期 typed IR 诊断类别无效")
+    }
+    if (relative < 0 || after <= relative || after > frame.target.body_n
+        || frame.target.body[relative].kind != token.TK_DOLLAR) {
+        return ct_err("内部错误：编译期诊断源码范围无效")
+    }
+    let value i64 = 0
+    if (kind == CT_DIAG_ASSERT) {
+        let cond_id int = ct_ir_expr_edge(stmt_id, 0)
+        let condition CtValue
+        if (cond_id < 0) { return ct_err("内部错误：编译期 $assert 缺少条件表达式") }
+        if (ct_ir_eval_expr(frame, cond_id, &condition) != 0) {
+            return -1
+        }
+        if (condition.type_id != CT_TY_BOOL) {
+            return ct_err("编译期函数中的 $assert 条件必须是 bool")
+        }
+        value = condition.value
+    }
+    let msg_start int = -1
+    let msg_len int = 0
+    let ti int = relative
+    for ti < after {
+        if (frame.target.body[ti].kind == token.TOK_STRING) {
+            msg_start = frame.target.body[ti].start
+            msg_len = frame.target.body[ti].len
+            break
+        }
+        ti += 1
+    }
+    if (kind != CT_DIAG_ASSERT && msg_start < 0) {
+        return ct_err("内部错误：编译期诊断缺少消息字符串")
+    }
+    let dollar CtToken = frame.target.body[relative]
+    return ct_diag_emit_source(kind, value, dollar.line, dollar.col,
+        frame.target.src, msg_start, msg_len, frame.target.src_path,
+        frame.target.src_line_bias)
+}
+
+// ct_ir_exec_if：按本次调用帧的条件值执行 typed `$if` 的单个分支。
+fn ct_ir_exec_if(frame *CtFrame, stmt_id int, stmt CtStmt,
+    out *CtValue, flow *int) int {
+    let cond_id int = ct_ir_expr_edge(stmt_id, 0)
+    let condition CtValue
+    if (cond_id < 0 || ct_ir_eval_expr(frame, cond_id, &condition) != 0) { return -1 }
+    let branch int = stmt.first_child
+    if (condition.value == 0 && branch >= 0) {
+        branch = g_ct_model.ir_stmts[branch].next_sibling
+    }
+    if (branch >= 0) { return ct_ir_exec_stmt(frame, branch, out, flow) }
+    return 0
+}
+
+// ct_ir_exec_typed_for：执行准备期捕获的 typed 区间循环。
+// 每次调用先求值并校验边界，再按 [lo, hi) 更新只读 i32 槽；空范围直接结束。
+// 每轮扣共享执行预算并执行循环体，return 向外传播，break 结束本循环，continue 进入下一轮。
+fn ct_ir_exec_typed_for(frame *CtFrame, stmt_id int, stmt CtStmt,
+    out *CtValue, flow *int) int {
+    let lo_id int = ct_ir_expr_edge(stmt_id, 0)
+    let hi_id int = ct_ir_expr_edge(stmt_id, 1)
+    let lo CtValue
+    let hi CtValue
+    if (lo_id < 0 || hi_id < 0
+        || ct_ir_eval_expr(frame, lo_id, &lo) != 0
+        || ct_ir_eval_expr(frame, hi_id, &hi) != 0) { return -1 }
+    if (ct_ty_is_integer(lo.type_id) == 0 || ct_ty_is_integer(hi.type_id) == 0
+        || ct_can_assign(CT_TY_I32, lo.type_id, lo.is_lit,
+            lo.value, lo.lit_big) != 0
+        || ct_can_assign(CT_TY_I32, hi.type_id, hi.is_lit,
+            hi.value, hi.lit_big) != 0) {
+        return ct_err("编译期 typed $for 区间边界必须可赋给 i32")
+    }
+    let binding_id int = stmt.first_binding
+    if (binding_id < frame.target.ir_binding_first
+        || binding_id >= frame.target.ir_binding_after) {
+        return ct_err("内部错误：编译期 typed $for 缺少循环绑定")
+    }
+    let binding CtBinding = g_ct_model.ir_bindings[binding_id]
+    if (binding.id < 0 || binding.id >= frame.local_n
+        || binding.sym_type_id != CT_TY_I32
+        || binding.sym_kind != CT_SYM_CONST) {
+        return ct_err("内部错误：编译期 typed $for 循环绑定无效")
+    }
+    let body int = stmt.first_child
+    if (body < 0) { return ct_err("编译期 typed $for 缺少循环体") }
+    let value i64 = lo.value
+    let end i64 = hi.value
+    let iterations int = 0
+    for value < end {
+        if (iterations >= 1024) {
+            return ct_err("单个编译期 typed $for 区间超过 1024 次")
+        }
+        if (ct_ir_tick() != 0) { return -1 }
+        frame.locals[binding.id].type_id = CT_TY_I32
+        frame.locals[binding.id].value = value
+        frame.locals[binding.id].is_lit = 0
+        frame.locals[binding.id].lit_big = 0
+        let loop_flow int = 0
+        if (ct_ir_exec_stmt(frame, body, out, &loop_flow) != 0) { return -1 }
+        if (loop_flow == 1) { *flow = 1; return 0 }
+        if (loop_flow == 2) { return 0 }
+        value += 1
+        iterations += 1
+    }
+    return 0
+}
+
+// ct_ir_exec_switch：运行 parser 已检查的整数 switch typed AST。
+// 逐个比较 case 常量，只运行首个匹配块；没有匹配时选 default，否则继续后续语句。
+// switch 不捕获 break/continue/return，让现有循环和函数帧按源语言规则处理 flow。
+fn ct_ir_exec_switch(frame *CtFrame, stmt_id int, stmt CtStmt,
+    out *CtValue, flow *int) int {
+    let control_id int = ct_ir_expr_edge(stmt_id, 0)
+    let control CtValue
+    if (control_id < 0 || ct_ir_eval_expr(frame, control_id, &control) != 0) {
+        return -1
+    }
+    if (ct_ty_is_integer(control.type_id) == 0) {
+        return ct_err("编译期 switch 控制值必须是整数")
+    }
+    let default_body int = -1
+    let selected_body int = -1
+    let case_id int = stmt.first_child
+    for case_id >= 0 {
+        if (case_id < frame.target.ir_stmt_first
+            || case_id >= frame.target.ir_stmt_after) {
+            return ct_err("内部错误：编译期 switch case 越出函数 IR")
+        }
+        let case_stmt CtStmt = g_ct_model.ir_stmts[case_id]
+        if (case_stmt.kind != 14) {
+            return ct_err("内部错误：编译期 switch 子节点不是 case")
+        }
+        let body int = case_stmt.first_child
+        if (body >= 0 && (body < frame.target.ir_stmt_first
+            || body >= frame.target.ir_stmt_after
+            || g_ct_model.ir_stmts[body].kind != 1)) {
+            return ct_err("内部错误：编译期 switch case 缺少语句块")
+        }
+        if (case_stmt.op == token.TK_DEFAULT) {
+            if (default_body < 0) { default_body = body }
+        } else if (case_stmt.op == token.TK_CASE) {
+            let edge int = case_stmt.first_expr
+            for edge >= 0 {
+                if (edge >= frame.target.ir_edge_after
+                    || g_ct_model.ir_edges[edge].expr_id < frame.target.ir_expr_first
+                    || g_ct_model.ir_edges[edge].expr_id >= frame.target.ir_expr_after) {
+                    return ct_err("内部错误：编译期 switch case 值引用越界")
+                }
+                let value CtValue
+                if (ct_ir_eval_expr(frame, g_ct_model.ir_edges[edge].expr_id, &value) != 0) {
+                    return -1
+                }
+                if (ct_ty_is_integer(value.type_id) == 0) {
+                    return ct_err("编译期 switch case 值必须是整数")
+                }
+                if (control.value == value.value) {
+                    selected_body = body
+                    break
+                }
+                edge = g_ct_model.ir_edges[edge].next
+            }
+            if (selected_body >= 0) { break }
+        } else {
+            return ct_err("内部错误：编译期 switch case 类别无效")
+        }
+        case_id = case_stmt.next_sibling
+    }
+    if (selected_body < 0) { selected_body = default_body }
+    if (selected_body < 0) { return 0 }
+    return ct_ir_exec_stmt(frame, selected_body, out, flow)
+}
+
+// ct_ir_exec_forin_range：执行按整数半开区间迭代的普通 for-in。
+// 首条稳定绑定是元素值，若有第二条绑定则是从零开始的区间下标；空范围不进循环。
+fn ct_ir_exec_forin_range(frame *CtFrame, stmt_id int, stmt CtStmt,
+    out *CtValue, flow *int) int {
+    let lo_id int = ct_ir_expr_edge(stmt_id, 0)
+    let hi_id int = ct_ir_expr_edge(stmt_id, 1)
+    let lo CtValue
+    let hi CtValue
+    if (lo_id < 0 || hi_id < 0
+        || ct_ir_eval_expr(frame, lo_id, &lo) != 0
+        || ct_ir_eval_expr(frame, hi_id, &hi) != 0) { return -1 }
+    if (ct_ty_is_integer(lo.type_id) == 0 || ct_ty_is_integer(hi.type_id) == 0
+        || ct_can_assign(CT_TY_I32, lo.type_id, lo.is_lit,
+            lo.value, lo.lit_big) != 0
+        || ct_can_assign(CT_TY_I32, hi.type_id, hi.is_lit,
+            hi.value, hi.lit_big) != 0) {
+        return ct_err("编译期 for-in 区间边界必须可赋给 i32")
+    }
+    let elem_id int = stmt.first_binding
+    if (elem_id < frame.target.ir_binding_first
+        || elem_id >= frame.target.ir_binding_after) {
+        return ct_err("内部错误：编译期 for-in 缺少元素绑定")
+    }
+    let elem CtBinding = g_ct_model.ir_bindings[elem_id]
+    if (elem.id < 0 || elem.id >= frame.local_n
+        || elem.sym_type_id != CT_TY_I32 || elem.sym_kind != CT_SYM_VAR) {
+        return ct_err("内部错误：编译期 for-in 元素绑定无效")
+    }
+    let index_id int = elem.next
+    if (index_id >= frame.target.ir_binding_after) {
+        return ct_err("内部错误：编译期 for-in 下标绑定越界")
+    }
+    if (index_id >= 0) {
+        let index CtBinding = g_ct_model.ir_bindings[index_id]
+        if (index.next >= 0 || index.id < 0 || index.id >= frame.local_n
+            || index.sym_type_id != CT_TY_I32 || index.sym_kind != CT_SYM_VAR) {
+            return ct_err("内部错误：编译期 for-in 下标绑定无效")
+        }
+    }
+    let body int = stmt.first_child
+    if (body < 0) { return ct_err("编译期 for-in 缺少循环体") }
+    let value i64 = table.sem_fold_norm(CT_TY_I32, lo.value)
+    let end i64 = table.sem_fold_norm(CT_TY_I32, hi.value)
+    let ordinal i64 = 0
+    for value < end {
+        if (ct_ir_tick() != 0) { return -1 }
+        frame.locals[elem.id].type_id = CT_TY_I32
+        frame.locals[elem.id].value = value
+        frame.locals[elem.id].is_lit = 0
+        frame.locals[elem.id].lit_big = 0
+        if (index_id >= 0) {
+            let index CtBinding = g_ct_model.ir_bindings[index_id]
+            frame.locals[index.id].type_id = CT_TY_I32
+            frame.locals[index.id].value = ordinal
+            frame.locals[index.id].is_lit = 0
+            frame.locals[index.id].lit_big = 0
+        }
+        let loop_flow int = 0
+        if (ct_ir_exec_stmt(frame, body, out, &loop_flow) != 0) { return -1 }
+        if (loop_flow == 1) { *flow = 1; return 0 }
+        if (loop_flow == 2) { return 0 }
+        value += 1
+        ordinal += 1
+    }
+    return 0
+}
+
+// ct_ir_exec_forin_aggregate：按数组/切片的 typed 元素序列执行普通 for-in。
+// 绑定链首行为元素值，第二行为可选的零起始下标；每次迭代都重新写入绑定槽。
+fn ct_ir_exec_forin_aggregate(frame *CtFrame, stmt_id int, stmt CtStmt,
+    out *CtValue, flow *int) int {
+    let expr_id int = ct_ir_expr_edge(stmt_id, 0)
+    let iterable CtValue
+    if (expr_id < 0 || ct_ir_eval_expr(frame, expr_id, &iterable) != 0) { return -1 }
+    if (iterable.type_id < 0 || iterable.type_id >= ct_types_bound()) {
+        return ct_err("编译期 for-in 迭代值缺少类型")
+    }
+    let kind int = ct_type_row(iterable.type_id).kind
+    if (kind != CT_TY_ARRAY && kind != CT_TY_SLICE) {
+        return ct_err("编译期 for-in 需要数组、切片或整数区间")
+    }
+    let aggregate *CtAggregate = iterable.value.to_type(u64).to_type(*CtAggregate)
+    if (aggregate == 0 || aggregate.count < 0 || aggregate.count > 100000
+        || aggregate.elem_type != ct_type_row(iterable.type_id).elem) {
+        return ct_err("内部错误：编译期数组/切片存储无效")
+    }
+    let elem_id int = stmt.first_binding
+    if (elem_id < frame.target.ir_binding_first
+        || elem_id >= frame.target.ir_binding_after) {
+        return ct_err("内部错误：编译期 for-in 缺少元素绑定")
+    }
+    let elem CtBinding = g_ct_model.ir_bindings[elem_id]
+    if (elem.id < 0 || elem.id >= frame.local_n
+        || elem.sym_type_id != aggregate.elem_type || elem.sym_kind != CT_SYM_VAR) {
+        return ct_err("内部错误：编译期 for-in 元素绑定类型无效")
+    }
+    let index_id int = elem.next
+    if (index_id >= 0 && (index_id < frame.target.ir_binding_first
+        || index_id >= frame.target.ir_binding_after)) {
+        return ct_err("内部错误：编译期 for-in 下标绑定越界")
+    }
+    if (index_id >= 0) {
+        let index CtBinding = g_ct_model.ir_bindings[index_id]
+        if (index.next >= 0 || index.id < 0 || index.id >= frame.local_n
+            || index.sym_type_id != CT_TY_I32 || index.sym_kind != CT_SYM_VAR) {
+            return ct_err("内部错误：编译期 for-in 下标绑定无效")
+        }
+    }
+    let body int = stmt.first_child
+    if (body < 0) { return ct_err("编译期 for-in 缺少循环体") }
+    let ordinal int = 0
+    for ordinal < aggregate.count {
+        if (ct_ir_tick() != 0) { return -1 }
+        // for-in 绑定具有局部值语义；结构体/数组元素必须深复制，不能让循环体写穿源聚合。
+        if (ct_ir_param_copy(frame, elem.sym_type_id,
+                &aggregate.values[ordinal], &frame.locals[elem.id]) != 0) {
+            return -1
+        }
+        if (index_id >= 0) {
+            let index CtBinding = g_ct_model.ir_bindings[index_id]
+            frame.locals[index.id].type_id = CT_TY_I32
+            frame.locals[index.id].value = ordinal.to_type(i64)
+            frame.locals[index.id].is_lit = 0
+            frame.locals[index.id].lit_big = 0
+        }
+        let loop_flow int = 0
+        if (ct_ir_exec_stmt(frame, body, out, &loop_flow) != 0) { return -1 }
+        if (loop_flow == 1) { *flow = 1; return 0 }
+        if (loop_flow == 2) { return 0 }
+        ordinal += 1
+    }
+    return 0
+}
+
+// ct_ir_decl_initializer：跳过数组类型长度等声明类型表达式，按 '=' 查找初始化器。
+fn ct_ir_decl_initializer(frame *CtFrame, stmt CtStmt,
+    row CtBinding, limit int) int {
+    let cursor int = row.name_token + 1
+    let assign_token int = -1
+    for cursor < limit {
+        let relative int = cursor - frame.target.body_token_first
+        if (relative < 0 || relative >= frame.target.body_n) {
+            return ct_err("内部错误：编译期局部声明 token 越界")
+        }
+        if (frame.target.body[relative].kind == token.TK_ASSIGN) {
+            assign_token = cursor
+            break
+        }
+        cursor += 1
+    }
+    if (assign_token < 0) { return -2 }
+    let edge int = stmt.first_expr
+    for edge >= 0 {
+        if (edge >= g_ct_model.ir_edge_n) {
+            return ct_err("内部错误：编译期声明表达式边越界")
+        }
+        let expr_id int = g_ct_model.ir_edges[edge].expr_id
+        if (expr_id < frame.target.ir_expr_first
+            || expr_id >= frame.target.ir_expr_after) {
+            return ct_err("内部错误：编译期声明表达式引用越界")
+        }
+        if (g_ct_model.ir_exprs[expr_id].first > assign_token
+            && g_ct_model.ir_exprs[expr_id].first < limit) { return expr_id }
+        edge = g_ct_model.ir_edges[edge].next
+    }
+    return ct_err("内部错误：编译期局部初始化器缺少表达式节点")
+}
+
+// ct_ir_exec_stmt：执行一个 typed IR 语句，flow 为普通、返回、break 或 continue。
+fn ct_ir_exec_stmt(frame *CtFrame, stmt_id int, out *CtValue,
+    flow *int) int {
+    if (ct_ir_tick() != 0) { return -1 }
+    if (stmt_id < frame.target.ir_stmt_first || stmt_id >= frame.target.ir_stmt_after) {
+        return ct_err("内部错误：编译期语句引用越出函数 IR")
+    }
+    let stmt CtStmt = g_ct_model.ir_stmts[stmt_id]
+    *flow = 0
+    if (stmt.kind == 15) {
+        if (stmt.op == token.TK_IF) { return ct_ir_exec_if(frame, stmt_id, stmt, out, flow) }
+        if (stmt.op == token.TK_FOR) {
+            return ct_ir_exec_typed_for(frame, stmt_id, stmt, out, flow)
+        }
+        if (stmt.op == 0) {
+            let child int = stmt.first_child
+            for child >= 0 {
+                if (ct_ir_exec_stmt(frame, child, out, flow) != 0) { return -1 }
+                if (*flow != 0) { return 0 }
+                child = g_ct_model.ir_stmts[child].next_sibling
+            }
+            return 0
+        }
+        return ct_ir_exec_diag(frame, stmt_id, stmt)
+    }
+    if (stmt.kind == 1) {
+        let child int = stmt.first_child
+        for child >= 0 {
+            if (ct_ir_exec_stmt(frame, child, out, flow) != 0) {
+                return -1
+            }
+            if (*flow != 0) { return 0 }
+            child = g_ct_model.ir_stmts[child].next_sibling
+        }
+        return 0
+    }
+    if (stmt.kind == 2) {
+        let binding int = stmt.first_binding
+        for binding >= 0 {
+            let row CtBinding = g_ct_model.ir_bindings[binding]
+            if (row.id < 0 || row.id >= frame.local_n) {
+                return ct_err("内部错误：编译期局部声明槽无效")
+            }
+            let limit int = stmt.after
+            if (row.next >= 0) { limit = g_ct_model.ir_bindings[row.next].name_token }
+            let expr_id int = ct_ir_decl_initializer(frame, stmt, row, limit)
+            if (expr_id == -1) { return -1 }
+            if (expr_id >= 0) {
+                let value CtValue
+                if (ct_ir_eval_expr(frame, expr_id, &value) != 0) { return -1 }
+                let target int = row.sym_type_id
+                if (ct_can_assign(target, value.type_id, value.is_lit,
+                        value.value, value.lit_big) != 0) { return -1 }
+                let target_kind int = ct_type_row(target).kind
+                if (target_kind == CT_TY_ARRAY) {
+                    let source *CtAggregate = value.value.to_type(u64) .
+                        to_type(*CtAggregate)
+                    let copy *CtAggregate = ct_ir_array_clone(frame,
+                        target, source)
+                    if (copy == 0) { return -1 }
+                    frame.locals[row.id] = value
+                    frame.locals[row.id].type_id = target
+                    frame.locals[row.id].value = copy.to_type(u64).to_type(i64)
+                    frame.locals[row.id].is_lit = 0
+                    frame.locals[row.id].lit_big = 0
+                } else if (target_kind == CT_TY_SLICE) {
+                    frame.locals[row.id] = value
+                    frame.locals[row.id].type_id = target
+                    frame.locals[row.id].is_lit = 0
+                    frame.locals[row.id].lit_big = 0
+                } else if (target_kind == CT_TY_STRUCT
+                    || target_kind == CT_TY_UNION) {
+                    let source *CtAggregate = value.value.to_type(u64) .
+                        to_type(*CtAggregate)
+                    let copy *CtAggregate = ct_ir_struct_clone(frame, target, source)
+                    if (copy == 0) { return -1 }
+                    frame.locals[row.id] = value
+                    frame.locals[row.id].type_id = target
+                    frame.locals[row.id].value = copy.to_type(u64).to_type(i64)
+                    frame.locals[row.id].is_lit = 0
+                    frame.locals[row.id].lit_big = 0
+                } else {
+                    frame.locals[row.id].type_id = target
+                    // 浮点局部值按位模式保存，只做宽度窄化，不做整数截断。
+                    frame.locals[row.id].value = ct_ir_norm_scalar(target, value.value)
+                    frame.locals[row.id].is_lit = 0
+                    frame.locals[row.id].lit_big = 0
+                }
+            }
+            binding = row.next
+        }
+        return 0
+    }
+    if (stmt.kind == 4) {
+        let cond_id int = ct_ir_expr_edge(stmt_id, 0)
+        let condition CtValue
+        if (cond_id < 0 || ct_ir_eval_expr(frame, cond_id, &condition) != 0) { return -1 }
+        let branch int = stmt.first_child
+        if (condition.value == 0 && branch >= 0) {
+            branch = g_ct_model.ir_stmts[branch].next_sibling
+        }
+        if (branch >= 0) { return ct_ir_exec_stmt(frame, branch, out, flow) }
+        return 0
+    }
+    if (stmt.kind == 6) {
+        return ct_ir_exec_switch(frame, stmt_id, stmt, out, flow)
+    }
+    if (stmt.kind == 5) {
+        if (stmt.first_binding >= 0) {
+            if (ct_ir_expr_edge(stmt_id, 1) >= 0) {
+                return ct_ir_exec_forin_range(frame, stmt_id, stmt, out, flow)
+            }
+            return ct_ir_exec_forin_aggregate(frame, stmt_id, stmt, out, flow)
+        }
+        let cond_id int = ct_ir_expr_edge(stmt_id, 0)
+        let body int = stmt.first_child
+        for 1 {
+            if (ct_ir_tick() != 0) { return -1 }
+            if (cond_id >= 0) {
+                let condition CtValue
+                if (ct_ir_eval_expr(frame, cond_id, &condition) != 0) { return -1 }
+                if (condition.value == 0) { return 0 }
+            }
+            if (body < 0) { return ct_err("编译期 for 缺少循环体") }
+            let loop_flow int = 0
+            if (ct_ir_exec_stmt(frame, body, out, &loop_flow) != 0) { return -1 }
+            if (loop_flow == 1) { *flow = 1; return 0 }
+            if (loop_flow == 2) { return 0 }
+        }
+        return 0
+    }
+    if (stmt.kind == 7) {
+        let expr_id2 int = ct_ir_expr_edge(stmt_id, 0)
+        if (expr_id2 >= 0 && ct_ir_eval_expr(frame, expr_id2, out) != 0) { return -1 }
+        *flow = 1
+        return 0
+    }
+    if (stmt.kind == 8) { *flow = 2; return 0 }
+    if (stmt.kind == 9) { *flow = 3; return 0 }
+    if (stmt.kind == 12) {
+        let lhs_id int = ct_ir_expr_edge(stmt_id, 0)
+        let rhs_id int = ct_ir_expr_edge(stmt_id, 1)
+        let place CtPlace
+        if (rhs_id < 0 || ct_ir_lvalue(frame, lhs_id, &place) != 0) {
+            return ct_err("编译期赋值只支持可写局部变量或受支持聚合元素")
+        }
+        // 字符串字面量字节池只读：解引用读取允许，写入统一在此拒绝。
+        if (place.direct != 0 && ct_pool_hit(place.direct.to_type(i64)) != 0) {
+            return ct_err("编译期不能写入字符串字面量指针常量")
+        }
+        // 全局聚合常量的编译期模型只读：解引用读取允许，写入统一在此拒绝。
+        if (place.direct != 0 && ct_global_agg_hit(place.direct.to_type(i64)) != 0) {
+            return ct_err("编译期不能写入全局聚合常量（编译期模型只读）")
+        }
+        let rhs CtValue
+        if (ct_ir_eval_expr(frame, rhs_id, &rhs) != 0) { return -1 }
+        let current CtValue
+        if (place.direct != 0) {
+            current.type_id = place.direct.type_id
+            current.value = place.direct.value
+            current.is_lit = place.direct.is_lit
+            current.lit_big = place.direct.lit_big
+        } else if (place.aggregate != 0) {
+            current = place.aggregate.values[place.index]
+        } else {
+            current = frame.locals[place.slot]
+        }
+        let target int = place.type_id
+        let target_kind int = ct_type_row(target).kind
+        if ((target_kind == CT_TY_STRUCT || target_kind == CT_TY_ARRAY
+                || target_kind == CT_TY_UNION) && stmt.op != token.TK_ASSIGN) {
+            return ct_err("编译期聚合值不支持复合赋值")
+        }
+        let value i64 = rhs.value
+        let target_float int = ct_ty_is_float(target)
+        if (stmt.op != token.TK_ASSIGN) {
+            let op int = ct_ir_assign_op(stmt.op)
+            if (op == 0) { return -1 }
+            if (target_float != 0) {
+                if (ct_fp_binop_norm(op, target, current.value, rhs.value,
+                        &value) != 0) { return -1 }
+            } else if (ct_fold_binop(op, target, current.value,
+                    rhs.value, &value) != 0) { return -1 }
+        } else if (target_float != 0) {
+            if (ct_ty_is_float(rhs.type_id) == 0) {
+                value = ct_fp_convert(rhs.type_id, target, rhs.value)
+            } else {
+                value = ct_fp_norm(target, rhs.value)
+            }
+        } else if (ct_can_assign(target, rhs.type_id, rhs.is_lit,
+                rhs.value, rhs.lit_big) != 0) { return -1 }
+        let updated CtValue
+        updated.type_id = target
+        updated.value = value
+        if (target_kind != CT_TY_STRUCT && target_kind != CT_TY_ARRAY
+            && target_kind != CT_TY_UNION) {
+            updated.value = ct_ir_norm_scalar(target, value)
+        }
+        updated.is_lit = 0
+        updated.lit_big = 0
+        if (target_kind == CT_TY_STRUCT || target_kind == CT_TY_UNION) {
+            let source *CtAggregate = rhs.value.to_type(u64).to_type(*CtAggregate)
+            let copy *CtAggregate = ct_ir_struct_clone(frame, target, source)
+            if (copy == 0) { return -1 }
+            updated.value = copy.to_type(u64).to_type(i64)
+        } else if (target_kind == CT_TY_ARRAY) {
+            let source *CtAggregate = rhs.value.to_type(u64) .
+                to_type(*CtAggregate)
+            let copy *CtAggregate = ct_ir_array_clone(frame, target, source)
+            if (copy == 0) { return -1 }
+            updated.value = copy.to_type(u64).to_type(i64)
+        }
+        if (place.direct != 0) {
+            place.direct.type_id = updated.type_id
+            place.direct.value = updated.value
+            place.direct.is_lit = updated.is_lit
+            place.direct.lit_big = updated.lit_big
+        } else if (place.aggregate != 0) {
+            // 防御：前端已拒绝 const 聚合赋值的直接形态，经指针的写入走上面的
+            // direct 分支；这里再拦一次，保证模型聚合永远不可写。
+            if (ct_global_agg_owns(place.aggregate) != 0) {
+                return ct_err("编译期不能写入全局聚合常量（编译期模型只读）")
+            }
+            place.aggregate.values[place.index] = updated
+            // 联合体写入后把同一存储按各字段类型重解释到其他槽。
+            if (ct_ir_union_broadcast(place.aggregate, place.index,
+                    updated.value) != 0) { return -1 }
+        } else {
+            frame.locals[place.slot] = updated
+        }
+        return 0
+    }
+    if (stmt.kind == 13) {
+        let expr_id3 int = ct_ir_expr_edge(stmt_id, 0)
+        if (expr_id3 >= 0) {
+            let discarded CtValue
+            return ct_ir_eval_expr(frame, expr_id3, &discarded)
+        }
+        return 0
+    }
+    return ct_err("编译期 typed IR 遇到不支持的语句节点")
+}
+
+// ct_eval_ir_body：按函数 typed IR 执行局部绑定、循环、赋值与 return。
+fn ct_eval_ir_body(item CtFunction, values *CtValue, out *CtValue,
+    caller *CtFrame) int {
+    let frame CtFrame
+    frame.target = item
+    frame.aggregates = 0
+    frame.aggregate_element_count = 0
+    frame.local_n = item.ir_binding_after - item.ir_binding_first
+    if (frame.local_n < 0 || frame.local_n > 4096) {
+        return ct_err("编译期函数局部变量超过 4096 个")
+    }
+    let alloc_n int = frame.local_n
+    if (alloc_n == 0) { alloc_n = 1 }
+    frame.locals = malloc((alloc_n * sizeof(CtValue)).to_type(u64)).to_type(*CtValue)
+    if (frame.locals == 0) { return errors.fail("编译期调用帧分配失败") }
+    let i int = 0
+    for i < frame.local_n {
+        frame.locals[i].type_id = g_ct_model.ir_bindings[item.ir_binding_first + i].sym_type_id
+        frame.locals[i].value = 0
+        frame.locals[i].is_lit = 0
+        frame.locals[i].lit_big = 0
+        i += 1
+    }
+    // 登记存活帧：编译期指针只能指向此处登记的局部槽区间。
+    frame.live_next = g_ct_model.live_frames
+    g_ct_model.live_frames = &frame
+    let arg int = 0
+    i = item.ir_binding_first
+    for i < item.ir_binding_after {
+        let binding CtBinding = g_ct_model.ir_bindings[i]
+        if (binding.is_param != 0) {
+            if (arg >= item.param_n || binding.id < 0 || binding.id >= frame.local_n) {
+                ct_ir_frame_release(&frame)
+                return ct_err("内部错误：编译期形参绑定不匹配")
+            }
+            if (ct_ty_is_integer(binding.sym_type_id) != 0
+                || ct_ty_is_float(binding.sym_type_id) != 0) {
+                frame.locals[binding.id] = values[arg]
+            } else if (ct_ir_param_copy(&frame, binding.sym_type_id,
+                    &values[arg], &frame.locals[binding.id]) != 0) {
+                ct_ir_frame_release(&frame)
+                return -1
+            }
+            arg += 1
+        }
+        i += 1
+    }
+    if (arg != item.param_n) {
+        ct_ir_frame_release(&frame)
+        return ct_err("内部错误：编译期函数缺少形参绑定")
+    }
+    let flow int = 0
+    let status int = ct_ir_exec_stmt(&frame, item.ir_body_stmt, out, &flow)
+    if (status != 0) {
+        ct_ir_frame_release(&frame)
+        return -1
+    }
+    if (flow != 1) {
+        ct_ir_frame_release(&frame)
+        return ct_err("编译期函数执行路径没有返回值")
+    }
+    let return_kind int = ct_type_row(item.ret_type).kind
+    if (return_kind == CT_TY_ARRAY || return_kind == CT_TY_STRUCT
+        || return_kind == CT_TY_UNION
+        || return_kind == CT_TY_SLICE) {
+        if (ct_ir_return_copy(&frame, caller, item.ret_type, out) != 0) {
+            ct_ir_frame_release(&frame)
+            return -1
+        }
+    }
+    ct_ir_frame_release(&frame)
+    return 0
+}

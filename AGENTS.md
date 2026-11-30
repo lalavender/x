@@ -59,13 +59,17 @@
 ```
 
 命令行解析自 CLI-R（2026-10-27）起由 `libs/cli` 承担：声明在
-`compiler/cmdline/`（`module cmdline`），`compiler/cmd/` 只做「请求 → 分派」。
+`compiler/cmd/yh/`（`module main`），入口只做「请求 → 分派」。
 帮助文本由库生成（`用法: ` 前缀 + 中文段标题），`-h/--help` 是新增能力。
 
 ## 构建与测试
 
 ```bash
 just test               # 三层回归：ANTLR 语法 + 编译器语法模式 + 运行语义
+just arch-report        # 架构事实：模块/文件/依赖边/导出债/全局 let/大文件
+just arch-check         # 架构守卫（已接入 just test）：环=0、越界=0、预算只减不增
+just docs-check         # 当前设计文档/README 的相对链接检查（已接入 just test）
+just version-check      # project.toml / YH_VERSION_TEXT / README 版本一致
 just bootstrap          # 首次/换机：准备固定 LLVM 闭包后冷编（一条命令，幂等）
 just selfhost-native    # 主门：两代固定点 + 自解析 + 全量语料 + 模块/项目验收
 just ci-gate            # CI 的唯一门禁（test + 平台专项 + 自举；分支门与 tag 发布共用）
@@ -81,6 +85,18 @@ just test-llvm-linux-arm64  # F1：Linux/AArch64 LLVM 运行时/C ABI/O0-O2（�
 just seed               # 滚种子（仅在全绿后；拒绝带构建机路径的种子）
 ```
 
+
+## 架构不变量（2026-11-29 起机器校验）
+
+- **目录名 = 模块名**：`compiler/<module>/`；唯一例外是 `main` 在
+  `compiler/cmd/yh/`。新增模块必须同步 `tools/arch-audit.py` 的
+  `EXPECTED_MODULES`/`ALLOWED` 与 `docs/03-design/yh-架构设计.md` §3.1。
+- **依赖只向下**：矩阵外的 import 会让 `just arch-check` 失败；`libs.*` 只在
+  白名单内。
+- **预算只减不增**：未跨模块引用的 `pub`、模块级 `let`、超过 1000 行的文件在
+  `tools/arch-audit.py` 顶部有逐项预算；缩小后同步下调，不允许“留余量”。
+- **单文件 500–1000 行**：新增代码不要制造新的超大文件；2026-11-29 P1 后
+  已没有 >1000 行的文件，`LARGE_FILE_LINES` 保持为空。
 
 ## 缓存
 **构建缓存位置**：编译器构建的中间缓存默认在 `compiler/.build`；
