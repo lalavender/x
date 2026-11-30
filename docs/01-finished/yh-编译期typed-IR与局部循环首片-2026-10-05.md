@@ -16,7 +16,7 @@
 
 这是 typed IR 首片，不代表完整 CT3 完成。诊断执行、结构化 `$if/$for`、for-in、一般
 左值、聚合值和剩余 AST 节点仍由兼容 token 执行器处理或暂不支持。后续按
-[typed IR 执行器方案](../02-plan/yh-编译期typed-IR与函数执行器实施方案.md)逐类迁移，
+[typed IR 执行器方案](archive/plan/yh-编译期typed-IR与函数执行器实施方案.md)逐类迁移，
 并为每种行为补充 `.yh` 正反例。
 
 ## 验证

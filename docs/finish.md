@@ -12,7 +12,12 @@
 版本一致；两者接入 `just test`。修复当前文档 6 个死链与 README 的 0.0.12 版本漂移。
 记录：[01-finished/yh-仓库卫生守卫-2026-11-29.md](01-finished/yh-仓库卫生守卫-2026-11-29.md)。
 
-- 门禁：`just docs-check`、`just version-check`、`just test`（46.9s）全绿；未滚种子。
+- 新增 `docs/03-design/README.md`、`docs/02-plan/README.md`、`docs/01-finished/README.md`
+  作为文档入口；75 个未引用计划归档到 `docs/01-finished/archive/plan/`，
+  `just docs-archive` 守卫 02-plan 无未引用计划；
+- 门禁：`just docs-check`、`just version-check`、`just test`（51.5s）全绿；
+  `just clean` 新增删除 `compiler/tmp`（测试临时产物，699 文件 / 87 MB）。
+  未滚种子。
 
 
 ## 2026-11-29：架构降熵 P5b（json/toml 编码去重）
@@ -32,8 +37,8 @@
 **结果**：`support/target.yh` 新增 `TargetDesc` + `target_desc_of` /
 `target_desc_os_arch`，`target_resolve` 与 `target_select_os_arch` 不再各自
 复制 triple/os/arch/abi/data_layout 字面量。没有新增模块级 `let`。
-平台文件变体（project_dir/llvm_bind/*_runtime/argv/console）继续按目标后缀
-选择，不做运行时分支。
+平台文件变体继续按目标后缀选择，不做运行时分支；`argv`/`console` 的
+Linux/Darwin 空实现已通过 `.posix.yh` 合并为 2 个文件。
 记录：[01-finished/yh-架构降熵与规范化P3b-2026-11-29.md](01-finished/yh-架构降熵与规范化P3b-2026-11-29.md)。
 
 - 门禁：`just dev`、`just test`（1m07s）、`just arch-check`、
@@ -2089,7 +2094,7 @@ Linux/Darwin 不跑 `test-libs`，release 的 artifact 路径用 `github.ref_nam
 ## 2026-11-09 CI 日常门、滚种子与自举规划
 
 **结果**：新增
-[02-plan/yh-CI日常门与滚种子自举规划-2026-11-09.md](02-plan/yh-CI日常门与滚种子自举规划-2026-11-09.md)，
+[02-plan/yh-CI日常门与滚种子自举规划-2026-11-09.md](01-finished/archive/plan/yh-CI日常门与滚种子自举规划-2026-11-09.md)，
 只做规划与取舍，未改代码/workflow。要点：日常按「`just dev` → `just quick` →
 `just build`+`just test` → `just selfhost-native` → 等 CI」分层；CI 不新增 nightly
 全量门，门禁统一到 `YH_ANTLR=0 just test`；可分发种子只由 tag Release 产生，本地
@@ -2938,7 +2943,7 @@ argc/argv（解析语义与零 CRT 桩一致；零 CRT 入口后为幂等直通�
 
 ## 2026-11-05 P0 收尾与发布顺序方案立项
 
-**结果**：[yh-P0收尾与发布顺序实施方案](02-plan/yh-P0收尾与发布顺序实施方案-2026-11-05.md)。
+**结果**：[yh-P0收尾与发布顺序实施方案](01-finished/archive/plan/yh-P0收尾与发布顺序实施方案-2026-11-05.md)。
 取证收窄 `--emit-asm` 失败面（`out="-"` 只走 stdout `_write` 循环，不经过
 mkstemp/MoveFileExA，聚焦 /MT 双 CRT 与 errno 诊断）；给出 CI 验收/删桥的
 发布顺序线（B1–B6），并把 2026-11-05 `.test.yh` 改名 × 0.0.11 桥解析约束

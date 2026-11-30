@@ -5,7 +5,7 @@
   Linux/AArch64 运行证据，以[自动 C ABI 设计](../03-design/yh-extern自动C-ABI设计.md)为准。
 - 日期：2026-10-02。
 - 来源：用户确定的单组属性列表、删除 heap 的决定，与
-  [C 互操作 FFI 原方案](yh-C互操作FFI实施方案.md)。
+  [C 互操作 FFI 原方案](../01-finished/archive/plan/yh-C互操作FFI实施方案.md)。
 - 约束：[AGENTS.md](../../AGENTS.md)、[现役语法](../yh.g4)、
   [ADR-0001](../adr/0001-yh数组按值调用边界.md)、
   [ADR-0002](../adr/0002-yh数组与切片内部ABI机制.md)、

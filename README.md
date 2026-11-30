@@ -319,9 +319,9 @@ just selfhost-native    # 自举主门
 ## 文档
 
 - [docs/yh.g4](docs/yh.g4)：语法参考
-- [docs/03-design/](docs/03-design/)：设计文档
-- [docs/02-plan/](docs/02-plan/)：计划文档
-- [docs/01-finished/](docs/01-finished/)：完成文档
+- [docs/03-design/README.md](docs/03-design/README.md)：当前设计文档索引
+- [docs/02-plan/README.md](docs/02-plan/README.md)：计划文档索引与归档规则
+- [docs/01-finished/README.md](docs/01-finished/README.md)：完成文档与归档策略
 - [docs/finish.md](docs/finish.md)：交付流水
 - [docs/todo.md](docs/todo.md)：待办
 - [docs/adr/](docs/adr/)：决策记录

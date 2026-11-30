@@ -1,6 +1,6 @@
 # yh 编译器模块职责（当前实现）
 
-基线：`llvm` 分支（0.0.16 之后），**20 个模块 / 221 个文件 / 66,709 行**
+基线：`llvm` 分支（0.0.16 之后），**20 个模块 / 219 个文件 / 66,701 行**
 （2026-11-29 实测 `just code-stats` 与 `just arch-report`）。模块身份以文件头
 `module NAME` 为准；2026-11-29 起**目录名与模块名一一对应**：
 
@@ -67,9 +67,9 @@ L0  errors  types  support  table  token  ir  cache  lex
 | --- | ---: | --- | --- |
 | **backend** | 13 / 4,131 | ir, support, errors | 唯一 LLVM 后端：`llvm_emit_module(IRModule, target, out)` 发 LLVM IR 文本；`llvm_bridge_emit` 调内嵌静态桥产出目标文件；平台 ABI/运行时变体按文件名选择 |
 | **link** | 12 / 4,868 | backend, proj, support, errors, hash, os | 链接驱动：Darwin（内嵌 lld/系统 `ld`）、Windows（`lld-link`）、进程调用与输出捕获、链接键与链接缓存。位于 build 之下，不得 import build |
-| **build** | 16 / 6,069 | 全部下层 + cache/hash/list/os | 构建编排：会话初始化、前端项目装载/索引（`project_index`/`project_load`）、模块图与调度（fork worker）、模块发射、LLVM 流水线、产物发布、函数级 IR 缓存、全局缓存管理（`yh cache`） |
+| **build** | 16 / 6,073 | 全部下层 + cache/hash/list/os | 构建编排：会话初始化、前端项目装载/索引（`project_index`/`project_load`）、模块图与调度（fork worker）、模块发射、LLVM 流水线、产物发布、函数级 IR 缓存、全局缓存管理（`yh cache`） |
 | **testkit** | 5 / 1,669 | ast, build, link, parse, proj, support, time, token, errors | `yh test` 的发现/构建/逐例执行/报告；逐例超时用 `time.monotonic_ns` |
-| **main** | 21 / 1,453 | build, check, lex, link, parse, proj, support, testkit, errors, cli, os | CLI 声明/解析（唯一允许 `libs/cli` 的模块）、中文帮助、`YH_VERSION_TEXT`、请求分派；一命令一文件，入口只做映射 |
+| **main** | 19 / 1,441 | build, check, lex, link, parse, proj, support, testkit, errors, cli, os | CLI 声明/解析（唯一允许 `libs/cli` 的模块）、中文帮助、`YH_VERSION_TEXT`、请求分派；一命令一文件，入口只做映射 |
 
 ## 3. 依赖规则（机器可校验）
 
@@ -115,15 +115,15 @@ L0  errors  types  support  table  token  ir  cache  lex
 | --- | ---: | ---: | --- | ---: | ---: |
 | check | 30 | 10,333 | link | 12 | 4,868 |
 | parse | 18 | 7,849 | backend | 13 | 4,131 |
-| build | 16 | 6,069 | proj | 15 | 3,938 |
+| build | 16 | 6,073 | proj | 15 | 3,938 |
 | comptime | 22 | 6,292 | ast | 6 | 1,762 |
 | lower | 19 | 5,958 | testkit | 5 | 1,669 |
 | ir | 13 | 5,472 | table | 3 | 1,595 |
-| main | 21 | 1,453 | support | 6 | 1,346 |
+| main | 19 | 1,441 | support | 6 | 1,346 |
 | errors | 3 | 1,127 | cache | 7 | 1,069 |
 | lex | 5 | 1,063 | token | 3 | 424 |
 | builtin | 3 | 208 | types | 1 | 83 |
-| **合计** | **221** | **66,709** | | | |
+| **合计** | **219** | **66,701** | | | |
 
 ## 6. 结构债与预算（只减不增）
 

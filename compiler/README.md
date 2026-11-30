@@ -11,7 +11,7 @@
 source = `.`；版本号以 [project.toml](project.toml) 的 `version` 与
 `cmd/yh/cmd_base.yh` 的 `YH_VERSION_TEXT` 为准，两处必须与发布 tag 一致）。
 
-**2026-11-29 P4 后实测：20 个模块 / 221 个 `.yh` / 66,709 行 / 110 条 import 边
+**2026-11-29 P4 后实测：20 个模块 / 219 个 `.yh` / 66,701 行 / 110 条 import 边
 / 0 个依赖环 / 0 个超过 1000 行的文件**。目录名与模块名一一对应：`compiler/<module>/`，唯一例外是
 `main` 放在 `compiler/cmd/yh/`。机器可复现的事实用以下两条命令取得：
 

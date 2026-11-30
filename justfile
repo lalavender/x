@@ -439,6 +439,7 @@ test: stage-yh
     YH_CACHE=off {{ py }} "{{ root }}/tests/tools/arch-audit/check.py"
     {{ py }} "{{ root }}/tests/tools/docs-links/check.py"
     {{ py }} "{{ root }}/tests/tools/version-check/check.py"
+    {{ py }} "{{ root }}/tests/tools/docs-archive/check.py"
     {{ py }} "{{ root }}/tests/tools/front-coupling/check.py"
     YH_CACHE=off {{ py }} "{{ root }}/tests/tools/front-syntax/check.py" --compiler "{{ yh_run }}"
     YH_CACHE=off {{ py }} "{{ root }}/tests/tools/front-full/check.py" --compiler "{{ yh_run }}"
@@ -666,6 +667,10 @@ run-windows-corpus:
 explorer:
     {{ py }} "{{ root }}/tools/yh-explorer.py"
 
+# docs-archive：检查 02-plan 无未引用计划（归档策略守卫）。
+docs-archive:
+    {{ py }} "{{ root }}/tools/docs-archive.py" --check
+
 # version-check：检查版本号三处来源一致。
 version-check:
     {{ py }} "{{ root }}/tools/version-check.py"
@@ -701,5 +706,5 @@ codeflow:
 # clean：删除 yh 与编译器缓存（含 BUILD_CACHE；保留 tmp 下的 LLVM 闭包缓存）。
 clean:
     rm -f "{{ yh }}"
-    rm -rf "{{ root }}/compiler/.build" "{{ root }}/tmp/selfbuild-gate" "{{ root }}/tmp/selfhost" "{{ root }}/tmp/modcheck"
+    rm -rf "{{ root }}/compiler/.build" "{{ root }}/compiler/tmp" "{{ root }}/tmp/selfbuild-gate" "{{ root }}/tmp/selfhost" "{{ root }}/tmp/modcheck"
     @if [ -n "{{ build_cache }}" ]; then rm -rf "{{ build_cache }}"; fi

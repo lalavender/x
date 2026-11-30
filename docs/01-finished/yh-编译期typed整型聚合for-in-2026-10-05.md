@@ -20,4 +20,4 @@
 
 新种子 SHA-256：`d5e022bcfdf5db7fd3cba122ece8f2cb74a7d0ec5735a2fbddcccea1561478ce`。
 
-实现位于 `compiler/comptime/ct_00_model.yh` 与 `compiler/comptime/ct_ir.yh`；方案见[typed 整型聚合与 for-in](../02-plan/yh-编译期typed整型聚合与for-in方案.md)。完整 typed 执行器仍有索引读写、其他聚合与一般左值等后续工作。
+实现位于 `compiler/comptime/ct_00_model.yh` 与 `compiler/comptime/ct_ir.yh`；方案见[typed 整型聚合与 for-in](archive/plan/yh-编译期typed整型聚合与for-in方案.md)。完整 typed 执行器仍有索引读写、其他聚合与一般左值等后续工作。

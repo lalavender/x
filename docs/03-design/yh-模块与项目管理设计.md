@@ -270,7 +270,7 @@ bridge = ["${YH_LLVM_ROOT}/llvm-host-darwin-aarch64/libyh-llvm-bridge.a"]
 入口项目构建从 `module main;` 的模块出发（模块名与目录名无关），
 库项目（无 main 模块）构建以其库模块为根。临时产物放在
 tmp/，不放进 source；不增加测试后缀。2026-10-14 LL2-T 目标筛选修订：
-`.linux/.darwin/.arm64/.x64` 可出现在唯一 `.yh` 前并组合，按完整输出 TargetInfo
+`.linux/.darwin/.windows/.posix/.arm64/.x64` 可出现在唯一 `.yh` 前并组合，按完整输出 TargetInfo
 选择文件，普通 `.yh` 不受影响。详见 [目标身份设计](yh-LLVM目标身份设计.md)。
 
 对 `import os;`，按以下顺序查找：

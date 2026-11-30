@@ -412,7 +412,7 @@ ALLOCA/GEP/MEMCPY 三指令 + 字节偏移寻址；门禁见 `tests/selfhost/llv
 backing、静态指针重定位、全局切片、导入聚合副本与聚合重叠复制均已进入独立
 静态数据目录和 LLVM 模块；`CheckedModule` 深拷贝字节/重定位，不依赖 GenState、AST
 或 CT arena。完整实施与验收证据见
-[LL5 全量收尾实施方案](yh-LLVM-LL5全量收尾实施方案.md)和
+[LL5 全量收尾实施方案](../01-finished/archive/plan/yh-LLVM-LL5全量收尾实施方案.md)和
 [完成记录](../01-finished/yh-LLVM-LL5全量收尾-2026-10-17.md)。此前普通全局/字符串
 子切片记录仍保留其当时边界与验收历史。
 
