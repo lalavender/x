@@ -13,7 +13,7 @@ import libs.list
 // 其余 TOML 形态（多行字符串、日期、点键、[[数组表]]）一律
 // 语法报错——清单用不到，报错比静默误读安全。
 //
-// 解析结果存入 g_toml.secs（节 → 键值表）；schema 校验（允许键、类型、
+// 解析结果存入 ts().secs（节 → 键值表）；schema 校验（允许键、类型、
 // 必填）由 project.yh 负责，本文件只做语法与「值形态」判定。
 // 诊断格式 <toml路径>:<line>: 错误: <msg>，由 tml_err 输出（project.toml
 // 不是 yh 源码，不走 err_lc/c_path）。
@@ -32,22 +32,22 @@ pub struct TomlSec {
 // tml_reset：清空本次解析的节表与字符串数组，保留已分配容量。
 // 首次调用时按元素类型初始化两个列表。
 fn tml_reset() void {
-    if (g_toml.secs.element_size == 0) {
-        g_toml.secs = list.make(sizeof(TomlSec).to_type(u64))
+    if (ts().secs.element_size == 0) {
+        ts().secs = list.make(sizeof(TomlSec).to_type(u64))
     }
-    if (g_toml.array_items.element_size == 0) {
-        g_toml.array_items = list.make(sizeof(TomlArrayItem).to_type(u64))
+    if (ts().array_items.element_size == 0) {
+        ts().array_items = list.make(sizeof(TomlArrayItem).to_type(u64))
     }
-    g_toml.secs.count = 0
-    g_toml.array_items.count = 0
+    ts().secs.count = 0
+    ts().array_items.count = 0
 }
 
 // tml_sec_count：当前解析的节数。
-pub fn tml_sec_count() int { return g_toml.secs.count.to_type(int) }
+pub fn tml_sec_count() int { return ts().secs.count.to_type(int) }
 
 // tml_sec_at：第 sec 个节的地址；调用方保证 0 <= sec < tml_sec_count()。
 pub fn tml_sec_at(sec int) *TomlSec {
-    let base *TomlSec = list.first(&g_toml.secs).to_type(*TomlSec)
+    let base *TomlSec = list.first(&ts().secs).to_type(*TomlSec)
     return &base[sec]
 }
 
@@ -65,11 +65,11 @@ pub fn tml_val_at(sec int, i int) *TomlVal {
 }
 
 // tml_array_count：本次解析保存的字符串数组元素数。
-pub fn tml_array_count() int { return g_toml.array_items.count.to_type(int) }
+pub fn tml_array_count() int { return ts().array_items.count.to_type(int) }
 
 // tml_array_at：第 index 个字符串数组元素的地址。
 pub fn tml_array_at(index int) *TomlArrayItem {
-    let base *TomlArrayItem = list.first(&g_toml.array_items).to_type(*TomlArrayItem)
+    let base *TomlArrayItem = list.first(&ts().array_items).to_type(*TomlArrayItem)
     return &base[index]
 }
 
@@ -86,11 +86,30 @@ struct TomlState {
     file *char
 }
 
-let g_toml TomlState
+// ts：本次项目模型的清单解析状态；首次使用时分配并挂到 ProjectCtx。
+// 状态由项目模型持有，toml.yh 不再有模块级单例。
+fn ts() *TomlState {
+    if (ctx().toml == 0) {
+        let p *TomlState = malloc(sizeof(TomlState).to_type(u64)).to_type(*TomlState)
+        if (p == 0) {
+            errors.fail("清单解析状态分配失败")
+            return 0
+        }
+        p.secs = list.make(sizeof(TomlSec).to_type(u64))
+        p.array_items = list.make(sizeof(TomlArrayItem).to_type(u64))
+        p.src = 0
+        p.len = 0
+        p.pos = 0
+        p.line = 1
+        p.file = 0
+        ctx().toml = p.to_type(*void)
+    }
+    return ctx().toml.to_type(*TomlState)
+}
 
 // tml_err：project.toml 诊断（带行号，无列——TOML 错误按行报告足够定位）。
 fn tml_err(line int, msg *char) int {
-    return errors.err_path_pos(g_toml.file, line, 0, msg)
+    return errors.err_path_pos(ts().file, line, 0, msg)
 }
 
 // tml_intern：把 [start,start+n) 字节 intern 进名字池并带 NUL（调试用）。
@@ -117,7 +136,7 @@ fn tml_intern(start int, n int) int {
         support.pool_ctx().cap = ncap
     }
     for i < n {
-        support.pool_ctx().data[support.pool_ctx().length] = g_toml.src[start + i]
+        support.pool_ctx().data[support.pool_ctx().length] = ts().src[start + i]
         support.pool_ctx().length += 1
         i += 1
     }
@@ -128,20 +147,20 @@ fn tml_intern(start int, n int) int {
 
 // tml_ws：跳过空白、注释与换行（维护行号）。
 fn tml_ws() void {
-    for g_toml.pos < g_toml.len {
-        let b u8 = g_toml.src[g_toml.pos]
+    for ts().pos < ts().len {
+        let b u8 = ts().src[ts().pos]
         if (b == ' ' || b == '\t' || b == '\r') {
-            g_toml.pos += 1
+            ts().pos += 1
             continue
         }
         if (b == '\n') {
-            g_toml.pos += 1
-            g_toml.line += 1
+            ts().pos += 1
+            ts().line += 1
             continue
         }
         if (b == '#') {
-            for g_toml.pos < g_toml.len && g_toml.src[g_toml.pos] != '\n' {
-                g_toml.pos += 1
+            for ts().pos < ts().len && ts().src[ts().pos] != '\n' {
+                ts().pos += 1
             }
             continue
         }
@@ -192,14 +211,14 @@ fn tml_sec_push(name_start int, name_len int) int {
         return -1
     }
     if (tml_sec_find(off, name_len) >= 0) {
-        return tml_err(g_toml.line, "重复的节")
+        return tml_err(ts().line, "重复的节")
     }
     let section TomlSec
     section.name_off = off
     section.name_len = name_len
     section.vals = list.make(sizeof(TomlVal).to_type(u64))
-    section.line = g_toml.line
-    if (list.push(&g_toml.secs, (&section).to_type(*void)) != list.status_ok) {
+    section.line = ts().line
+    if (list.push(&ts().secs, (&section).to_type(*void)) != list.status_ok) {
         return errors.fail("内存分配失败")
     }
     return tml_sec_count() - 1
@@ -217,47 +236,47 @@ fn tml_val_push(sec int, v *TomlVal) int {
 // tml_string：解析一个字符串值（基本或字面量），intern 后写 out 偏移。
 // 返回 0 成功；语法错误 -1。
 fn tml_string(v *TomlVal) int {
-    let q u8 = g_toml.src[g_toml.pos]
-    let start int = g_toml.pos + 1
-    g_toml.pos += 1
+    let q u8 = ts().src[ts().pos]
+    let start int = ts().pos + 1
+    ts().pos += 1
     if (q == '\'') {
         // 字面量字符串：无转义，到下一个 '
-        for g_toml.pos < g_toml.len && g_toml.src[g_toml.pos] != '\'' {
-            if (g_toml.src[g_toml.pos] == '\n') {
+        for ts().pos < ts().len && ts().src[ts().pos] != '\'' {
+            if (ts().src[ts().pos] == '\n') {
                 return tml_err(v.line, "字符串未终结")
             }
-            g_toml.pos += 1
+            ts().pos += 1
         }
-        if (g_toml.pos >= g_toml.len) {
+        if (ts().pos >= ts().len) {
             return tml_err(v.line, "字符串未终结")
         }
         v.kind = 1
-        v.sval_off = support.tml_intern_str(g_toml.src, start, g_toml.pos - start)
-        v.sval_len = g_toml.pos - start
-        g_toml.pos += 1
+        v.sval_off = support.tml_intern_str(ts().src, start, ts().pos - start)
+        v.sval_len = ts().pos - start
+        ts().pos += 1
         return 0
     }
     // 基本字符串：转义处理进小缓冲再入池（清单字符串都很短）
     let tmp [512]u8
     let n int = 0
-    for g_toml.pos < g_toml.len {
-        let b u8 = g_toml.src[g_toml.pos]
+    for ts().pos < ts().len {
+        let b u8 = ts().src[ts().pos]
         if (b == '"') {
             v.kind = 1
             v.sval_off = support.tml_intern_str(tmp, 0, n)
             v.sval_len = n
-            g_toml.pos += 1
+            ts().pos += 1
             return 0
         }
         if (b == '\n') {
             return tml_err(v.line, "字符串未终结")
         }
         if (b == '\\') {
-            if (g_toml.pos + 1 >= g_toml.len) {
+            if (ts().pos + 1 >= ts().len) {
                 return tml_err(v.line, "转义序列不完整")
             }
-            let e u8 = g_toml.src[g_toml.pos + 1]
-            g_toml.pos += 2
+            let e u8 = ts().src[ts().pos + 1]
+            ts().pos += 2
             if (e == 'n') { tmp[n] = 10; n += 1; continue }
             if (e == 't') { tmp[n] = 9; n += 1; continue }
             if (e == 'r') { tmp[n] = 13; n += 1; continue }
@@ -270,64 +289,64 @@ fn tml_string(v *TomlVal) int {
         }
         tmp[n] = b
         n += 1
-        g_toml.pos += 1
+        ts().pos += 1
     }
     return tml_err(v.line, "字符串未终结")
 }
 
 // tml_inline_table：解析 { k = v, ... }（v 限字符串）。填写 v.path_*。
 fn tml_inline_table(v *TomlVal) int {
-    g_toml.pos += 1 // '{'
+    ts().pos += 1 // '{'
     v.kind = 2
     v.path_off = -1
     v.path_len = 0
     tml_ws()
-    if (g_toml.pos < g_toml.len && g_toml.src[g_toml.pos] == '}') {
-        g_toml.pos += 1
+    if (ts().pos < ts().len && ts().src[ts().pos] == '}') {
+        ts().pos += 1
         return tml_err(v.line, "依赖必须提供 path")
     }
     for 1 {
         tml_ws()
-        if (g_toml.pos >= g_toml.len) {
+        if (ts().pos >= ts().len) {
             return tml_err(v.line, "内联表未终结")
         }
         // 键
-        let ks int = g_toml.pos
-        for g_toml.pos < g_toml.len && tml_is_bare(g_toml.src[g_toml.pos]) {
-            g_toml.pos += 1
+        let ks int = ts().pos
+        for ts().pos < ts().len && tml_is_bare(ts().src[ts().pos]) {
+            ts().pos += 1
         }
-        let kn int = g_toml.pos - ks
+        let kn int = ts().pos - ks
         if (kn == 0) {
-            return tml_err(g_toml.line, "内联表需要一个键")
+            return tml_err(ts().line, "内联表需要一个键")
         }
         tml_ws()
-        if (g_toml.pos >= g_toml.len || g_toml.src[g_toml.pos] != '=') {
-            return tml_err(g_toml.line, "期望 '='")
+        if (ts().pos >= ts().len || ts().src[ts().pos] != '=') {
+            return tml_err(ts().line, "期望 '='")
         }
-        g_toml.pos += 1
+        ts().pos += 1
         tml_ws()
         let line int = tml_string(v)
         if (line != 0) {
             return -1
         }
         // 目前只关心 path 键；其余键报未知（schema 简单性）
-        if (kn == 4 && g_toml.src[ks] == 'p' && g_toml.src[ks + 1] == 'a'
-            && g_toml.src[ks + 2] == 't' && g_toml.src[ks + 3] == 'h') {
+        if (kn == 4 && ts().src[ks] == 'p' && ts().src[ks + 1] == 'a'
+            && ts().src[ks + 2] == 't' && ts().src[ks + 3] == 'h') {
             v.path_off = v.sval_off
             v.path_len = v.sval_len
         } else {
             return tml_err(v.line, "依赖表只支持 path 键")
         }
         tml_ws()
-        if (g_toml.pos < g_toml.len && g_toml.src[g_toml.pos] == ',') {
-            g_toml.pos += 1
+        if (ts().pos < ts().len && ts().src[ts().pos] == ',') {
+            ts().pos += 1
             continue
         }
-        if (g_toml.pos < g_toml.len && g_toml.src[g_toml.pos] == '}') {
-            g_toml.pos += 1
+        if (ts().pos < ts().len && ts().src[ts().pos] == '}') {
+            ts().pos += 1
             return 0
         }
-        return tml_err(g_toml.line, "期望 ',' 或 '}'")
+        return tml_err(ts().line, "期望 ',' 或 '}'")
     }
     return 0
 }
@@ -337,7 +356,7 @@ fn tml_array_push(off int, n int) int {
     let item TomlArrayItem
     item.sval_off = off
     item.sval_len = n
-    if (list.push(&g_toml.array_items, (&item).to_type(*void)) != list.status_ok) {
+    if (list.push(&ts().array_items, (&item).to_type(*void)) != list.status_ok) {
         return errors.fail("TOML 字符串数组内存分配失败")
     }
     return 0
@@ -345,36 +364,36 @@ fn tml_array_push(off int, n int) int {
 
 // tml_array：解析 TOML 字符串数组；允许空数组与末尾逗号，不接受嵌套值。
 fn tml_array(v *TomlVal) int {
-    g_toml.pos += 1
+    ts().pos += 1
     v.kind = 4
     v.arr_first = tml_array_count()
     v.arr_count = 0
     tml_ws()
-    if (g_toml.pos < g_toml.len && g_toml.src[g_toml.pos] == ']') {
-        g_toml.pos += 1
+    if (ts().pos < ts().len && ts().src[ts().pos] == ']') {
+        ts().pos += 1
         return 0
     }
     for 1 {
-        if (g_toml.pos >= g_toml.len || (g_toml.src[g_toml.pos] != '"' && g_toml.src[g_toml.pos] != '\'')) {
+        if (ts().pos >= ts().len || (ts().src[ts().pos] != '"' && ts().src[ts().pos] != '\'')) {
             return tml_err(v.line, "数组只接受字符串元素")
         }
         let item TomlVal
-        item.line = g_toml.line
+        item.line = ts().line
         if (tml_string(&item) != 0
             || tml_array_push(item.sval_off, item.sval_len) != 0) { return -1 }
         v.arr_count += 1
         tml_ws()
-        if (g_toml.pos < g_toml.len && g_toml.src[g_toml.pos] == ']') {
-            g_toml.pos += 1
+        if (ts().pos < ts().len && ts().src[ts().pos] == ']') {
+            ts().pos += 1
             return 0
         }
-        if (g_toml.pos >= g_toml.len || g_toml.src[g_toml.pos] != ',') {
+        if (ts().pos >= ts().len || ts().src[ts().pos] != ',') {
             return tml_err(v.line, "期望 ',' 或 ']'")
         }
-        g_toml.pos += 1
+        ts().pos += 1
         tml_ws()
-        if (g_toml.pos < g_toml.len && g_toml.src[g_toml.pos] == ']') {
-            g_toml.pos += 1
+        if (ts().pos < ts().len && ts().src[ts().pos] == ']') {
+            ts().pos += 1
             return 0
         }
     }
@@ -383,7 +402,7 @@ fn tml_array(v *TomlVal) int {
 
 // tml_value：解析一个值（字符串 / 内联表 / 整数 / 字符串数组）。
 fn tml_value(v *TomlVal) int {
-    let b u8 = g_toml.src[g_toml.pos]
+    let b u8 = ts().src[ts().pos]
     if (b == '"' || b == '\'') {
         return tml_string(v)
     }
@@ -399,14 +418,14 @@ fn tml_value(v *TomlVal) int {
             if (b == '-') {
                 neg = 1
             }
-            g_toml.pos += 1
+            ts().pos += 1
         }
         let val int = 0
         let digits int = 0
-        for g_toml.pos < g_toml.len && g_toml.src[g_toml.pos] >= '0' && g_toml.src[g_toml.pos] <= '9' {
-            val = val * 10 + (g_toml.src[g_toml.pos] - '0').to_type(int)
+        for ts().pos < ts().len && ts().src[ts().pos] >= '0' && ts().src[ts().pos] <= '9' {
+            val = val * 10 + (ts().src[ts().pos] - '0').to_type(int)
             digits += 1
-            g_toml.pos += 1
+            ts().pos += 1
         }
         if (digits == 0) {
             return tml_err(v.line, "不支持的值类型")
@@ -419,42 +438,42 @@ fn tml_value(v *TomlVal) int {
 }
 
 // toml_parse_path：读入清单文件并解析；成功 0，I/O 或语法错误 -1。
-// 统一封装 g_toml.src/g_toml.len/g_toml.pos/g_toml.line/g_toml.file 的绑定，避免调用方直接依赖
+// 统一封装 ts().src/ts().len/ts().pos/ts().line/ts().file 的绑定，避免调用方直接依赖
 // TOML 解析器的进程级私有状态。
 pub fn toml_parse_path(path *char) int {
     if (support.read_source(path) != 0) { return -1 }
-    g_toml.src = support.src_ctx().data
-    g_toml.len = support.src_ctx().length
-    g_toml.pos = 0
-    g_toml.line = 1
-    g_toml.file = path
+    ts().src = support.src_ctx().data
+    ts().len = support.src_ctx().length
+    ts().pos = 0
+    ts().line = 1
+    ts().file = path
     return tml_parse()
 }
 
 // tml_parse：解析整个清单。成功 0；语法错误 -1（诊断已输出）。
-// g_toml.src/g_toml.len/g_toml.file 由调用方设置。
+// ts().src/ts().len/ts().file 由调用方设置。
 fn tml_parse() int {
     let cur int = -1
     tml_reset()
     for 1 {
         tml_ws()
-        if (g_toml.pos >= g_toml.len) {
+        if (ts().pos >= ts().len) {
             return 0
         }
-        if (g_toml.src[g_toml.pos] == '[') {
-            g_toml.pos += 1
-            let ks int = g_toml.pos
-            for g_toml.pos < g_toml.len && tml_is_bare(g_toml.src[g_toml.pos]) {
-                g_toml.pos += 1
+        if (ts().src[ts().pos] == '[') {
+            ts().pos += 1
+            let ks int = ts().pos
+            for ts().pos < ts().len && tml_is_bare(ts().src[ts().pos]) {
+                ts().pos += 1
             }
-            let kn int = g_toml.pos - ks
+            let kn int = ts().pos - ks
             if (kn == 0) {
-                return tml_err(g_toml.line, "节名不能为空")
+                return tml_err(ts().line, "节名不能为空")
             }
-            if (g_toml.pos >= g_toml.len || g_toml.src[g_toml.pos] != ']') {
-                return tml_err(g_toml.line, "期望 ']'")
+            if (ts().pos >= ts().len || ts().src[ts().pos] != ']') {
+                return tml_err(ts().line, "期望 ']'")
             }
-            g_toml.pos += 1
+            ts().pos += 1
             cur = tml_sec_push(ks, kn)
             if (cur < 0) {
                 return -1
@@ -463,21 +482,21 @@ fn tml_parse() int {
         }
         // 键值行（必须在节内）
         if (cur < 0) {
-            return tml_err(g_toml.line, "键值必须位于节内（先写 [project]）")
+            return tml_err(ts().line, "键值必须位于节内（先写 [project]）")
         }
-        let ks2 int = g_toml.pos
-        for g_toml.pos < g_toml.len && tml_is_bare(g_toml.src[g_toml.pos]) {
-            g_toml.pos += 1
+        let ks2 int = ts().pos
+        for ts().pos < ts().len && tml_is_bare(ts().src[ts().pos]) {
+            ts().pos += 1
         }
-        let kn2 int = g_toml.pos - ks2
+        let kn2 int = ts().pos - ks2
         if (kn2 == 0) {
-            return tml_err(g_toml.line, "此处需要一个键")
+            return tml_err(ts().line, "此处需要一个键")
         }
         tml_ws()
-        if (g_toml.pos >= g_toml.len || g_toml.src[g_toml.pos] != '=') {
-            return tml_err(g_toml.line, "期望 '='")
+        if (ts().pos >= ts().len || ts().src[ts().pos] != '=') {
+            return tml_err(ts().line, "期望 '='")
         }
-        g_toml.pos += 1
+        ts().pos += 1
         tml_ws()
         let v TomlVal
         v.key_off = tml_intern(ks2, kn2)
@@ -485,7 +504,7 @@ fn tml_parse() int {
             return -1
         }
         v.key_len = kn2
-        v.line = g_toml.line
+        v.line = ts().line
         v.sval_off = -1
         v.sval_len = 0
         v.path_off = -1
@@ -499,16 +518,16 @@ fn tml_parse() int {
             return -1
         }
         // 行尾：行内空白与注释后必须换行或 EOF（跨行跳过交回主循环）
-        for g_toml.pos < g_toml.len && (g_toml.src[g_toml.pos] == ' ' || g_toml.src[g_toml.pos] == '\t' || g_toml.src[g_toml.pos] == '\r') {
-            g_toml.pos += 1
+        for ts().pos < ts().len && (ts().src[ts().pos] == ' ' || ts().src[ts().pos] == '\t' || ts().src[ts().pos] == '\r') {
+            ts().pos += 1
         }
-        if (g_toml.pos < g_toml.len && g_toml.src[g_toml.pos] == '#') {
-            for g_toml.pos < g_toml.len && g_toml.src[g_toml.pos] != '\n' {
-                g_toml.pos += 1
+        if (ts().pos < ts().len && ts().src[ts().pos] == '#') {
+            for ts().pos < ts().len && ts().src[ts().pos] != '\n' {
+                ts().pos += 1
             }
         }
-        if (g_toml.pos < g_toml.len && g_toml.src[g_toml.pos] != '\n') {
-            return tml_err(g_toml.line, "一行只能有一个键值（期望换行）")
+        if (ts().pos < ts().len && ts().src[ts().pos] != '\n') {
+            return tml_err(ts().line, "一行只能有一个键值（期望换行）")
         }
     }
     return 0

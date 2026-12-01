@@ -66,12 +66,14 @@ struct BuildCtx {
     self_path *char // 自身路径（读取编译器指纹）
     cache_store cache.CacheStore // 全局 content store（C4；off 时 enabled=0）
     cache_debug int // 1 = YH_CACHE_DEBUG，输出 ActionID 与命中原因
+    li link.LiState // --link 选择、生效组、库与运行时参数（一次构建命令）
 
     sched_limit int         // worker 并发上限（YH_WORKERS，缺省 4）
     sched_limit_ready int   // 1 = 已读环境变量
 
     dep list.List           // 依赖接口记录（元素类型 BDep）
     dep_base int            // 本模块接口加载前 c_mod_n 基线
+    worker_parent int       // fork worker 记录的父 pid；0 = 单进程/未设置
 }
 
 struct LLVMEmitResult {
@@ -81,7 +83,16 @@ struct LLVMEmitResult {
 
 // bc：构建会话上下文的唯一入口。
 fn bc() *BuildCtx {
-    return &g_build_ctx
+    if (support.session().build_ctx == 0) {
+        let p *BuildCtx = support.alloc_zero(sizeof(BuildCtx).to_type(u64)).to_type(*BuildCtx)
+        support.session().build_ctx = p.to_type(*void)
+    }
+    return support.session().build_ctx.to_type(*BuildCtx)
+}
+
+// link_state：本构建命令的链接状态；testkit 链接测试二进制时复用。
+pub fn link_state() *link.LiState {
+    return &bc().li
 }
 
 // bdep_count：当前模块的依赖接口记录数。
@@ -111,7 +122,7 @@ fn mb_job_dep_at(job *ModuleJob, i int) *BDep {
 @[extern] fn yh_win_spawn_wait(argv **char, argc int) int
 
 // mb_resolve_self_path：把 PATH 命令名解析为编译器指纹可读取的文件路径。
-pub fn mb_resolve_self_path() int {
+fn mb_resolve_self_path() int {
     if (bc().self_path != 0) {
         return 0
     }
@@ -403,7 +414,7 @@ pub fn mb_intern_arg(s *char, olen *int) int {
 }
 
 // mb_select_links：把 cli 解析出的 --link 组名登记进链接选择表。
-// 调用方已先 link.li_select_reset()；0 成功、2 组名非法、-1 内部失败。
+// 调用方已先 link.li_select_reset(&bc().li)；0 成功、2 组名非法、-1 内部失败。
 fn mb_select_links(links []*char) int {
     let i int = 0
     for i < len(links) {
@@ -416,7 +427,7 @@ fn mb_select_links(links []*char) int {
             errors.fail("--link 组名只能包含字母、数字、_、-")
             return 2
         }
-        if (link.li_select_add(lo, ll) != 0) { return -1 }
+        if (link.li_select_add(&bc().li, lo, ll) != 0) { return -1 }
         i += 1
     }
     return 0
@@ -433,7 +444,7 @@ pub fn cmd_build(out_path *char, module_arg *char, has_module int, links []*char
     let mod_arg_off int = -1
     let mod_arg_len int = 0
     let mod_arg_n int = 0
-    link.li_select_reset()
+    link.li_select_reset(&bc().li)
     let link_rc int = mb_select_links(links)
     if (link_rc != 0) {
         return link_rc
@@ -447,7 +458,7 @@ pub fn cmd_build(out_path *char, module_arg *char, has_module int, links []*char
         mod_arg_len = sl
         mod_arg_n = 1
     }
-    if (support.session().check_only != 0 && link.li_select_count() > 0) {
+    if (support.session().check_only != 0 && link.li_select_count(&bc().li) > 0) {
         errors.fail("yh check 不支持 --link")
         return 2
     }
@@ -489,7 +500,7 @@ pub fn cmd_build(out_path *char, module_arg *char, has_module int, links []*char
     } else {
         rootmod = pj_entry_mod(pj)
     }
-    if (rootmod < 0 && link.li_select_count() > 0) {
+    if (rootmod < 0 && link.li_select_count(&bc().li) > 0) {
         errors.fail("库项目没有可链接产物，--link 不适用")
         return 2
     }
@@ -543,7 +554,7 @@ pub fn cmd_build(out_path *char, module_arg *char, has_module int, links []*char
             for outbuf[on] != 0 { on += 1 }
         }
         outbuf[on] = 0
-        if (link.mb_link(support.arr_cstr(outbuf), build_off, build_len, count, pj) != 0) {
+        if (link.mb_link(support.arr_cstr(outbuf), build_off, build_len, count, pj, &bc().li) != 0) {
             return 1
         }
         support.out_s("构建完成: ")
@@ -563,7 +574,7 @@ pub fn cmd_run(links []*char) int {
     if (mb_resolve_self_path() != 0) {
         return 1
     }
-    link.li_select_reset()
+    link.li_select_reset(&bc().li)
     let link_rc int = mb_select_links(links)
     if (link_rc != 0) {
         return link_rc
@@ -613,10 +624,10 @@ pub fn cmd_run(links []*char) int {
     let bn int = proj.default_binary_path(root_off, root_len, build_off,
         pj, &binbuf[0])
     if (bn < 0) { return 1 }
-    if (link.mb_link(support.arr_cstr(binbuf), build_off, build_len, count, pj) != 0) {
+    if (link.mb_link(support.arr_cstr(binbuf), build_off, build_len, count, pj, &bc().li) != 0) {
         return 1
     }
-    if (link.li_apply_runtime_env() != 0) { return 1 }
+    if (link.li_apply_runtime_env(&bc().li) != 0) { return 1 }
     // 运行（继承 stdout/stderr；退出码由 waitpid 状态字解码）。
     let args [2]*char
     args[0] = support.arr_cstr(binbuf)
@@ -649,6 +660,12 @@ pub fn mb_print_contracts() int {
     n = support.append_byte(&buf[0], n, '\n')
     n = support.append_str(&buf[0], n, "ir-module=")
     n = support.append_int(&buf[0], n, ir.IR_MODULE_SERIAL_VERSION)
+    n = support.append_byte(&buf[0], n, '\n')
+    n = support.append_str(&buf[0], n, "cache-schema=")
+    n = support.append_int(&buf[0], n, cache.CACHE_SCHEMA_VERSION)
+    n = support.append_byte(&buf[0], n, '\n')
+    n = support.append_str(&buf[0], n, "ir-function-cache=")
+    n = support.append_int(&buf[0], n, ir.IR_FUNCTION_CACHE_VERSION)
     n = support.append_byte(&buf[0], n, '\n')
     buf[n] = 0
     support.out_s(support.arr_cstr(&buf[0]))
@@ -747,7 +764,7 @@ pub fn mb_build_modules(dir *char, count int, root_off int, root_len int,
 }
 
 // mb_restore_front_file：将当前解析器切换到项目索引时保存的只读快照。
-pub fn mb_restore_front_file(path *char, fi int) int {
+fn mb_restore_front_file(path *char, fi int) int {
     if (support.ctl().front_cache == 0 || proj.file(fi).source == 0
         || proj.file(fi).tokens == 0) {
         return errors.fail("内部错误：模块 worker 缺少前端文件快照")
@@ -846,7 +863,7 @@ pub fn mb_emit_module(mod_off int, mod_len int, prov_off int, prov_len int,
 @[extern] fn getppid() int
 
 // mb_worker_parent_set：子进程入口记录父 pid（fork 后、开始编译前调用一次）。
-fn mb_worker_parent_set() void { mb_worker_parent = getppid() }
+fn mb_worker_parent_set() void { bc().worker_parent = getppid() }
 
 // unused_function_report：检查给定文件集合里声明的私有函数是否被引用。
 // files 是模块的文件号数组；sym_base 是本模块 pass1 起点的符号下标

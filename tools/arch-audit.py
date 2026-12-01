@@ -92,10 +92,10 @@ PUB_UNUSED_BUDGET = {
 
 # 模块级可变 `let` 预算（2026-11-29 基线，只减不增）。
 GLOBAL_LET_BUDGET = {
-    "ast": 6, "backend": 0, "build": 3, "builtin": 0, "cache": 1,
-    "check": 28, "comptime": 6, "errors": 1, "ir": 0, "lex": 1,
-    "link": 3, "lower": 0, "main": 2, "parse": 3, "proj": 5,
-    "support": 2, "table": 3, "testkit": 1, "token": 1, "types": 0,
+    "ast": 0, "backend": 0, "build": 0, "builtin": 0, "cache": 0,
+    "check": 0, "comptime": 0, "errors": 1, "ir": 0, "lex": 0,
+    "link": 0, "lower": 0, "main": 0, "parse": 0, "proj": 0,
+    "support": 0, "table": 0, "testkit": 0, "token": 0, "types": 0,
 }
 
 # 超过 1000 行的文件预算：2026-11-29 P1 拆完后为空；新增 >1000 行文件即失败。

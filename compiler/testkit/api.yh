@@ -25,6 +25,17 @@ import link
 // selector_in 可空；filter_in 可空；timeout_ms 已由 driver 校验范围。
 pub fn mb_run_test_command(selector_in *char, has_selector int, filter_in *char,
     timeout_ms int, list_mode int, no_run int) int {
+    // 一次 yh test 的发现态完全落在此栈上结构；入口返回即释放。
+    let tc TcState
+    tc.cases = 0
+    tc.case_n = 0
+    tc.case_cap = 0
+    tc.decls = 0
+    tc.decl_n = 0
+    tc.decl_cap = 0
+    tc.root_proj = -1
+    tc.root_off = -1
+    tc.root_len = 0
     let selector *char = 0
     if (has_selector != 0) {
         selector = selector_in
@@ -42,13 +53,12 @@ pub fn mb_run_test_command(selector_in *char, has_selector int, filter_in *char,
         filter_off = fo
         filter_len = fl
     }
-    if (build.mb_resolve_self_path() != 0) { return 1 }
     support.src_ctx().path = "yh"
     support.ctl().front_cache = 1
     support.session().test_mode = 1
     // YT2a：测试体降低为模块内 pub 无参 void 函数并发布对象；不链接、不执行。
     support.session().check_only = 0
-    if (build.load_stdlib() != 0) { return 1 }
+    if (build.mb_test_init() != 0) { return 1 }
     let single_file int = 0
     let abs_file [1100]u8
     abs_file[0] = 0
@@ -91,9 +101,9 @@ pub fn mb_run_test_command(selector_in *char, has_selector int, filter_in *char,
             }
         }
     }
-    let count int = tc_discover(pj, mod_filter, file_filter)
+    let count int = tc_discover(&tc, pj, mod_filter, file_filter)
     if (count < 0) { return 1 }
-    proj.ctx().test_key = tc_test_key(count)
+    proj.ctx().test_key = tc_test_key(&tc, count)
     // 发现阶段把 task token 指针停在最后一个项目文件的快照上；worker 随后
     // 加载接口时会复用 token.ctx().cap 并可能 free(token.ctx().tokens)。这里清空，避免释放
     // p_files 持有的只读 token 数组。
@@ -117,7 +127,7 @@ pub fn mb_run_test_command(selector_in *char, has_selector int, filter_in *char,
     support.session().active_file = -1
     parse.mod_reset_file()
     if (list_mode != 0) {
-        tc_print(filter_off, filter_len)
+        tc_print(&tc, filter_off, filter_len)
         return 0
     }
     if (count == 0) {
@@ -169,10 +179,10 @@ pub fn mb_run_test_command(selector_in *char, has_selector int, filter_in *char,
         let sel int = 1
         if (filter_off >= 0) {
             let idb [1024]u8
-            let idn int = tc_identity(g_tc.cases[si], &idb[0])
+            let idn int = tc_identity(&tc, tc.cases[si], &idb[0])
             sel = tc_contains(&idb[0], idn, filter_off, filter_len)
         }
-        g_tc.cases[si].sel = sel
+        tc.cases[si].sel = sel
         if (sel != 0) {
             order[selected] = si
             selected += 1
@@ -189,12 +199,12 @@ pub fn mb_run_test_command(selector_in *char, has_selector int, filter_in *char,
     let failed int = 0
     let gi int = 0
     for gi < selected {
-        let target int = g_tc.cases[order[gi]].mod
+        let target int = tc.cases[order[gi]].mod
         let glimit int = 1
-        for gi + glimit < selected && g_tc.cases[order[gi + glimit]].mod == target {
+        for gi + glimit < selected && tc.cases[order[gi + glimit]].mod == target {
             glimit += 1
         }
-        if (tc_build_and_run(pj, target, order, gi, glimit, root_off, root_len,
+        if (tc_build_and_run(&tc, pj, target, order, gi, glimit, root_off, root_len,
                 timeout_ms, &passed, &skipped, &failed) != 0) {
             free(order.to_type(*void))
             return 1

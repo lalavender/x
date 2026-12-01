@@ -1,5 +1,7 @@
 module support
 
+import errors
+
 // ============================================================================
 // api.yh —— support 模块公开面（pub 函数/结构体与 @[extern] 声明）
 //
@@ -75,6 +77,17 @@ pub struct SessionCtx {
     ct_iface_mode int // 1：正在读取 .s.ct（识别生成的来源映射注释）
     ct_origin_active int // 1：当前声明从 .s.ct 来源映射切换到定义源码
     ct_origin_line int // 当前 CT 函数定义源码体起始行
+    cache_store *void // 当前任务绑定的全局内容缓存 Store；0 = 未绑定
+    token_ctx *void // 当前任务的 token 表/游标（token.yh 私有类型，惰性分配）
+    build_ctx *void // 构建会话 BuildCtx（build.yh 私有类型，惰性分配）
+    link_state *void // link 工具链状态 LinkState（link/context.yh 私有类型）
+    argv_utf8 *void // Windows UTF-8 argv 存储（main/argv.windows.yh 私有类型）
+    ast_arenas *void // ast 全部 arena/声明索引（ast/api.yh 私有类型）
+    project_ctx *void // proj 项目模型（proj/api.yh 私有类型）
+    model_store *void // table 语义表存储（table/api.yh 私有类型）
+    parse_state *void // parse 状态根（parse/zz_parse_state.yh 私有类型）
+    check_state *void // check 状态根（check/zz_check_state.yh 私有类型）
+    ct_state *void // comptime 状态根（comptime/ct_zz_state.yh 私有类型）
 }
 
 // BuildCtl：构建/发射的控制位（与统计无关的开关与身份）。
@@ -96,27 +109,8 @@ pub struct ModuleSym {
 
 // msym：模块符号后缀的窄口。
 pub fn msym() *ModuleSym {
-    return &g_support.sym
+    return &sup().sym
 }
-
-// SupportCtx：support 的单例。把统计/源/名字池收在一个结构里，
-// 避免每类状态各占一个模块级 `let`；新增基础状态加到本结构。
-pub struct SupportCtx {
-    ctl BuildCtl
-    src SourceCtx
-    pool PoolCtx
-    session SessionCtx
-    sym ModuleSym
-    cfg *TargetCfg
-    fallback TargetCfg
-}
-
-// g_support：进程内唯一的 support 状态（零初始化）。
-// 生命周期 = 进程级；fork worker 通过 COW 继承，各自写自己的副本。
-let g_support SupportCtx
-
-// FileScope / ImportEnt / ModNsEnt / ModInfo 定义在 proj 模块（2026-11-10 迁出，
-// ADR-0024）；support 不再持有文件作用域数据。
 
 // Res：一次表达式求值的结果描述符（类型、常量性、字面量与编译期诊断）。
 // 语义动作边解析边求值，每个表达式节点通过 *Res 出参返回。
@@ -166,10 +160,10 @@ pub struct GLabel {
     defined int        // 1 = 已见定义点
 }
 
-// ModelStore：前端语义表的全部存储。
-// 生命周期 = 一个编译任务（state_init 时整体清零，释放旧缓冲）。
-
-// FrontCtx：前端每任务瞬时状态。字段语义见各自行尾注释。
+// FrontCtx：前端每任务瞬时状态。字段描述「当前正在编译哪个函数体的哪个
+// 位置」（函数体游标、调用实参收集、字面量临时槽、for-in 槽位、短路/三元
+// 标签栈、溢出槽等）。parse 写、check 读写、ast/token 也读；生命周期 =
+// 一个编译单元/函数，随 sup().front 一起复用。
 pub struct FrontCtx {
     c_ct_origin_buf *u8 // [任务私有] .s.ct 来源映射解码路径（堆分配倍增扩容），独立于 sidecar 路径
     c_ct_origin_buf_cap int // 来源映射路径缓冲容量；同样任务生命期持有
@@ -240,12 +234,35 @@ pub struct FrontCtx {
     c_cnt_stk *int
 }
 
-// g_front：前端每任务状态单例（worker 进程内一份）。
-// FrontCtx 的字段描述「当前正在编译哪个函数体的哪个位置」（函数体游标、调用
-// 实参收集、字面量临时槽、for-in 槽位、短路/三元标签栈、溢出槽等）。parse 写、
-// check 读写、ast/token 也读，而 parse 依赖 check，收在 support 是唯一无环的选择。
-// 生命周期 = 一个编译单元/函数（session_reset 清零，函数开始处按需重置）。
-let g_front FrontCtx
+// SupportCtx：support 的单例。把统计/源/名字池收在一个结构里，
+// 避免每类状态各占一个模块级 `let`；新增基础状态加到本结构。
+pub struct SupportCtx {
+    ctl BuildCtl
+    src SourceCtx
+    pool PoolCtx
+    session SessionCtx
+    sym ModuleSym
+    cfg *TargetCfg
+    fallback TargetCfg
+    front FrontCtx // 前端每任务瞬时状态（原 g_front）
+}
+
+// sup：support 会话状态；首次使用时分配并挂到 errors 的根槽。
+// 生命周期 = 进程级；fork worker 通过 COW 继承，各自写自己的副本。
+fn sup() *SupportCtx {
+    if (errors.root_support() == 0) {
+        let p *SupportCtx = alloc_zero(sizeof(SupportCtx).to_type(u64)).to_type(*SupportCtx)
+        errors.root_set_support(p.to_type(*void))
+    }
+    return errors.root_support().to_type(*SupportCtx)
+}
+
+// FileScope / ImportEnt / ModNsEnt / ModInfo 定义在 proj 模块（2026-11-10 迁出，
+// ADR-0024）；support 不再持有文件作用域数据。
+
+// ModelStore：前端语义表的全部存储。
+// 生命周期 = 一个编译任务（state_init 时整体清零，释放旧缓冲）。
+
 
 // res_reset：Res 的纯字段清零（type_id 置为 tid，其余回到"未记录"初值）。
 // 与 Res 同层定义，check.sem_res_reset 委托到此处；parse 的纯语法模式
@@ -293,44 +310,44 @@ pub fn res_copy(dst *Res, src *Res) int {
 
 // ctl：构建控制位窄口；返回单例中的 ctl 指针。
 pub fn ctl() *BuildCtl {
-    return &g_support.ctl
+    return &sup().ctl
 }
 
 // pool_ctx：名字池上下文窄口；返回单例中的 pool 指针。
 pub fn pool_ctx() *PoolCtx {
-    return &g_support.pool
+    return &sup().pool
 }
 
 // session：会话开关窄口；返回单例中的 session 指针。
 pub fn session() *SessionCtx {
-    return &g_support.session
+    return &sup().session
 }
 
 // data_label：当前可用的下一个标签号。
 pub fn data_label() int {
-    return g_support.session.data_label
+    return sup().session.data_label
 }
 
 // data_label_advance：取当前标签号并推进一位（返回分配到的标签）。
 pub fn data_label_advance() int {
-    let lbl int = g_support.session.data_label
-    g_support.session.data_label += 1
+    let lbl int = sup().session.data_label
+    sup().session.data_label += 1
     return lbl
 }
 
 // data_label_set：把计数器设到 v（跳号/回滚用）。
 pub fn data_label_set(v int) void {
-    g_support.session.data_label = v
+    sup().session.data_label = v
 }
 
 // data_label_reset：会话开始复位（0 保留给 NULL）。
 fn data_label_reset() void {
-    g_support.session.data_label = 1
+    sup().session.data_label = 1
 }
 
 // fc：前端瞬时状态窄口。
 pub fn fc() *FrontCtx {
-    return &g_front
+    return &sup().front
 }
 
 // sem_fold_const_binop：按 yh 整数类型执行有边界的常量二元运算。

@@ -405,7 +405,7 @@ libs/json/surface.yh    parse/parse_text/root/release、诊断
 - **验收**：六组 API/文件断言已迁入 `libs/json/json.test.yh`（12 test / 127
   断言，`yh test json`），`jsonmodel` 保留为 `build-check.py` 的公开面 smoke；
   原 `tests/json/run.py` 与 `make test-json` 已删除。迁移记录见
-  [YT4-P1](../01-finished/yh-YT4-P1-json迁移-2026-10-25.md)。
+  [YT4-P1](../01-finished/archive/2026-10/yh-YT4-P1-json迁移-2026-10-25.md)。
 - **未完成**：JSONTestSuite 一致性语料（J5）、Python 差分、分配失败注入与低
   预算门（J4）、`test-json-install`（J7）。
 - **实现约束记录**：当前后端（种子与 HEAD 均有）对超长函数体、部分调用语句

@@ -47,7 +47,7 @@
 
 ## 3. compiler/ 模块节点与 import 边（compiler-modules.dot）
 
-20 个模块（2026-11-29 `just arch-report`：219 文件 / 66,701 行 / 110 条边；docs/03-design/yh-模块职责-当前实现.md:3-7）。
+20 个模块（2026-11-29 `just arch-report`：221 文件 / 66,914 行 / 110 条边；docs/03-design/yh-模块职责-当前实现.md:3-7）。
 声明均在各目录 `api.yh:1`（`cmd/yh` 声明 `module main`）。下表为 **api.yh 头部 import
 + 实现文件补充 import** 的实测并集（2026-11-23 逐文件核实）。
 
@@ -145,7 +145,7 @@ string / memory / testing 未列入 `[lib]`（待验证其对外可导入性，�
    「support 只依赖 types/errors」，而 support 的实际 import 只有 errors（`types.` 仅出现在注释）。
    验证：下轮文档刷新时以代码为准统一 §1/§2/§3。
 2. **模块与规模数字多处漂移**。2026-11-29 已更新为 20 模块/110 边；后续以 `just arch-report` 为准，
-   :153 写 19 模块/63,396 行；当前为 20 模块 / 219 文件 / 66,701 行（2026-11-29 arch-report）。
+   :153 写 19 模块/63,396 行；当前为 20 模块 / 221 文件 / 66,914 行（2026-11-30 arch-report）。
 3. **README 版本滞后**。README.md:9 写「当前版本 0.0.12」；compiler/project.toml 与
    compiler/cmd/yh/api.yh 均为 0.0.16。
 4. **string/memory/testing 未注册 [lib]**。三模块存在且被项目内 import（net→string、

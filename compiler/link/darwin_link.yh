@@ -5,18 +5,6 @@ import backend
 import proj
 import libs.os
 
-// DarwinLinkConfig：保存一次编译进程使用的 Darwin SDK 与部署身份；字符串由本模块持有。
-struct DarwinLinkConfig {
-    sdk_root *char
-    sdk_version [32]u8
-    min_os [32]u8
-    min_parts [3]int
-    sdk_identity [32]u8
-    min_ready int
-    ready int
-}
-
-let cmd_darwin_link_config DarwinLinkConfig
 
 // cmd_darwin_version：解析两段或三段十进制版本，规范化为 major.minor.patch。
 // 不接受空白、符号、空段、零主版本或超过 9999 的组件。
@@ -410,7 +398,7 @@ fn cmd_darwin_sdk_scan_dir(dir *char, best *u8, best_len *int, best_parts *int) 
         if (cmd_darwin_sdk_name_parts(result.entry.name, name_len, &parts[0]) != 0) {
             continue
         }
-        if (cmd_darwin_version_compare(&cmd_darwin_link_config.min_parts[0],
+        if (cmd_darwin_version_compare(&lstate().darwin.min_parts[0],
                 &parts[0]) > 0) {
             continue
         }
@@ -516,7 +504,7 @@ fn cmd_darwin_sdk_validate_explicit() int {
             &version[0], &identity[0], &sdk_parts[0]) != 0) {
         return errors.fail("SDKROOT 不含有效的 macOS SDKSettings.json Version 字段")
     }
-    if (cmd_darwin_version_compare(&cmd_darwin_link_config.min_parts[0], &sdk_parts[0]) > 0) {
+    if (cmd_darwin_version_compare(&lstate().darwin.min_parts[0], &sdk_parts[0]) > 0) {
         return errors.fail("MACOSX_DEPLOYMENT_TARGET 高于所选 macOS SDK 版本")
     }
     return 0
@@ -526,7 +514,7 @@ fn cmd_darwin_sdk_validate_explicit() int {
 // 编译/`--emit-asm`/`--emit-llvm` 只需要目标 minOS；SDK 仅链接期需要。
 fn cmd_darwin_min_os_configure() int {
     if (proj.cfg().target.os != support.TARGET_OS_DARWIN) { return 0 }
-    if (cmd_darwin_link_config.min_ready != 0) { return 0 }
+    if (lstate().darwin.min_ready != 0) { return 0 }
 
     let min_off int; let min_len int
     if (proj.env_fetch("MACOSX_DEPLOYMENT_TARGET", &min_off, &min_len) != 0) {
@@ -535,15 +523,15 @@ fn cmd_darwin_min_os_configure() int {
     let min_source *char = min_len > 0 ? proj.pool_str(min_off) : "14.0.0"
     if (min_len == 0) { min_len = 6 }
     if (cmd_darwin_version(min_source.to_type(*u8), min_len,
-            &cmd_darwin_link_config.min_os[0],
-            &cmd_darwin_link_config.min_parts[0]) != 0) {
+            &lstate().darwin.min_os[0],
+            &lstate().darwin.min_parts[0]) != 0) {
         return errors.fail("MACOSX_DEPLOYMENT_TARGET 必须是 major.minor 或 major.minor.patch")
     }
-    if (cmd_darwin_link_config.min_parts[0] < 14) {
+    if (lstate().darwin.min_parts[0] < 14) {
         return errors.fail("本 Darwin LLVM 候选仅承诺 macOS 14.0.0 及以上部署版本")
     }
     if (cmd_darwin_sdk_validate_explicit() != 0) { return -1 }
-    cmd_darwin_link_config.min_ready = 1
+    lstate().darwin.min_ready = 1
     return 0
 }
 
@@ -551,7 +539,7 @@ fn cmd_darwin_min_os_configure() int {
 // SDKROOT 有值时绝不回退 xcrun；只有链接/缓存身份路径需要本函数。
 fn cmd_darwin_link_configure() int {
     if (proj.cfg().target.os != support.TARGET_OS_DARWIN) { return 0 }
-    if (cmd_darwin_link_config.ready != 0) { return 0 }
+    if (lstate().darwin.ready != 0) { return 0 }
     if (cmd_darwin_min_os_configure() != 0) { return -1 }
 
     let root_off int; let root_len int
@@ -598,11 +586,11 @@ fn cmd_darwin_link_configure() int {
     }
 
     let sdk_parts [3]int
-    if (cmd_darwin_sdk_settings((&root[0]).to_type(*char), &cmd_darwin_link_config.sdk_version[0],
-            &cmd_darwin_link_config.sdk_identity[0], &sdk_parts[0]) != 0) {
+    if (cmd_darwin_sdk_settings((&root[0]).to_type(*char), &lstate().darwin.sdk_version[0],
+            &lstate().darwin.sdk_identity[0], &sdk_parts[0]) != 0) {
         return errors.fail("SDKROOT 不含有效的 macOS SDKSettings.json Version 字段")
     }
-    if (cmd_darwin_version_compare(&cmd_darwin_link_config.min_parts[0], &sdk_parts[0]) > 0) {
+    if (cmd_darwin_version_compare(&lstate().darwin.min_parts[0], &sdk_parts[0]) > 0) {
         return errors.fail("MACOSX_DEPLOYMENT_TARGET 高于所选 macOS SDK 版本")
     }
     let owned *char = malloc((root_length + 1).to_type(u64)).to_type(*char)
@@ -610,27 +598,27 @@ fn cmd_darwin_link_configure() int {
     let i int = 0
     for i < root_length { owned[i] = root[i].to_type(char); i += 1 }
     owned[root_length] = 0
-    cmd_darwin_link_config.sdk_root = owned
-    cmd_darwin_link_config.ready = 1
+    lstate().darwin.sdk_root = owned
+    lstate().darwin.ready = 1
     return 0
 }
 
 // cmd_darwin_sdk_root：返回当前会话校验过的 SDK 根路径，供 Mach-O 链接与缓存签名使用。
 fn cmd_darwin_sdk_root() *char {
     if (cmd_darwin_link_configure() != 0) { return 0 }
-    return cmd_darwin_link_config.sdk_root
+    return lstate().darwin.sdk_root
 }
 
 // cmd_darwin_sdk_version：返回 SDKSettings.json 中的规范化 SDK 版本。
 fn cmd_darwin_sdk_version() *char {
     if (cmd_darwin_link_configure() != 0) { return 0 }
-    return (&cmd_darwin_link_config.sdk_version[0]).to_type(*char)
+    return (&lstate().darwin.sdk_version[0]).to_type(*char)
 }
 
 // cmd_darwin_sdk_identity：返回 SDK 根路径与 SDKSettings.json 字节生成的会话摘要。
 fn cmd_darwin_sdk_identity() *char {
     if (cmd_darwin_link_configure() != 0) { return 0 }
-    return (&cmd_darwin_link_config.sdk_identity[0]).to_type(*char)
+    return (&lstate().darwin.sdk_identity[0]).to_type(*char)
 }
 
 // mb_macho_u32：按 Mach-O little-endian 规则读取一个已界限检查的 32 位字段。

@@ -8,7 +8,7 @@ import cache
 import ir
 import support
 
-// CheckedCacheState：函数级 check 缓存的一次会话状态（单例 g_checked_cache）。
+// CheckedCacheState：函数级 check 缓存的一次会话状态（单例 state().checked）。
 struct CheckedCacheState {
     check_in *ir.IRFunctionCacheSet
     env u64
@@ -18,8 +18,6 @@ struct CheckedCacheState {
     str_first *int
     static_first *int
 }
-
-let g_checked_cache CheckedCacheState
 
 // ============================================================================
 // checked_key.yh —— pass2b 前的函数 check 键（LA3.3 C3）
@@ -160,7 +158,7 @@ pub fn checked_gen_function_key(decl_row int, out *u8) int {
     inputs.opt_level = proj.module_opt_level(file.mod)
     inputs.trimpath = proj.cfg().trimpath
     let key cache.Key
-    if (cache.key_init_function(&key, cache.ACTION_CHECK, g_checked_cache.env,
+    if (cache.key_init_function(&key, cache.ACTION_CHECK, state().checked.env,
             &inputs, support.arr_cstr(&rel_path[0])) != 0) { return -1 }
     if (checked_gen_layout(&key) != 0) { return -1 }
     if (checked_gen_symbol_facts(&key) != 0) { return -1 }
@@ -178,23 +176,23 @@ pub fn checked_gen_function_key(decl_row int, out *u8) int {
 pub fn checked_check_cache_begin(cache_in *ir.IRFunctionCacheSet, env_key u64) void {
     let v ast.AstView
     ast.ast_view(&v)
-    g_checked_cache.check_in = cache_in
-    g_checked_cache.env = env_key
-    g_checked_cache.keys_n = v.decl_count > 0 ? v.decl_count : 0
-    if (g_checked_cache.keys_n > 0) {
-        g_checked_cache.keys = checked_zero_rows(g_checked_cache.keys_n,
+    state().checked.check_in = cache_in
+    state().checked.env = env_key
+    state().checked.keys_n = v.decl_count > 0 ? v.decl_count : 0
+    if (state().checked.keys_n > 0) {
+        state().checked.keys = checked_zero_rows(state().checked.keys_n,
             ir.IR_FUNCTION_CACHE_KEY_SIZE).to_type(*u8)
-        g_checked_cache.type_first = checked_zero_rows(g_checked_cache.keys_n,
+        state().checked.type_first = checked_zero_rows(state().checked.keys_n,
             sizeof(int)).to_type(*int)
-        g_checked_cache.str_first = checked_zero_rows(g_checked_cache.keys_n,
+        state().checked.str_first = checked_zero_rows(state().checked.keys_n,
             sizeof(int)).to_type(*int)
-        g_checked_cache.static_first = checked_zero_rows(g_checked_cache.keys_n,
+        state().checked.static_first = checked_zero_rows(state().checked.keys_n,
             sizeof(int)).to_type(*int)
         let i int = 0
-        for i < g_checked_cache.keys_n {
-            g_checked_cache.type_first[i] = -1
-            g_checked_cache.str_first[i] = -1
-            g_checked_cache.static_first[i] = -1
+        for i < state().checked.keys_n {
+            state().checked.type_first[i] = -1
+            state().checked.str_first[i] = -1
+            state().checked.static_first[i] = -1
             i += 1
         }
     }
@@ -202,40 +200,40 @@ pub fn checked_check_cache_begin(cache_in *ir.IRFunctionCacheSet, env_key u64) v
 
 // checked_check_cache_end：解除挂接；集合仍由 cmd 所有者释放。
 pub fn checked_check_cache_end() void {
-    g_checked_cache.check_in = 0
-    g_checked_cache.env = 0
+    state().checked.check_in = 0
+    state().checked.env = 0
     // 键表保留到本 worker 的 capture 结束；worker 是短生命周期进程，不在此释放。
 }
 
 // checked_check_store_key：保存 pass2b 前的函数键（供 capture 使用）。
 pub fn checked_check_store_key(decl_row int, key *u8) void {
-    if (key == 0 || decl_row < 0 || decl_row >= g_checked_cache.keys_n
-        || g_checked_cache.keys == 0) { return }
+    if (key == 0 || decl_row < 0 || decl_row >= state().checked.keys_n
+        || state().checked.keys == 0) { return }
     let base int = decl_row * ir.IR_FUNCTION_CACHE_KEY_SIZE
     // v3：同一时刻记录模块表规模，capture 用差值判断能否复用切片。
-    if (g_checked_cache.type_first != 0 && g_checked_cache.str_first != 0
-        && g_checked_cache.static_first != 0) {
-        g_checked_cache.type_first[decl_row] = table.ty_count()
-        g_checked_cache.str_first[decl_row] = table.data_str_count()
-        g_checked_cache.static_first[decl_row] = table.static_data_count()
+    if (state().checked.type_first != 0 && state().checked.str_first != 0
+        && state().checked.static_first != 0) {
+        state().checked.type_first[decl_row] = table.ty_count()
+        state().checked.str_first[decl_row] = table.data_str_count()
+        state().checked.static_first[decl_row] = table.static_data_count()
     }
     let i int = 0
     for i < ir.IR_FUNCTION_CACHE_KEY_SIZE {
-        g_checked_cache.keys[base + i] = key[i]
+        state().checked.keys[base + i] = key[i]
         i += 1
     }
 }
 
 // checked_check_cache_active：parser 判断是否启用 check 缓存。
 pub fn checked_check_cache_active() int {
-    return g_checked_cache.check_in != 0 ? 1 : 0
+    return state().checked.check_in != 0 ? 1 : 0
 }
 
 // checked_check_cache_lookup：按键取记录；命中返回 1 并借出 data/size，未命中 0。
 pub fn checked_check_cache_lookup(key *char, out_data **u8, out_size *int) int {
-    if (g_checked_cache.check_in == 0 || key == 0) { return 0 }
+    if (state().checked.check_in == 0 || key == 0) { return 0 }
     let entry *ir.IRFunctionCacheEntry = ir.ir_function_cache_set_find(
-        g_checked_cache.check_in, key)
+        state().checked.check_in, key)
     if (entry == 0 || entry.data == 0 || entry.size <= 0) {
         // 本地索引/记录缺失时查全局 content store；check 键同时是 ActionID。
         let global_data *u8 = 0
@@ -243,11 +241,11 @@ pub fn checked_check_cache_lookup(key *char, out_data **u8, out_size *int) int {
         let global_hit int = cache.store_lookup(cache.store_task(), key,
             cache.OUTPUT_CHECK, &global_data, &global_size)
         if (global_hit == 1) {
-            if (ir.ir_function_cache_set_add(g_checked_cache.check_in, key,
+            if (ir.ir_function_cache_set_add(state().checked.check_in, key,
                     global_data, global_size) != 0) {
                 free(global_data.to_type(*void))
             }
-            entry = ir.ir_function_cache_set_find(g_checked_cache.check_in, key)
+            entry = ir.ir_function_cache_set_find(state().checked.check_in, key)
         }
     }
     if (entry == 0 || entry.data == 0 || entry.size <= 0) { return 0 }

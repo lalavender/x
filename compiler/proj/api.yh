@@ -170,12 +170,20 @@ pub struct ProjectCtx {
     test_file_filter int // 只检查该文件的测试；-1 = 全部文件
     scan_file_off int   // 源码扫描只接受该绝对路径（单文件测试模式）；-1 = 全量
     scan_file_len int
+    toml *void          // project.toml 解析器状态（toml.yh 私有类型，惰性分配）
+    pathstk *int        // topo 环诊断访问路径栈（project_resolve 持有）
+    pathstk_n int       // 栈深；每次 topo 从 0 开始
+    fscope *void        // 当前文件作用域（model.yh 私有类型，惰性分配）
 }
 
 // ctx：项目模型的唯一访问入口。
 // 构建层拿指针后直接读字段；前端只用 proj_20_path 的窄口函数。
 pub fn ctx() *ProjectCtx {
-    return &g_proj
+    if (support.session().project_ctx == 0) {
+        let p *ProjectCtx = support.alloc_zero(sizeof(ProjectCtx).to_type(u64)).to_type(*ProjectCtx)
+        support.session().project_ctx = p.to_type(*void)
+    }
+    return support.session().project_ctx.to_type(*ProjectCtx)
 }
 
 // —— 表窄口：list 存储按下标取元素 ——
@@ -184,59 +192,59 @@ pub fn ctx() *ProjectCtx {
 
 // proj_count：已登记项目数。
 pub fn proj_count() int {
-    return g_proj.projs.count.to_type(int)
+    return ctx().projs.count.to_type(int)
 }
 
 // proj_at：按项目下标取项目快照（指向 list 存储，扩容后失效）。
 pub fn proj_at(i int) *PProj {
-    let base *PProj = list.first(&g_proj.projs).to_type(*PProj)
+    let base *PProj = list.first(&ctx().projs).to_type(*PProj)
     return &base[i]
 }
 
 // mod_count：已登记模块数。
 pub fn mod_count() int {
-    return g_proj.mods.count.to_type(int)
+    return ctx().mods.count.to_type(int)
 }
 
 // mod_at：按模块下标取模块项（指向 list 存储，扩容后失效）。
 pub fn mod_at(i int) *PMod {
-    let base *PMod = list.first(&g_proj.mods).to_type(*PMod)
+    let base *PMod = list.first(&ctx().mods).to_type(*PMod)
     return &base[i]
 }
 
 // import_count：已登记导入数。
 pub fn import_count() int {
-    return g_proj.imports.count.to_type(int)
+    return ctx().imports.count.to_type(int)
 }
 
 // import_at：按导入下标取导入项（指向 list 存储，扩容后失效）。
 pub fn import_at(i int) *PImport {
-    let base *PImport = list.first(&g_proj.imports).to_type(*PImport)
+    let base *PImport = list.first(&ctx().imports).to_type(*PImport)
     return &base[i]
 }
 
 // order_count：本轮拓扑序的模块个数。
 pub fn order_count() int {
-    return g_proj.order.count.to_type(int)
+    return ctx().order.count.to_type(int)
 }
 
 // order_at：拓扑序第 i 个模块下标。
 pub fn order_at(i int) int {
-    let base *int = list.first(&g_proj.order).to_type(*int)
+    let base *int = list.first(&ctx().order).to_type(*int)
     return base[i]
 }
 
 // order_reset：清空拓扑序（保留容量），拓扑排序前调用。
 fn order_reset() void {
-    if (g_proj.order.element_size == 0) {
-        g_proj.order = list.make(sizeof(int).to_type(u64))
+    if (ctx().order.element_size == 0) {
+        ctx().order = list.make(sizeof(int).to_type(u64))
     }
-    g_proj.order.count = 0
+    ctx().order.count = 0
 }
 
 // order_push：把模块下标追加到拓扑序末尾。
 fn order_push(m int) int {
-    if (list.push(&g_proj.order, (&m).to_type(*void)) != list.status_ok) {
+    if (list.push(&ctx().order, (&m).to_type(*void)) != list.status_ok) {
         return errors.fail("内存分配失败")
     }
     return 0
@@ -244,26 +252,26 @@ fn order_push(m int) int {
 
 // mark_at：模块标记值（0 未访问 / 1 访问中 / 2 完成）。
 fn mark_at(m int) int {
-    let base *int = list.first(&g_proj.mark).to_type(*int)
+    let base *int = list.first(&ctx().mark).to_type(*int)
     return base[m]
 }
 
 // mark_set：写模块标记。
 fn mark_set(m int, value int) void {
-    let base *int = list.first(&g_proj.mark).to_type(*int)
+    let base *int = list.first(&ctx().mark).to_type(*int)
     base[m] = value
 }
 
 // mark_reset：把模块标记表重建为 n 个 0（拓扑排序前调用）。
 fn mark_reset(n int) int {
-    if (g_proj.mark.element_size == 0) {
-        g_proj.mark = list.make(sizeof(int).to_type(u64))
+    if (ctx().mark.element_size == 0) {
+        ctx().mark = list.make(sizeof(int).to_type(u64))
     }
-    g_proj.mark.count = 0
+    ctx().mark.count = 0
     let zero int = 0
     let i int = 0
     for i < n {
-        if (list.push(&g_proj.mark, (&zero).to_type(*void)) != list.status_ok) {
+        if (list.push(&ctx().mark, (&zero).to_type(*void)) != list.status_ok) {
             return errors.fail("内存分配失败")
         }
         i += 1
@@ -273,13 +281,13 @@ fn mark_reset(n int) int {
 
 // project_state：项目装载状态（0 未装载 / 1 装载中 / 2 完成）。
 pub fn project_state(p int) int {
-    let base *int = list.first(&g_proj.state).to_type(*int)
+    let base *int = list.first(&ctx().state).to_type(*int)
     return base[p]
 }
 
 // set_project_state：写项目装载状态。
 pub fn set_project_state(p int, value int) void {
-    let base *int = list.first(&g_proj.state).to_type(*int)
+    let base *int = list.first(&ctx().state).to_type(*int)
     base[p] = value
 }
 
@@ -492,31 +500,31 @@ pub fn pproj_env_push(p int, name_off int, name_len int, val_off int,
 
 // cfg：目标/配置的存储地址（gen 经 support.bind_cfg 绑定同一个地址）。
 pub fn cfg() *support.TargetCfg {
-    return &g_proj.cfg
+    return &ctx().cfg
 }
 
 // init：恢复非零初始值。在 support.session_reset() 之后、support.bind_cfg() 之前由编译
 // 入口调用（driver 与模块 worker 各一次，fork 后子进程独立）。
 pub fn init() void {
     // 各表清空但保留容量；零值 List 在首次 add_* 时按元素宽度惰性建立。
-    g_proj.projs.count = 0
-    g_proj.mods.count = 0
-    g_proj.files.count = 0
-    g_proj.imports.count = 0
-    g_proj.state.count = 0
-    g_proj.order.count = 0
-    g_proj.mark.count = 0
-    g_proj.stdlib = -1
-    g_proj.test_project = -1
-    g_proj.test_mod_filter = -1
-    g_proj.test_file_filter = -1
-    g_proj.scan_file_off = -1
-    g_proj.scan_file_len = 0
+    ctx().projs.count = 0
+    ctx().mods.count = 0
+    ctx().files.count = 0
+    ctx().imports.count = 0
+    ctx().state.count = 0
+    ctx().order.count = 0
+    ctx().mark.count = 0
+    ctx().stdlib = -1
+    ctx().test_project = -1
+    ctx().test_mod_filter = -1
+    ctx().test_file_filter = -1
+    ctx().scan_file_off = -1
+    ctx().scan_file_len = 0
     // 文件作用域（模块归属/导入表）随会话复位；缓冲由导入推送路径自行扩容。
     fscope_reset()
     // 目标/配置默认值：显式 --target 优先于项目清单，未指定时目标 = 宿主身份。
     // 默认值只有一份实现（support.target_cfg_defaults），此处只做重置。
-    support.target_cfg_defaults(&g_proj.cfg)
+    support.target_cfg_defaults(&ctx().cfg)
 }
 
 // module_opt_level：模块代码生成优化级（合入 J6-L3）。
@@ -568,8 +576,8 @@ fn pj_list_ready(value *list.List, element_size u64) void {
 
 // add_project：登记一个项目，返回其在 projs 中的下标；内存不足返回 -1。
 pub fn add_project(root_off int, root_len int) int {
-    pj_list_ready(&g_proj.projs, sizeof(PProj).to_type(u64))
-    pj_list_ready(&g_proj.state, sizeof(int).to_type(u64))
+    pj_list_ready(&ctx().projs, sizeof(PProj).to_type(u64))
+    pj_list_ready(&ctx().state, sizeof(int).to_type(u64))
     let pj PProj
     pj.root_off = root_off
     pj.root_len = root_len
@@ -588,12 +596,12 @@ pub fn add_project(root_off int, root_len int) int {
     pj.c_libs = list.make(sizeof(PInput).to_type(u64))
     pj.link_groups = list.make(sizeof(PLinkGroup).to_type(u64))
     pj.envs = list.make(sizeof(PEnv).to_type(u64))
-    if (list.push(&g_proj.projs, (&pj).to_type(*void)) != list.status_ok) {
+    if (list.push(&ctx().projs, (&pj).to_type(*void)) != list.status_ok) {
         return errors.fail("内存分配失败")
     }
     // state 与 projs 一一对应：新项目从「未装载」开始。
     let zero int = 0
-    if (list.push(&g_proj.state, (&zero).to_type(*void)) != list.status_ok) {
+    if (list.push(&ctx().state, (&zero).to_type(*void)) != list.status_ok) {
         return errors.fail("内存分配失败")
     }
     return proj_count() - 1
@@ -633,7 +641,7 @@ pub fn find_project_root(root_off int, root_len int) int {
 // 模块身份是 (项目, 名字, 目录)：不同目录的同名模块是**两个**模块，不合并。
 pub fn add_module(name_off int, name_len int, proj int,
     dir_off int, dir_len int) int {
-    pj_list_ready(&g_proj.mods, sizeof(PMod).to_type(u64))
+    pj_list_ready(&ctx().mods, sizeof(PMod).to_type(u64))
     let row PMod
     row.name_off = name_off
     row.name_len = name_len
@@ -642,7 +650,7 @@ pub fn add_module(name_off int, name_len int, proj int,
     row.proj = proj
     row.files = list.make(sizeof(int).to_type(u64))
     row.is_entry = 0
-    if (list.push(&g_proj.mods, (&row).to_type(*void)) != list.status_ok) {
+    if (list.push(&ctx().mods, (&row).to_type(*void)) != list.status_ok) {
         return errors.fail("内存分配失败")
     }
     return mod_count() - 1
@@ -666,7 +674,7 @@ pub fn add_module_file(mod int, file int) int {
 
 // add_file：登记一个源文件，返回其在 files 中的下标；内存不足返回 -1。
 pub fn add_file(path_off int, path_len int, mod int) int {
-    pj_list_ready(&g_proj.files, sizeof(PFile).to_type(u64))
+    pj_list_ready(&ctx().files, sizeof(PFile).to_type(u64))
     let row PFile
     row.path_off = path_off
     row.path_len = path_len
@@ -678,7 +686,7 @@ pub fn add_file(path_off int, path_len int, mod int) int {
     row.token_n = 0
     row.decls = 0
     row.decl_n = 0
-    if (list.push(&g_proj.files, (&row).to_type(*void)) != list.status_ok) {
+    if (list.push(&ctx().files, (&row).to_type(*void)) != list.status_ok) {
         return errors.fail("内存分配失败")
     }
     return file_count() - 1
@@ -689,7 +697,7 @@ pub fn add_file(path_off int, path_len int, mod int) int {
 // key=跨项目依赖键（-1/0 表示不适用），alias=绑定名。
 pub fn add_import(file int, off int, olen int, koff int, klen int,
     poff int, plen int, aoff int, alen int, line int, col int) int {
-    pj_list_ready(&g_proj.imports, sizeof(PImport).to_type(u64))
+    pj_list_ready(&ctx().imports, sizeof(PImport).to_type(u64))
     let item PImport
     item.file = file
     item.off = off
@@ -704,7 +712,7 @@ pub fn add_import(file int, off int, olen int, koff int, klen int,
     item.col = col
     item.mod = -1
     item.test_only = 0
-    if (list.push(&g_proj.imports, (&item).to_type(*void)) != list.status_ok) {
+    if (list.push(&ctx().imports, (&item).to_type(*void)) != list.status_ok) {
         return errors.fail("内存分配失败")
     }
     return 0

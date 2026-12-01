@@ -1,9 +1,35 @@
 # finish
 
-滚动日志：只保留最近条目（当前为 2026-11-17 ～ 2026-11-29），靠前条目为最新状态。
+滚动日志：只保留最近条目（当前为 2026-11-17 ～ 2026-11-30），靠前条目为最新状态。
 更早条目按批次归档在
-[finish 历史归档](01-finished/finish-历史归档-2026-09-27至2026-10-21.md)
+[finish 历史归档](01-finished/archive/2026-09/finish-历史归档-2026-09-27至2026-10-21.md)
 （文件名区间是首档范围，内容已含 2026-10-22 ～ 2026-11-03 的两批迁入条目）；新增条目写在最前。
+
+## 2026-11-30：CI 发布去重（tag 提交让位分支门）
+
+**结果**：`ci.yml` 新增 `release-tag` 守卫 job。push 时用
+`git tag --points-at HEAD` 匹配 `x.y.z` / `x.y.z-rc.N`，命中则四个平台 job 经
+`needs` + `if` 整体跳过。此前 tag 与分支同一次 push 时，同一提交会跑两遍四端
+`just ci-gate`（分支门 + release 门）；现在只跑 release 那一遍（`KEEP=1`，正是
+打包资产的候选）。PR、`workflow_dispatch` 与 tag 晚于分支单独推送的情况不受
+影响，分支门照常执行，不会漏门。README/AGENTS 的发版步骤补充「分支与 tag 放在
+同一次 push」。
+
+- 校验：三个 workflow 的 YAML 解析通过；在 `0.0.16` 提交上用实际 job 脚本复跑
+  守卫（push → `skip=1`，dispatch → `skip=0`）；`just docs-check` 84 个文档全通过。
+- 只改 workflow/文档，未改编译器与 justfile，未滚种子。
+
+
+## 2026-11-29：契约输出补齐 + testkit 门面收口
+
+**结果**：`yh version --contracts` 现在输出六组契约（补 cache-schema/
+ir-function-cache）；testkit 新增 `mb_test_init`/`mb_test_index_file`/
+`mb_test_restore_file`，直接 build 调用 8→7 处、7→6 符号。
+记录：[01-finished/yh-契约输出与testkit门面-2026-11-29.md](01-finished/yh-契约输出与testkit门面-2026-11-29.md)。
+
+- 门禁：`just test`（50s）、`just selfhost-native`（1m38s，固定点 + 128/128）
+  全绿；未滚种子。
+
 
 ## 2026-11-29：仓库卫生守卫（文档链接 + 版本号）
 
@@ -13,8 +39,9 @@
 记录：[01-finished/yh-仓库卫生守卫-2026-11-29.md](01-finished/yh-仓库卫生守卫-2026-11-29.md)。
 
 - 新增 `docs/03-design/README.md`、`docs/02-plan/README.md`、`docs/01-finished/README.md`
-  作为文档入口；75 个未引用计划归档到 `docs/01-finished/archive/plan/`，
-  `just docs-archive` 守卫 02-plan 无未引用计划；
+  作为文档入口；75 个未引用计划归档到 `docs/01-finished/archive/plan/`，286 份完成文档
+  归档到 `archive/2026-09/`、`archive/2026-10/`；`just docs-archive` 守卫
+  02-plan 无未引用计划且完成文档平铺 ≤200；
 - 门禁：`just docs-check`、`just version-check`、`just test`（51.5s）全绿；
   `just clean` 新增删除 `compiler/tmp`（测试临时产物，699 文件 / 87 MB）。
   未滚种子。
@@ -79,7 +106,7 @@ parser_setup 452、run 235）。libs 17 模块 / 141 文件 / 33,072 行 / **0 �
 `proj` 新增 `toml_parse_path` 公开入口；`pj_bind_imports`/`pj_topo`/
 `pj_topo_multi` 移到 `proj/project_resolve`。testkit 改调 `proj.*`，
 `pj_out_s/np` 下沉 `support.out_s/np`，`mb_mkdir`+`mb_schedule_modules` 合并为
-`mb_build_modules`；testkit 直接 build 调用 15 → 8 处；新增 `build/test_facade.yh` 的 `mb_test_open_current/at`。
+`mb_build_modules`；testkit 直接 build 调用 15 → 7 处；新增 `build/test_facade.yh` 的 `mb_test_open_*`/`mb_test_init`/`mb_test_index_file`/`mb_test_restore_file`。
 TOML 二选一由 [ADR-0029](adr/0029-yh清单解析器保留编译器专用实现.md) 决定保留
 `proj/toml.yh`。新增 `compiler/proj/toml.test.yh`。
 记录：[01-finished/yh-架构降熵与规范化P3-2026-11-29.md](01-finished/yh-架构降熵与规范化P3-2026-11-29.md)。

@@ -5,8 +5,8 @@
 状态：**现行唯一的系统/编译器架构文档**。本文合并并取代 2026-09-30 至 2026-11-05
 期间的架构分析、目标设计、代码复核、差距分析与迁移方案；被合并文件的清单见
 [附录 A](#附录-a已合并文档)。历史版本仍可从 git 历史取回。
-基线：`llvm` 分支（0.0.16 之后），`compiler/` **20 个模块 / 219 个 `.yh` /
-66,701 行 / 110 条依赖边 / 0 个环 / 0 个 >1000 行文件**（2026-11-29 `just arch-report` 实测）。
+基线：`llvm` 分支（0.0.16 之后），`compiler/` **20 个模块 / 221 个 `.yh` /
+66,914 行 / 110 条依赖边 / 0 个环 / 0 个 >1000 行文件**（2026-11-29 `just arch-report` 实测）。
 目录名与模块名一一对应（`compiler/<module>/`，`main` 在 `compiler/cmd/yh/`）。
 
 > **阅读约定（2026-11-08）**：`compiler/gen/` 已于 2026-11-07 删除（模块 19→18，
@@ -141,8 +141,9 @@ bin/yh-<平台>-<架构>（Release 种子）
 - `lld` 继续放一次性子进程，不进入共享线程；LLVM 每次调用使用私有
   Context/TargetMachine。
 - `gen` 已删除（2026-11-07）：跨模块状态经 `support.session()`/`proj.ctx()`/
-  `build.BuildCtx`/`link.context` 访问。但模块级可变 `let` 仍有 42 处
-  （`just arch-report` 2026-11-29 实测），**“会话入口显式化”不等于“状态可线程化”**。
+  `build.BuildCtx`/`link.context` 访问。S1 把 lex/testkit 改为栈上局部、cache
+  Store 迁 `SessionCtx`、各模块上下文按所有者合并后，模块级可变 `let` 仍有 1 处（errors 根槽），
+  **“会话入口显式化”不等于“状态可线程化”**。
 - 线程池/常驻编译/LSP 的前置：AST、CT、诊断、缓存全部显式上下文化；当前不做。
 
 ---
@@ -153,7 +154,7 @@ bin/yh-<平台>-<架构>（Release 种子）
 
 **逐模块职责、规模、依赖与内部拆分的唯一清单已迁到
 [`yh-模块职责-当前实现.md`](yh-模块职责-当前实现.md)**（2026-11-29 实测：
-20 个模块 / 219 个文件 / 66,701 行；目录名与模块名一一对应，全部文件 ≤1000 行）。
+20 个模块 / 221 个文件 / 66,914 行；目录名与模块名一一对应，全部文件 ≤1000 行）。
 
 本节只保留分层意图：`support`/`ir` 是无依赖底座，`token`/`cache`/`lex`/`proj`/`ast`/
 `comptime` 依次叠到语义层，`check` 是语义中心，`parse` 是前端装配，
@@ -359,8 +360,9 @@ eval 入口 **45**（表达式层 36 + 语句层 9）。
 | 缓存键 schema | `CACHE_SCHEMA_VERSION` | 3 | `cache/api.yh` |
 | 函数缓存 | `IR_FUNCTION_CACHE_VERSION` | 3 | `ir/api.yh` |
 
-读取端各自校验、各自拒绝；升级一处不会提示其余四处。这是“契约没有统一入口”，
-不是“完全没有版本号”。下一步应建立统一注册表，至少让 `yh version` 能列出全部版本。
+读取端各自校验、各自拒绝。2026-11-29 起 `yh version --contracts` 已输出六组
+（iface/ctiface/ir-function/ir-module/cache-schema/ir-function-cache）；常量仍由
+各自模块拥有，但已有统一可见入口与 `just version-check` 的版本一致性守卫。
 
 ### 4.4 缓存层次
 
@@ -399,8 +401,9 @@ eval 入口 **45**（表达式层 36 + 语句层 9）。
 | 目标数据模型、ABI 描述 | 目标实例 | 初始化后只读 |
 | 调度、缓存记录、输出提交 | 构建协调者 | 统一处理依赖和提交 |
 
-2026-11-29 实测有 42 个模块级可变 `let`（`just arch-report`；主要分布在
-`ast` 6、`comptime` 6、`proj` 5、`check` 4、`build`/`link`/`parse`/`table` 3、`main`/`support` 2）。
+2026-11-30 实测只剩 **1** 个模块级可变 `let`：`errors` 的 `RootState`
+（`ErrState` + support 指针）。其余模块上下文已锚定到 `support.SessionCtx`；
+support 本身也经该根槽惰性挂载。尚未做到最终 0：根槽仍需显式 Session 参数化。
 判据：**fork 后子进程是否允许各自不同**。
 是则必须是每任务态（`TaskCtx` 或模块私有上下文）；不是则归构建会话/目标/符号表。
 状态入口已归位到 `support`/`proj`/`build`/`link` 的显式上下文，但字段读次数仍高，
@@ -450,9 +453,9 @@ eval 入口 **45**（表达式层 36 + 语句层 9）。
 | 编号 | 问题 | 证据 | 状态 |
 | --- | --- | --- | --- |
 | S1 | 驱动与内核未分离 | 已大体解决：`build`/`proj`/`link`/`cmd` 拆分；`testkit → build` 仍有 15 处（8 个符号）内部引用 | 部分 |
-| S2 | 状态隐式且进程级 | 42 个模块级 `let`（2026-11-29）；会话入口显式化但字段读仍多；无线程隔离 | 部分 |
+| S2 | 状态隐式且进程级 | 1 个模块级 `let`（errors 根槽）；其余模块上下文锚定到 `SessionCtx`；根槽仍未实参化，无线程隔离 | 部分 |
 | S3 | 产物契约未版本化 | 六处独立常量；`.s.i` 已支持区间，IR/缓存各自相等判定 | 部分 |
-| A1 | `build` 仍过载 | 6,069 行 / 16 文件；项目模型已迁 `proj/`（index/load 留 build） | 部分 |
+| A1 | `build` 仍过载 | 6,101 行 / 16 文件；项目模型已迁 `proj/`（index/load 留 build） | 部分 |
 | A3 | `gen` 无内部分层 | 183 `pub fn`、14 入度、基础设施+语义+ABI+平台混居 | 已解决（2026-11-07 `gen` 删除） |
 | A4 | 文档与代码漂移 | 2026-11-29 已把 README 模块表改为“由 `arch-report` 生成”的指路形态；关键数字仍靠人工同步 | 部分 |
 | A6 | `testkit → build` 泄漏 | 15 处（8 个符号）`mb_*`/`cmd_*` 直接引用 | 未解决 |
@@ -1076,7 +1079,7 @@ F7  删除旧语义动作路径、固定点、滚种子
 | A2 | 项目模型文件迁 `proj/`（已完成 project/link/resolve/toml/dir；index/load 留 build） | 中：需先校验 `pj_*` 符号引用 | A1 |
 | A3 | `gen` 按 GEN0–GEN4 拆到 `support`/`token`，语义归 `check`（`diag`/`target` 并入 `support`）；先 GEN1，再 GEN2/F5；GEN3/GEN4 收尾 | 高：全仓 import/状态改写 | A1/A2、前端 F0–F7 |
 | A4 | `ast` 快照独立（P5，候选） | 中 | A3 |
-| A5 | `testkit` 直接 build 引用 15 → 8 处；`pj_bind/topo` 已改 `proj`，`pj_out_*` 下沉 support，`mb_build_modules` 合并 mkdir+调度，项目装载收成 `mb_test_open_*` 门面 | 小 | A1/A2 |
+| A5 | `testkit` 直接 build 引用 15 → 7 处；`pj_bind/topo` 已改 `proj`，`pj_out_*` 下沉 support，`mb_build_modules` 合并 mkdir+调度，项目装载收成 `mb_test_open_*` 门面 | 小 | A1/A2 |
 | A6 | 平台 `TargetDesc` 描述符表 + 平台变体收敛 | 中 | A1–A3 |
 
 ### 9.2 阶段 B：前端契约重构（高成本，单独决策）

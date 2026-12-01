@@ -370,7 +370,7 @@ IRModule 序列化与跨缓存身份未落、首片之外的形态明确拒绝�
 循环头计数 phi 由 continue 与自然回边共同回填；元素和可选 i32 下标绑定、嵌套、
 break/continue 均有 O0/O2 原生运行断言，结构体元素验证按值复制。实现位于
 `compiler/ast/checked_module_forin.yh` 与 `checked_module_lower.yh`；完整记录见
-[`LL4 for-in 完成记录`](../01-finished/yh-LLVM-LL4-for-in-2026-10-17.md)。
+[`LL4 for-in 完成记录`](../01-finished/archive/2026-10/yh-LLVM-LL4-for-in-2026-10-17.md)。
 
 - [x] 按“嵌套循环与 break/continue → 无限循环 → switch → goto/label → for-in”逐行建用例。
 - [x] 每行先用 LLVM 编译触发 unsupported，再实现该行并独立运行；不一次混入所有控制流。
@@ -413,7 +413,7 @@ backing、静态指针重定位、全局切片、导入聚合副本与聚合重�
 静态数据目录和 LLVM 模块；`CheckedModule` 深拷贝字节/重定位，不依赖 GenState、AST
 或 CT arena。完整实施与验收证据见
 [LL5 全量收尾实施方案](../01-finished/archive/plan/yh-LLVM-LL5全量收尾实施方案.md)和
-[完成记录](../01-finished/yh-LLVM-LL5全量收尾-2026-10-17.md)。此前普通全局/字符串
+[完成记录](../01-finished/archive/2026-10/yh-LLVM-LL5全量收尾-2026-10-17.md)。此前普通全局/字符串
 子切片记录仍保留其当时边界与验收历史。
 
 - [x] `.yh` 覆盖局部/全局取址、嵌套字段、数组/union、切片共享及按值副本、静态指针和 CT backing。
@@ -448,7 +448,7 @@ LLVM 后端覆盖 IEEE 浮点常量、算术/比较、整浮转换与局部标�
 验证 IR 并原生运行；`make test` 的运行/失败/仅编译语料共 320/320，语法两层各
 正例 78/78、反例 42/42；`make selfhost-native` 固定点 24 项一致、自解析 93 个源文件、
 运行语料 320/320、模块 18/18、项目 102/102 全通过。
-完整记录见[LL6 浮点标量完成记录](../01-finished/yh-LLVM-LL6浮点标量-2026-10-17.md)。
+完整记录见[LL6 浮点标量完成记录](../01-finished/archive/2026-10/yh-LLVM-LL6浮点标量-2026-10-17.md)。
 
 ## LL7：完整调用、yh ABI 与 C ABI（LLVM-03、05）
 
@@ -465,13 +465,13 @@ ABI 必须进入函数指针类型与接口，不能只存在直接 CALL 指令�
   i8/i16 signed/unsigned 的 `signext`/`zeroext` 同时用于函数签名和 call site；覆盖 8 个整数栈参数、
   交错整数/浮点参数、真实 yh→C 与 C→yh 互调。C bool 仍明确拒绝。clang 21.1.8 属性 oracle，
   LLVM O0/O2 verifier/优化/编译/链接/运行通过；全量门结果见
-  [LL7-S1 完成记录](../01-finished/yh-LLVM-LL7-CABI标量直接调用-2026-10-17.md)。
+  [LL7-S1 完成记录](../01-finished/archive/2026-10/yh-LLVM-LL7-CABI标量直接调用-2026-10-17.md)。
 - [x] **LL7-S2 固定参数 C `_Bool`（2026-10-17）**：ABI 边界使用 `i1 zeroext`，内部 YH bool 仍为 i8；
   调用入参按非零值归一，C bool 返回到 YH 扩成字节，YH ABI 函数返回按非零值归一。clang 21.1.8
   oracle、跨模块接口、双向 C 运行及 O0/O2 通过，详见
-  [LL7-S2 完成记录](../01-finished/yh-LLVM-LL7-CABI-bool-2026-10-17.md)。
-- [x] **LL7-S3 yh-llvm-v1 内部聚合 ABI（2026-10-17）**：YH 函数 ABI 版本记入模块符号、调用/函数 IR 与序列化身份；内部 YH 符号加 `$yhllvmv1` 后缀，防止旧命名对象误链。结构体、定长数组、切片参数按实参求值时复制；聚合返回使用隐藏缓冲，切片只复制描述符。跨模块结构体/数组/切片参数及返回在 O0/O2 双向项目中运行通过，详见 [LL7-S3 完成记录](../01-finished/yh-LLVM-LL7-yh-内部聚合ABI-2026-10-17.md)。
-- [x] **LL7-S4 SysV x64 C 聚合 ABI（2026-10-17）**：按源布局分类两八字节 INTEGER/SSE 与 MEMORY；实现小聚合 coercion、`sret`/`byval`、C/YH 双向函数定义与调用。CPair、CMixed、CWide 由 clang 21.1.8 IR oracle 对照，LLVM verifier 及 O0/O2 跨模块真实链接运行通过；详见 [LL7-S4 完成记录](../01-finished/yh-LLVM-LL7-SysV-C聚合ABI-2026-10-17.md)。
+  [LL7-S2 完成记录](../01-finished/archive/2026-10/yh-LLVM-LL7-CABI-bool-2026-10-17.md)。
+- [x] **LL7-S3 yh-llvm-v1 内部聚合 ABI（2026-10-17）**：YH 函数 ABI 版本记入模块符号、调用/函数 IR 与序列化身份；内部 YH 符号加 `$yhllvmv1` 后缀，防止旧命名对象误链。结构体、定长数组、切片参数按实参求值时复制；聚合返回使用隐藏缓冲，切片只复制描述符。跨模块结构体/数组/切片参数及返回在 O0/O2 双向项目中运行通过，详见 [LL7-S3 完成记录](../01-finished/archive/2026-10/yh-LLVM-LL7-yh-内部聚合ABI-2026-10-17.md)。
+- [x] **LL7-S4 SysV x64 C 聚合 ABI（2026-10-17）**：按源布局分类两八字节 INTEGER/SSE 与 MEMORY；实现小聚合 coercion、`sret`/`byval`、C/YH 双向函数定义与调用。CPair、CMixed、CWide 由 clang 21.1.8 IR oracle 对照，LLVM verifier 及 O0/O2 跨模块真实链接运行通过；详见 [LL7-S4 完成记录](../01-finished/archive/2026-10/yh-LLVM-LL7-SysV-C聚合ABI-2026-10-17.md)。
 - [x] **LL7-S5 函数值、间接调用与回调（2026-10-17）**：函数类型在 IR、序列化和模块接口中保留 ABI、参数/返回类型及变参种类；YH 与 C 函数值均可跨模块传递、返回并间接调用。C callback 覆盖标量与 INTEGER 聚合参数/返回，含 C 调用 YH 回调和 YH 调用 C 返回的函数值；YH 类型化变参 `vararg=2` 在调用点按序打包为末尾切片参数。用户裸 C 变参仍按既定 FFI 政策在源码层拒绝，不由 LLVM 猜测参数提升。
 - [x] **LL7-S6 `@[noreturn]` 契约与接口缓存（2026-10-17）**：模块符号和 `.s.i` 保留属性；违约返回的外部调用后发射 `llvm.trap`/`unreachable`，合法定义不允许可达返回。O0/O2 跨模块构建、运行及属性移除/恢复的缓存往返通过；既有源级非法定义拒绝用例纳入总门。
 - [x] **LL7-S7 完整调用验收（2026-10-17）**：`llvm-abi.py` 覆盖 clang 21.1.8 oracle、标量/bool/聚合、直接/间接调用、callback、类型化变参、裸 C 变参拒绝、noreturn 接口与缓存，O0/O2 验证、优化、链接、运行通过；全仓门结果见 LL7 完成记录。
@@ -518,7 +518,7 @@ LLVM AAPCS64 仍归 F1。目录/时钟按 `.linux.arm64` / `.linux.x64` 源文�
 （固定点 24 项一致、自解析 97 文件、模块 18/18、项目 103/103）。随后 `make seed`
 更新 Linux/aarch64 种子，SHA-256 为
 `4b2f4a3e111e33eecd5ca48bc712e6b3b6a2f0ddfe68bfd8063f7bd15f4c1d94`；种子哈希复核通过。
-详细记录见 [LL8b 完成记录](../01-finished/yh-LLVM-LL8b-完整运行时与宿主桥-2026-10-17.md)。
+详细记录见 [LL8b 完成记录](../01-finished/archive/2026-10/yh-LLVM-LL8b-完整运行时与宿主桥-2026-10-17.md)。
 
 ## LL9：统一入口、缓存与失败发布（LLVM-08、09、12、15、16）
 
@@ -560,7 +560,7 @@ Linux/x86_64 已在 LL9L 接入静态内嵌 lld；本片同时保留其他宿主
 
 **状态：**Linux/x86_64 的生产链接实现、lld 探针、交叉格式探针、L9L-6 原生自举汇合及
 LL10 全量项目/专项门均已完成。详见
-[LL9L 验收记录](../01-finished/yh-LLVM-LL9L内嵌lld-2026-10-18.md)。
+[LL9L 验收记录](../01-finished/archive/2026-10/yh-LLVM-LL9L内嵌lld-2026-10-18.md)。
 
 **背景：**LL9 只要求链接步避开 ARM64 gcc 包装器，驱动仍是平台 cc。用户进一步要求
 把 lld 也静态链接进 yh：链接在进程内完成，不再起 cc/binutils 子进程，链接器版本随
@@ -569,7 +569,7 @@ LL10 全量项目/专项门均已完成。详见
 提供官方库内入口 `lld::lldMain`（`lld/Common/Driver.h`，可重入、带崩溃恢复）。
 实测把 `_start` 对象在进程内链接为 `ELF64 ET_EXEC`（x86-64）并运行退出码 7；
 全量静态链 141 MB、strip 后 123 MB，`readelf -d` 无 libLLVM/liblld NEEDED。
-复现与依赖闭包见 [完成记录](../01-finished/yh-内嵌lld可行性实测-2026-10-15.md)。
+复现与依赖闭包见 [完成记录](../01-finished/archive/2026-10/yh-内嵌lld可行性实测-2026-10-15.md)。
 
 **文件：**新增 `compiler/llvm/lld_bridge.cpp`（C++ shim；lld 无 C API，不能用
 `.yh` 重写）、在 `compiler/backend/llvm_bridge.yh` 增加绑定、`tests/selfhost/llvm-lld.py`、
@@ -649,7 +649,7 @@ LL9L、项目缓存、驱动和 runtime-memory 专项通过。无限循环带条
 `tests/yh-run/run/203-llvm-infinite-loop-return.yh` 覆盖。`libs/` 由标准库项目用例覆盖。种子
 `bin/yh-linux-arm64` SHA-256 为 `8ea2a9acc20438b385ccddd522b50b8dd4749423c8db2695c758296ada343b8c`；
 A/B/C/D 均为 ELF machine=62，O0/O2 B→C、C→D 的 24 个 `.ll/.s.i/.s.ct` 均逐字节一致。
-完整记录见 [LL10 完成记录](../01-finished/yh-LLVM-LL10-x64原生自举-2026-10-18.md)。
+完整记录见 [LL10 完成记录](../01-finished/archive/2026-10/yh-LLVM-LL10-x64原生自举-2026-10-18.md)。
 
 **边界：**R2b 真线程池与任务私有上下文仍未实现，继续作为 LL11 默认切换硬门；fork worker
 的通过不等同于线程池完成。

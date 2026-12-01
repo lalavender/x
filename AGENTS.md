@@ -135,7 +135,9 @@ C4/C6 专项 `tests/selfhost/cache/llvm-global-cache.py` 使用显式临时目�
 1. 在 `llvm` 上开发；写 `docs/01-finished/release-<tag>.md`（rc 与正式都要写）；
    本地 `just test` + `just selfhost-native` 全绿。
 2. 改两处版本号、提交 `llvm`，再打 `git tag -a <ver>` → `release.yml` 四端并行构建、
-   cc4 打包、发布 Release（rc tag 发 prerelease，资产同样含四端种子）。
+   cc4 打包、发布 Release（rc tag 发 prerelease，资产同样含四端种子）。分支与 tag
+   放在同一次 push（`git push origin llvm <ver>`）：HEAD 已带版本 tag 时分支门整体
+   跳过，由 release 流水线跑同一份四端门禁，不会重复执行。
 3. **用发布出去的二进制验收**：`rm -rf bin && just fetch-seed` → `just` →
    `just test` → `just selfhost-native`（两代固定点）。
 4. 验收不过就在 `llvm` 上修、发下一个 rc（种子自动取上一个 Release）；禁止修改已

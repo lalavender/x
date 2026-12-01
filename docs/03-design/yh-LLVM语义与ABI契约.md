@@ -68,7 +68,7 @@ verifier 原来按块编号枚举调用；合流块可早分配，导致合法�
 按正常双前驱值合流。证据为 llvm-call-block-order.yh 的副作用序列与块内局部探针，
 `compiler/ir/verify.test.yh` 覆盖的一位 bool、重复调用和多余调用记录
 拒绝层保持严格（原 irverify 夹具已迁入，见
-[YT4-P6](../01-finished/yh-YT4-P6-编译器fixture迁移-2026-10-25.md)）。
+[YT4-P6](../01-finished/archive/2026-10/yh-YT4-P6-编译器fixture迁移-2026-10-25.md)）。
 
 ## yh-llvm-v1 调用政策
 
@@ -180,4 +180,4 @@ LLVM 先提供明确的存储、复制/清零和求值次序；指针仅用可�
 LL1 阶段交付时，单文件和项目探针各 8/8；当时的项目 SSA 计数是 bool 8、CFG 2、
 整数 11、一元 1、内存纯标量 pair 1，浮点与聚合主体尚走旧路径。后续切片已继续推进：
 LL5 完成内存/聚合与模块数据，LL6 完成浮点标量 O0/O2 lowering。当前阶段覆盖和剩余
-边界以 [LLVM LL6 完成记录](../01-finished/yh-LLVM-LL6浮点标量-2026-10-17.md)及实施方案为准。
+边界以 [LLVM LL6 完成记录](../01-finished/archive/2026-10/yh-LLVM-LL6浮点标量-2026-10-17.md)及实施方案为准。

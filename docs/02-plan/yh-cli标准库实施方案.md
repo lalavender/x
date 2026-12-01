@@ -1,7 +1,7 @@
 # yh cli 标准库实施方案
 
 日期：2026-10-18。状态：**CLI0–CLI6 已完成（2026-10-19）**。
-CLI0 的探针与结论见[完成记录](../01-finished/yh-cli0语言能力与ABI基线-2026-10-19.md)。
+CLI0 的探针与结论见[完成记录](../01-finished/archive/2026-10/yh-cli0语言能力与ABI基线-2026-10-19.md)。
 
 目标：在 `libs/cli/` 实现接近 argparse 完整能力的命令行标准库。
 API、默认值、歧义和生命周期以[设计文档](../03-design/yh-cli标准库设计.md)为准。
@@ -54,7 +54,7 @@ API、默认值、歧义和生命周期以[设计文档](../03-design/yh-cli标�
 `libs/cli/test/run.py` 与 4 个进程级断言（成功/帮助/缺位置的三条
 退出码路径）。CLI2 的范围（完整 arity、append/extend、choices、短组合与缩写）
 在 freeze 或解析时明确拒绝，见
-[完成记录](../01-finished/yh-cli1最小可用命令行-2026-10-19.md)。
+[完成记录](../01-finished/archive/2026-10/yh-cli1最小可用命令行-2026-10-19.md)。
 
 ### CLI2：完整内置参数行为（已完成，2026-10-19）
 
@@ -70,7 +70,7 @@ API、默认值、歧义和生命周期以[设计文档](../03-design/yh-cli标�
 的 11 个主题覆盖形状、位置多值、分段、remainder、append 家族与批次列表、
 boolean_optional、choices、短组合/负数、缩写、默认值与查询错误码、共享 dest 校验。
 `custom`、converter/validator、组与子命令、解析模式、参数文件、完整帮助
-按 CLI3–CLI5 继续，见[完成记录](../01-finished/yh-cli2完整内置参数行为-2026-10-19.md)。
+按 CLI3–CLI5 继续，见[完成记录](../01-finished/archive/2026-10/yh-cli2完整内置参数行为-2026-10-19.md)。
 
 ### CLI3：组合、子命令与解析模式（已完成，2026-10-19）
 
@@ -87,7 +87,7 @@ boolean_optional、choices、短组合/负数、缩写、默认值与查询错�
 子命令/别名/命令路径、父子默认值、必需命令、inherit 深复制、展示组与组级 resolve、
 互斥组、known、intermixed 与 initial。已知边界（槽位置固定、混合模式同 dest 拒绝、
 initial 形状检查留 CLI4）见
-[完成记录](../01-finished/yh-cli3组合子命令与解析模式-2026-10-19.md)。
+[完成记录](../01-finished/archive/2026-10/yh-cli3组合子命令与解析模式-2026-10-19.md)。
 
 ### CLI4：扩展与参数文件（已完成，2026-10-19）
 
@@ -103,7 +103,7 @@ initial 形状检查留 CLI4）见
 （展开、嵌套、循环、I/O 失败、深度与 token 上限、逐行回调、子 parser 限制）。
 本版本把展开上限收敛为 4096 token / 单行 4096 字节 / 默认 1 MiB，
 分配入口先提供 `context_text`；见
-[完成记录](../01-finished/yh-cli4扩展与参数文件-2026-10-19.md)。
+[完成记录](../01-finished/archive/2026-10/yh-cli4扩展与参数文件-2026-10-19.md)。
 
 ### CLI5：完整帮助与诊断体验（已完成，2026-10-19）
 
@@ -119,7 +119,7 @@ initial 形状检查留 CLI4）见
 `libs/os` 增加 `is_terminal` 供自动颜色检测；`clihelp` 的 7 个主题覆盖布局、默认值/
 deprecated、metavar 与互斥 usage、颜色与降级、建议、转义与输出 API。`warnings`
 通道与逐字段着色留待后续；见
-[完成记录](../01-finished/yh-cli5完整帮助与诊断体验-2026-10-19.md)。
+[完成记录](../01-finished/archive/2026-10/yh-cli5完整帮助与诊断体验-2026-10-19.md)。
 
 ### CLI6：统一验收和文档冻结（已完成，2026-10-19）
 
@@ -135,7 +135,7 @@ deprecated、metavar 与互斥 usage、颜色与降级、建议、转义与输�
 标准库主文档同步完成；6 个验收项目由 `libs/cli/test/run.py` 的 9 条用例覆盖
 （用例已从全局 build-check 迁出，不与其耦合），`make selfhost-native` 全绿、
 全局 project cases 104/104；既有 compiler/cmd、asm、link 参数行为未动。
-见[完成记录](../01-finished/yh-cli6统一验收与文档冻结-2026-10-19.md)。
+见[完成记录](../01-finished/archive/2026-10/yh-cli6统一验收与文档冻结-2026-10-19.md)。
 
 ## 3. 门禁和证据
 

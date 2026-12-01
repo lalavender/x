@@ -11,26 +11,15 @@ import token
 // 因此实现细节仍可留在后续文件。
 // ============================================================================
 
-// LexCtx：词法游标（模块级单例，worker 进程内一份）。
+// LexCtx：一次词法扫描的游标（栈上局部，传给各扫描器）。
 struct LexCtx {
     line int // 当前 1 基行号
     lstart int // 当前行首字节下标
 }
 
-// ctx：词法游标窄口。
-fn ctx() *LexCtx {
-    return &g_lex
-}
-
-// reset：开始扫描新文件前把游标复位（行号 1、行首 0）。
-pub fn reset() void {
-    g_lex.line = 1
-    g_lex.lstart = 0
-}
-
 // interp_expand_all：扫描原 token 表，把所有插值字符串替换为内部序列。
 // 成功返回 0；失败返回 -1（诊断已输出）。
-fn interp_expand_all() int {
+fn interp_expand_all(st *LexCtx) int {
     let raw *token.Tok = token.ctx().tokens
     let raw_n int = token.ctx().count
     let capacity int = raw_n * 3 + 64
@@ -38,8 +27,8 @@ fn interp_expand_all() int {
     if (output == 0) {
         return errors.fail("插值扩展分配失败")
     }
-    let saved_line int = ctx().line
-    let saved_lstart int = ctx().lstart
+    let saved_line int = st.line
+    let saved_lstart int = st.lstart
     token.ctx().tokens = output
     token.ctx().count = 0
     token.ctx().cap = capacity
@@ -53,9 +42,9 @@ fn interp_expand_all() int {
             for line_start > 0 && support.src_ctx().data[line_start - 1] != '\n' {
                 line_start -= 1
             }
-            ctx().lstart = line_start
-            ctx().line = tok.line
-            if (interp_expand_string(tok.start, tok.len) != 0) {
+            st.lstart = line_start
+            st.line = tok.line
+            if (interp_expand_string(st, tok.start, tok.len) != 0) {
                 return -1
             }
         } else {
@@ -63,8 +52,8 @@ fn interp_expand_all() int {
         }
         i += 1
     }
-    ctx().line = saved_line
-    ctx().lstart = saved_lstart
+    st.line = saved_line
+    st.lstart = saved_lstart
     free(raw.to_type(*void))
     return 0
 }
@@ -73,9 +62,10 @@ fn interp_expand_all() int {
 // 按首字符分发到各扫描器；最后补一个 EOF token（位置指向源尾）。
 // 成功返回 0；任何词法错误返回 -1（诊断已输出）。
 pub fn lex_all() int {
-    // 行号复位：一次进程可能多次词法（接口加载/多文件编译）
-    ctx().line = 1
-    ctx().lstart = 0
+    // 每次词法用独立游标：接口加载/多文件编译互不污染。
+    let st LexCtx
+    st.line = 1
+    st.lstart = 0
     let i int = 0
     for 1 {
         // —— 空白与注释 ——
@@ -88,8 +78,8 @@ pub fn lex_all() int {
             }
             if (b == '\n') {
                 i += 1
-                ctx().line += 1
-                ctx().lstart = i
+                st.line += 1
+                st.lstart = i
                 continue
             }
             // 行注释：到行尾为止（不消费换行，交由上方分支统一处理）
@@ -106,8 +96,8 @@ pub fn lex_all() int {
                 for i < support.src_ctx().length {
                     if (support.src_ctx().data[i] == '\n') {
                         i += 1
-                        ctx().line += 1
-                        ctx().lstart = i
+                        st.line += 1
+                        st.lstart = i
                         continue
                     }
                     if (support.src_ctx().data[i] == '*' && i + 1 < support.src_ctx().length && support.src_ctx().data[i + 1] == '/') {
@@ -118,7 +108,7 @@ pub fn lex_all() int {
                     i += 1
                 }
                 if (closed == 0) {
-                    return err_here(i, "块注释未终结")
+                    return err_here(i, "块注释未终结", &st)
                 }
                 continue
             }
@@ -130,26 +120,26 @@ pub fn lex_all() int {
         // —— token 分发 ——
         let b2 u8 = support.src_ctx().data[i]
         if (is_ident_start(b2)) {
-            i = lex_ident(i)
+            i = lex_ident(i, &st)
         } else if (is_digit(b2)) {
-            i = lex_number(i)
+            i = lex_number(i, &st)
         } else if (b2 == '"') {
-            i = lex_string(i)
+            i = lex_string(i, &st)
         } else if (b2 == '\'') {
-            i = lex_char(i)
+            i = lex_char(i, &st)
         } else {
-            i = lex_op(i)
+            i = lex_op(i, &st)
         }
         if (i < 0) {
             return -1
         }
     }
     // 文件尾 EOF token：kind/位置固定，供解析器判定「消费到 EOF」
-    if (token.push(token.TOK_EOF, support.src_ctx().length, 0, ctx().line, support.src_ctx().length - ctx().lstart + 1) != 0) {
+    if (token.push(token.TOK_EOF, support.src_ctx().length, 0, st.line, support.src_ctx().length - st.lstart + 1) != 0) {
         return -1
     }
     // 插值字符串先扩展为内部 token 序列，再由 lex_layout 归一化换行。
-    if (interp_expand_all() != 0) {
+    if (interp_expand_all(&st) != 0) {
         return -1
     }
     // 扫描完再归一化换行：隐式语句终结符统一由 lex_layout 补入。

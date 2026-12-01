@@ -260,6 +260,8 @@ just selfhost-native    # 自举主门
 
 - 分支门在 `.github/workflows/ci.yml`，四端并行。
 - 推送版本 tag（`x.y.z` 或 `x.y.z-rc.N`）触发 `.github/workflows/release.yml`。
+  tag 与分支同一次 push 时，HEAD 已带版本 tag，分支门整体跳过：release 流水线
+  跑同一份 `just ci-gate` 并打包，发布不会重复跑两遍四端门禁。
 - 发布说明 `docs/01-finished/release-<tag>.md` 缺失时，发布失败。
 - `.github/workflows/perf.yml` 每日生成性能基线，不设硬门。
 

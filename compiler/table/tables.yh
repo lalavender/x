@@ -18,7 +18,17 @@ struct TablesState {
     em_ready [512]int
 }
 
-let g_tables TablesState
+// tbl：本任务的字符串/枚举定长表；首次使用时挂到 ModelStore。
+// 表状态不再占模块级 let，生命周期跟随语义模型。
+fn tbl() *TablesState {
+    if (ms().tables == 0) {
+        let p *TablesState = support.alloc(sizeof(TablesState).to_type(u64)).to_type(*TablesState)
+        p.data_str_n = 0
+        p.em_n = 0
+        ms().tables = p.to_type(*void)
+    }
+    return ms().tables.to_type(*TablesState)
+}
 
 // ============================================================================
 // tables.yh —— 语义内核表：字符串字面量标签映射 + 枚举成员值表
@@ -32,13 +42,13 @@ let g_tables TablesState
 
 // data_str_add_entry：登记池内字节，并标记其是否含有源码字符串引号与转义。
 fn data_str_add_entry(lbl int, off int, slen int, quoted int) int {
-    if (g_tables.data_str_n >= DATA_STR_CAP || off < 0 || slen < 0
+    if (tbl().data_str_n >= DATA_STR_CAP || off < 0 || slen < 0
         || off > support.pool_ctx().length || slen > support.pool_ctx().length - off) { return -1 }
-    g_tables.data_str_lbl[g_tables.data_str_n] = lbl
-    g_tables.data_str_off[g_tables.data_str_n] = off
-    g_tables.data_str_len[g_tables.data_str_n] = slen
-    g_tables.data_str_quoted[g_tables.data_str_n] = quoted
-    g_tables.data_str_n += 1
+    tbl().data_str_lbl[tbl().data_str_n] = lbl
+    tbl().data_str_off[tbl().data_str_n] = off
+    tbl().data_str_len[tbl().data_str_n] = slen
+    tbl().data_str_quoted[tbl().data_str_n] = quoted
+    tbl().data_str_n += 1
     return 0
 }
 
@@ -48,8 +58,8 @@ fn data_str_add_entry(lbl int, off int, slen int, quoted int) int {
 
 // em_name_eq：比较登记项名字（名字池字节）与源码缓冲字节 [start,start+n)。
 fn em_name_eq(idx int, src *u8, start int, n int) int {
-    if (g_tables.em_name_len[idx] != n) { return 0 }
-    let off int = g_tables.em_name_off[idx]
+    if (tbl().em_name_len[idx] != n) { return 0 }
+    let off int = tbl().em_name_off[idx]
     let i int = 0
     for i < n {
         let a int = support.pool_ctx().data[off + i].to_type(int)
@@ -64,14 +74,14 @@ fn em_name_eq(idx int, src *u8, start int, n int) int {
 
 // tables_reset：字符串标签表与枚举成员表计数清零（会话/语义初始化调用）。
 pub fn tables_reset() void {
-    g_tables.data_str_n = 0
-    g_tables.em_n = 0
+    tbl().data_str_n = 0
+    tbl().em_n = 0
 }
 
 // data_str_add：登记字符串字面量的数据标签与原样字节，返回非零表示表满或分配失败。
 // 字节 intern 进名字池（np_data），消费侧（ct_pool_adopt_label）按同一个池取字节。
 pub fn data_str_add(lbl int, start int, slen int) int {
-    if (g_tables.data_str_n >= DATA_STR_CAP) { return -1 }
+    if (tbl().data_str_n >= DATA_STR_CAP) { return -1 }
     let off int = support.name_intern(start, slen)
     if (off < 0) { return -1 }
     return data_str_add_entry(lbl, off, slen, 1)
@@ -91,15 +101,15 @@ pub fn data_str_add_body(lbl int, start int, slen int) int {
 }
 
 // data_str_count / data_str_row：字符串登记表规模与逐行读取（check 切片 v3 携带用）。
-pub fn data_str_count() int { return g_tables.data_str_n }
+pub fn data_str_count() int { return tbl().data_str_n }
 
 pub fn data_str_lookup(lbl int, off *int, slen *int, quoted *int) int {
     let i int = 0
-    for i < g_tables.data_str_n {
-        if (g_tables.data_str_lbl[i] == lbl) {
-            *off = g_tables.data_str_off[i]
-            *slen = g_tables.data_str_len[i]
-            *quoted = g_tables.data_str_quoted[i]
+    for i < tbl().data_str_n {
+        if (tbl().data_str_lbl[i] == lbl) {
+            *off = tbl().data_str_off[i]
+            *slen = tbl().data_str_len[i]
+            *quoted = tbl().data_str_quoted[i]
             return 1
         }
         i += 1
@@ -110,10 +120,10 @@ pub fn data_str_lookup(lbl int, off *int, slen *int, quoted *int) int {
 // em_update_value：延迟回填枚举成员值时同步表内快照（按名字池偏移匹配，不依赖符号下标）。
 pub fn em_update_value(name_off int, val i64) void {
     let i int = 0
-    for i < g_tables.em_n {
-        if (g_tables.em_name_off[i] == name_off) {
-            g_tables.em_val[i] = val
-            g_tables.em_ready[i] = 1
+    for i < tbl().em_n {
+        if (tbl().em_name_off[i] == name_off) {
+            tbl().em_val[i] = val
+            tbl().em_ready[i] = 1
         }
         i += 1
     }
@@ -123,7 +133,7 @@ pub fn em_update_value(name_off int, val i64) void {
 // 编译期目标另有一份源码缓冲（frame.target.src），与前端 c_src 不一定同一个。
 fn em_find_src(src *u8, start int, n int) int {
     let i int = 0
-    for i < g_tables.em_n {
+    for i < tbl().em_n {
         if (em_name_eq(i, src, start, n) != 0) { return i }
         i += 1
     }
@@ -137,42 +147,42 @@ pub fn em_find(start int, n int) int {
 
 // em_get_val / em_get_ready：读取登记项的值与就绪位。
 pub fn em_get_val(idx int) i64 {
-    return g_tables.em_val[idx]
+    return tbl().em_val[idx]
 }
 
 pub fn em_get_ready(idx int) int {
-    return g_tables.em_ready[idx]
+    return tbl().em_ready[idx]
 }
 
 // data_str_slots：字符串标签表四列的地址（CT 镜像用；行数走 data_str_n_slot）。
 pub fn data_str_slots(lbl **int, off **int, slen **int, quoted **int) void {
-    lbl[0] = &g_tables.data_str_lbl[0]
-    off[0] = &g_tables.data_str_off[0]
-    slen[0] = &g_tables.data_str_len[0]
-    quoted[0] = &g_tables.data_str_quoted[0]
+    lbl[0] = &tbl().data_str_lbl[0]
+    off[0] = &tbl().data_str_off[0]
+    slen[0] = &tbl().data_str_len[0]
+    quoted[0] = &tbl().data_str_quoted[0]
 }
 
 // data_str_n_slot：字符串标签表行数的地址（表增长后 CT 镜像自动跟随）。
-pub fn data_str_n_slot() *int { return &g_tables.data_str_n }
+pub fn data_str_n_slot() *int { return &tbl().data_str_n }
 
 // em_slots：枚举成员登记表的列与行数（`n` 是活行数，由 CT 每次重读）。
 pub fn em_slots(off **int, slen **int, val **i64, ready **int) void {
-    off[0] = &g_tables.em_name_off[0]
-    slen[0] = &g_tables.em_name_len[0]
-    val[0] = &g_tables.em_val[0]
-    ready[0] = &g_tables.em_ready[0]
+    off[0] = &tbl().em_name_off[0]
+    slen[0] = &tbl().em_name_len[0]
+    val[0] = &tbl().em_val[0]
+    ready[0] = &tbl().em_ready[0]
 }
 
 // em_n_slot：枚举成员登记行数的地址（表增长后 CT 镜像自动跟随）。
-pub fn em_n_slot() *int { return &g_tables.em_n }
+pub fn em_n_slot() *int { return &tbl().em_n }
 
 // em_add：登记一个枚举成员（必须在成员的值与就绪位写完之后调用，否则快照到 0）。
 pub fn em_add(sym int) int {
-    if (g_tables.em_n >= 512) { return -1 }
-    g_tables.em_name_off[g_tables.em_n] = ms().syms[sym].name_off
-    g_tables.em_name_len[g_tables.em_n] = ms().syms[sym].name_len
-    g_tables.em_val[g_tables.em_n] = ms().syms[sym].cval
-    g_tables.em_ready[g_tables.em_n] = ms().syms[sym].const_ready
-    g_tables.em_n += 1
+    if (tbl().em_n >= 512) { return -1 }
+    tbl().em_name_off[tbl().em_n] = ms().syms[sym].name_off
+    tbl().em_name_len[tbl().em_n] = ms().syms[sym].name_len
+    tbl().em_val[tbl().em_n] = ms().syms[sym].cval
+    tbl().em_ready[tbl().em_n] = ms().syms[sym].const_ready
+    tbl().em_n += 1
     return 0
 }

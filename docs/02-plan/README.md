@@ -3,6 +3,7 @@
 `docs/02-plan/` 保留**尚未完成或长期**的实施方案。当前执行入口：
 
 - [架构降熵与规范化](yh-架构降熵与规范化-2026-11-29.md)
+- [Session 参数化实施方案](yh-Session参数化实施方案-2026-11-29.md)
 - [docs/todo.md](../todo.md)：未完成事项的唯一清单
 - [docs/03-design/README.md](../03-design/README.md)：当前设计/契约入口
 
@@ -21,7 +22,7 @@
 ## 归档规则（2026-11-29 已执行）
 
 - 2026-11-29：把 75 个未被当前入口引用的历史计划移到
-  [01-finished/archive/plan/](../01-finished/archive/plan/)；本目录保留 45 个
+  [01-finished/archive/plan/](../01-finished/archive/plan/)；本目录保留 46 个
   被当前文档直接引用的计划。
 - `just docs-archive` 检查本目录没有“未引用计划”；新增计划必须先登记到
   [docs/todo.md](../todo.md) 或在本 README/当前设计文档中引用，否则会失败。

@@ -300,5 +300,5 @@ Darwin 不使用 Linux raw6/getdents64，不承诺摆脱 dyld/libSystem，也不
   `yh test sys`）；sysraw/sysfiles/syseintr/sysprocess/sysmemory/systime/
   sysdirs 仍是 Linux 专属外部用例，Linux/arm64 原生运行通过；Linux/x64 只
   完成语义检查，未宣称原生运行。迁移记录见
-  [YT4-P5](../01-finished/yh-YT4-P5-os-sys-time迁移-2026-10-25.md)。
+  [YT4-P5](../01-finished/archive/2026-10/yh-YT4-P5-os-sys-time迁移-2026-10-25.md)。
 - 未实现：duplicate_fd/fd_flags 与 Darwin 桥。

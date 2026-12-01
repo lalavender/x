@@ -193,7 +193,7 @@ LLVM 对象统一用 `[N x i8]` 保留大小、填充和对齐。
 重定位槽冲突，LLVM 发射完整字节数组及带正负 addend 的符号地址。全局切片由长度
 和 backing 指针组成；跨模块 `pub const` 聚合在消费者重放 `.s.i/.s.ct` 后生成本地
 副本，私有对象保持模块内可见。聚合复制映射为允许重叠的 `memmove`，显式运行时
-`memcpy` 仍保留不重叠契约。详见 [LL5 全量完成记录](../01-finished/yh-LLVM-LL5全量收尾-2026-10-17.md)。
+`memcpy` 仍保留不重叠契约。详见 [LL5 全量完成记录](../01-finished/archive/2026-10/yh-LLVM-LL5全量收尾-2026-10-17.md)。
 
 LL5 仍明确拒绝语言/目标尚未支持的全局 union 初值、任意 CT 指针逃逸、浮点全局
 字段和无效布局/越界重定位；这些由负例锁定。生产 CLI 的全模块 LLVM 驱动、完整
@@ -203,7 +203,7 @@ LL5 仍明确拒绝语言/目标尚未支持的全局 union 初值、任意 CT �
 `float`/`double`；常量从 IEEE 位型重解释，f32 在每个运算边界窄化，比较使用 IEEE
 谓词，且不加 fast-math。浮点转整数使用饱和 i64 转换后按源宽度截断，整数转浮点按
 源符号性选择转换；浮点局部值支持 alloca/load/store，复制保持位型以保留负零。
-O0/O2 专项验收见 [LL6 完成记录](../01-finished/yh-LLVM-LL6浮点标量-2026-10-17.md)。
+O0/O2 专项验收见 [LL6 完成记录](../01-finished/archive/2026-10/yh-LLVM-LL6浮点标量-2026-10-17.md)。
 LL5 对全局浮点字段和全局初始化的拒绝边界仍有效。
 
 ### 5.3 运行时
@@ -295,7 +295,7 @@ x64 对象由进程内 LLVM 生成，Linux/x86_64 链接用固定 SDK 中的内�
 加载器和库搜索目录，系统链接文件与库内容纳入链接缓存身份。Linux/AArch64 与
 Linux/x86_64 一样使用内嵌 lld；尚未接入的 macOS/Windows 目标才保留显式平台驱动回落。
 Mach-O/PE 探针只证明交叉格式可链接，不代表那些平台已进入生产支持。
-LL9L 探针与阶段记录见 [完成记录](../01-finished/yh-LLVM-LL9L内嵌lld-2026-10-18.md)。
+LL9L 探针与阶段记录见 [完成记录](../01-finished/archive/2026-10/yh-LLVM-LL9L内嵌lld-2026-10-18.md)。
 额外分发门：在没有 clang/llc/llvm-config/opt/llvm-as 和 libLLVM 动态库的隔离环境运行
 交付 yh，实际编译、链接、运行 `.yh`，并完成冷编自举。readelf 的 NEEDED 不含 LLVM。
 新 x64 种子未入库前，启动脚本显式选择旧 ARM64 种子；入库后本机日常构建显式/自动选 x64。
@@ -308,7 +308,7 @@ F1 的 Linux/AArch64 LLVM 回归已通过，当前 Linux/ARM64 默认路径不�
 旧 arm64 后端、四缓冲原语、旧 SSA 替换链、C ABI 发射层与 `c_backend` 开关
 全部删除；`compiler/` 净减 6516 行，`gen/sem_*`/`parse/*`/`comptime/*` 不再
 调用任何机器发射原语。证据见
-[finish 历史归档](../01-finished/finish-历史归档-2026-09-27至2026-10-21.md)
+[finish 历史归档](../01-finished/archive/2026-09/finish-历史归档-2026-09-27至2026-10-21.md)
 的「LL12 退役验收」与 `docs/02-plan/yh-LL12退役旧机器发射实施方案.md`。
 
 ## 8. 多平台路线与性能

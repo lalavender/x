@@ -53,25 +53,42 @@ struct ErrState {
 }
 
 // g_err：进程内唯一诊断状态（零初始化即全部默认值：富格式、无颜色）。
-let g_err ErrState
+// RootState：诊断状态 + 供 support 挂载的不透明会话根。
+// errors 是最底层叶子，所有模块都能 import；这里只存指针，不反向依赖 support。
+struct RootState {
+    err ErrState
+    support *void
+}
+
+let g_root RootState
+
+// root_support：support 状态指针（0 = 尚未挂载）。
+pub fn root_support() *void {
+    return g_root.support
+}
+
+// root_set_support：support 首次初始化时挂载自己的状态块。
+pub fn root_set_support(p *void) void {
+    g_root.support = p
+}
 
 // diag：诊断上下文窄口；返回进程单例指针。
 pub fn diag() *DiagCtx {
-    return &g_err.diag
+    return &g_root.err.diag
 }
 
 // set_path_slot：登记存放当前源文件路径的字段地址（如 &ctx.path）。
 // slot 必须是进程内稳定存储（单例字段），在首次带位置诊断前由会话初始化
 // 登记一次；本函数不判空、不分配，不拷贝路径本身。
 pub fn set_path_slot(slot **char) void {
-    g_err.path_slot = slot
+    g_root.err.path_slot = slot
 }
 
 // set_source_slot：登记当前源码字节与长度的字段地址（&src.data、&src.length）。
 // 与 set_path_slot 成对调用；槽位借用不拥有，源码换指针后自动跟随。
 pub fn set_source_slot(data **u8, len *int) void {
-    g_err.src_data_slot = data
-    g_err.src_len_slot = len
+    g_root.err.src_data_slot = data
+    g_root.err.src_len_slot = len
 }
 
 // bind_source_path：登记「当前源码属于哪个路径」，最多保存 511 字节。
@@ -82,22 +99,22 @@ pub fn set_source_slot(data **u8, len *int) void {
 pub fn bind_source_path(path *char) void {
     let n int = 0
     for n < SRC_PATH_MAX - 1 && path != 0 && path[n] != 0 {
-        g_err.src_path[n] = path[n].to_type(u8)
+        g_root.err.src_path[n] = path[n].to_type(u8)
         n += 1
     }
-    g_err.src_path[n] = 0
-    g_err.src_path_n = n
+    g_root.err.src_path[n] = 0
+    g_root.err.src_path_n = n
 }
 
 // source_path_matches：路径槽的当前值是否与 bind_source_path 登记的一致。
 fn source_path_matches() int {
-    if (g_err.src_path_n <= 0 || g_err.path_slot == 0) { return 0 }
-    let path *char = *g_err.path_slot
+    if (g_root.err.src_path_n <= 0 || g_root.err.path_slot == 0) { return 0 }
+    let path *char = *g_root.err.path_slot
     if (path == 0) { return 0 }
     let i int = 0
-    for i < g_err.src_path_n {
+    for i < g_root.err.src_path_n {
         if (path[i] == 0) { return 0 }
-        if (path[i].to_type(u8) != g_err.src_path[i]) { return 0 }
+        if (path[i].to_type(u8) != g_root.err.src_path[i]) { return 0 }
         i += 1
     }
     return (path[i] == 0).to_type(int)
@@ -107,18 +124,18 @@ fn source_path_matches() int {
 // 由驱动入口按 YH_DIAG_PLAIN 环境变量设置一次，也可被 CT 来源映射
 // （path 与源码不同源）临时打开；0 恢复默认富格式。
 pub fn set_plain(on int) void {
-    g_err.diag.plain = on
+    g_root.err.diag.plain = on
 }
 
 // set_color：开关 ANSI 颜色（1 = 开）。判定在驱动入口完成（YH_DIAG_COLOR
 // 覆盖 > NO_COLOR > isatty(2)），errors 只负责按位着色。
 pub fn set_color(on int) void {
-    g_err.diag.color = on
+    g_root.err.diag.color = on
 }
 
 // set_version：登记版本文本，供 ICE 行使用（不拷贝，借用调用方常量的存储）。
 pub fn set_version(text *char) void {
-    g_err.version = text
+    g_root.err.version = text
 }
 
 // fail：报告一条不带位置的编译器级错误（打开失败、内存不足等），返回 -1。
@@ -150,8 +167,8 @@ fn fmt_ice(buf *u8, cap int, msg *char) int {
     n = append_str_cap(buf, cap, n, "yh: 内部错误: ")
     n = append_str_cap(buf, cap, n, msg)
     n = append_str_cap(buf, cap, n, "（版本 ")
-    if (g_err.version != 0) {
-        n = append_str_cap(buf, cap, n, g_err.version)
+    if (g_root.err.version != 0) {
+        n = append_str_cap(buf, cap, n, g_root.err.version)
     } else {
         n = append_str_cap(buf, cap, n, "未知")
     }

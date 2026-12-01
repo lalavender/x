@@ -18,8 +18,6 @@ struct FullShadowState {
     unjudged_kind [16]int
 }
 
-let g_full FullShadowState
-
 // ============================================================================
 // check/full.yh —— S4-2 影子门：从语法节点重算表达式语义
 //
@@ -35,7 +33,7 @@ let g_full FullShadowState
 // ——影子门只会越扩越宽，不会放宽比较。
 //
 // 驱动入口（`sem_eval_*`）已拆到 `check/eval.yh`（2026-11-11）；本文件只剩影子门与
-// 重算内核（`full_expr_at` 等），两者同模块共享 `full_local`。
+// 重算内核（`full_expr_at` 等），两者同模块共享 `state().full_local`。
 // 只在 YH_AST_FULL_CHECK=1 门禁下运行；生产构建不进入本文件。
 // ============================================================================
 
@@ -44,8 +42,8 @@ let g_full FullShadowState
 // 本次模块被判定（重算并比对）的节点数：驱动层用它确认门禁非空转。
 
 // —— S4-4 eval 覆盖统计（YH_AST_FULL_STATS=1 门禁调试） ——
-// g_full.judged / g_full.unjudged：本进程内「已判定 / 本片不判定」的节点数；
-// g_full.unjudged_kind 按 AST_EXPR_* 编号（1..15）分桶，用来定位 eval 还差哪些
+// state().full.judged / state().full.unjudged：本进程内「已判定 / 本片不判定」的节点数；
+// state().full.unjudged_kind 按 AST_EXPR_* 编号（1..15）分桶，用来定位 eval 还差哪些
 // 节点种类（S4-4 切换前的覆盖率度量，方案 §4e）。
 
 // full_verify_file：对指定文件内的表达式节点重算语义并与注解比对。
@@ -67,8 +65,8 @@ pub fn full_verify_file(file_id int) int {
             if (st > 0) {
                 bad += 1
                 if (bad == 1) {
-                    g_full.bad_id = i
-                    g_full.bad_mask = st
+                    state().full.bad_id = i
+                    state().full.bad_mask = st
                 }
             }
         }
@@ -108,13 +106,13 @@ pub fn full_stats_report() int {
     let buf [384]u8
     let n int = 0
     n = support.append_str(buf, 0, "S4-4 eval 覆盖：判定=")
-    n = support.append_int(buf, n, g_full.judged)
+    n = support.append_int(buf, n, state().full.judged)
     n = support.append_str(buf, n, " 未判定=")
-    n = support.append_int(buf, n, g_full.unjudged)
+    n = support.append_int(buf, n, state().full.unjudged)
     n = support.append_str(buf, n, " 未判定分类(1..15)=")
     let k int = 1
     for k < 16 {
-        n = support.append_int(buf, n, g_full.unjudged_kind[k])
+        n = support.append_int(buf, n, state().full.unjudged_kind[k])
         if (k < 15) { n = support.append_str(buf, n, ",") }
         k += 1
     }
@@ -129,14 +127,14 @@ fn full_verify_node(id int) int {
     let r support.Res
     let st int = full_expr(id, &r)
     if (st == -2) {   // 本片不判定：跳过，不计不一致（只记覆盖缺口）
-        g_full.unjudged += 1
+        state().full.unjudged += 1
         let uk int = ast.ast_expr_kind(id)
-        if (uk >= 0 && uk < 16) { g_full.unjudged_kind[uk] += 1 }
+        if (uk >= 0 && uk < 16) { state().full.unjudged_kind[uk] += 1 }
         return 0
     }
     if (st != 0) { return -1 }   // 重算自身报错（诊断由内核给出）
-    g_full.checked += 1
-    g_full.judged += 1
+    state().full.checked += 1
+    state().full.judged += 1
     let old support.Res
     ast.ast_expr_semantics_to(id, &old)
     return full_compare(&r, &old)
@@ -150,8 +148,8 @@ fn full_compare(now_ *support.Res, old *support.Res) int {
     // 可比——非折叠上下文里旧路径本来就不折，值无从对齐（S4-2a 的口径）。
     if (now_.type_id != old.type_id) {
         mask += 1
-        g_full.bad_new_type = now_.type_id
-        g_full.bad_old_type = old.type_id
+        state().full.bad_new_type = now_.type_id
+        state().full.bad_old_type = old.type_id
     }
     if (old.is_const == 0) { return mask }
     if (now_.is_const != old.is_const) { mask += 2 }
@@ -172,14 +170,12 @@ fn full_expr(id int, out *support.Res) int {
 // expect >= 0 表示父级给出的目标类型（调用实参、聚合元素/字段、三元分支）；
 // 聚合字面量会比对「上下文推导」与「解析期记录的 expect_type_id」，不一致
 // 即视为漂移——这是后续「先纯语法、后 fill」能否独立重建上下文的前提。
-// full_local：增量 eval 模式开关（S4-4）。置 1 时 `full_expr_at` 取**子节点注解**
+// state().full_local：增量 eval 模式开关（S4-4）。置 1 时 `full_expr_at` 取**子节点注解**
 // 而不是递归重算——parse 在链层/postfix 每步建完节点就调 `sem_eval_local`，
 // 于是每个节点只算一次（O(n)），父级直接读子级已回填的注解。
-let full_local int = 0
-
 // full_expr_at：eval 统一入口——增量模式下取节点注解（子级已求过），否则全树重算。
 fn full_expr_at(id int, expect int, out *support.Res) int {
-    if (full_local != 0) {
+    if (state().full_local != 0) {
         if (id < 0 || id >= ast.ast_expr_count_now()) { return -2 }
         ast.ast_expr_semantics_to(id, out)
         if (out.type_id < 0 || out.type_id >= table.ms().type_n) { return -2 }
@@ -831,20 +827,20 @@ pub fn full_fail_report() int {
     let buf [384]u8
     let n int = 0
     n = support.append_str(buf, 0, "S4-2 影子门：表达式语义重算与 parse 注解不一致 节点=")
-    n = support.append_int(buf, n, g_full.bad_id)
+    n = support.append_int(buf, n, state().full.bad_id)
     n = support.append_str(buf, n, " 差异位=")
-    n = support.append_int(buf, n, g_full.bad_mask)
+    n = support.append_int(buf, n, state().full.bad_mask)
     n = support.append_str(buf, n, " kind=")
-    n = support.append_int(buf, n, ast.ast_expr_kind(g_full.bad_id))
+    n = support.append_int(buf, n, ast.ast_expr_kind(state().full.bad_id))
     n = support.append_str(buf, n, " op=")
-    n = support.append_int(buf, n, ast.ast_expr_op(g_full.bad_id))
+    n = support.append_int(buf, n, ast.ast_expr_op(state().full.bad_id))
     n = support.append_str(buf, n, " newt=")
-    n = support.append_int(buf, n, g_full.bad_new_type)
+    n = support.append_int(buf, n, state().full.bad_new_type)
     n = support.append_str(buf, n, " oldt=")
-    n = support.append_int(buf, n, g_full.bad_old_type)
+    n = support.append_int(buf, n, state().full.bad_old_type)
     let ffile int = -1
-    let tfirst int = ast.ast_expr_span_of(g_full.bad_id, &ffile)
-    let tafter int = ast.ast_expr_after_of(g_full.bad_id)
+    let tfirst int = ast.ast_expr_span_of(state().full.bad_id, &ffile)
+    let tafter int = ast.ast_expr_after_of(state().full.bad_id)
     let tx [48]u8
     let tj int = 0
     if (tfirst >= 0 && tfirst < token.ctx().count && tafter > tfirst

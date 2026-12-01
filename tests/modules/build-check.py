@@ -1697,7 +1697,8 @@ def main():
     copy_proj(PROJ / "authorproj", dst)
     r = sh([compiler, "version"], cwd=dst)
     rc = sh([compiler, "version", "--contracts"], cwd=dst)
-    keys = ("iface-min=", "iface-max=", "ctiface=", "ir-function=", "ir-module=")
+    keys = ("iface-min=", "iface-max=", "ctiface=", "ir-function=", "ir-module=",
+            "cache-schema=", "ir-function-cache=")
     contracts_ok = rc.returncode == 0 and all(k in rc.stdout for k in keys)
     report(r.returncode == 0 and r.stdout.strip() == "authorproj 1.2.3" and contracts_ok,
            "p1-version-cmd",

@@ -1,6 +1,6 @@
 # extern 自动 C ABI 实施方案
 
-状态：2026-10-03 已完成；证据见[完成记录](../01-finished/yh-extern自动C-ABI-2026-10-03.md)。
+状态：2026-10-03 已完成；证据见[完成记录](../01-finished/archive/2026-10/yh-extern自动C-ABI-2026-10-03.md)。
 
 目标：按 [设计](../03-design/yh-extern自动C-ABI设计.md) 实现固定参数 C ABI 自动转换。
 

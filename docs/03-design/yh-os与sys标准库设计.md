@@ -261,7 +261,7 @@ OS7 编译器迁移和独立性验收、OS8 Darwin 新接口适配单列后续�
   `libs/os/base.yh` 提供 Error/ErrorKind、FdResult、IoResult、OpenOptions、
   DirEntry 候选布局与初始化函数。`sysresult` 断言已迁入 `libs/sys/tests.test.yh`，
   `os` 结果模型另见 `libs/os/tests.test.yh`；`osmodel` 仍作跨模块 smoke。
-  迁移记录见 [YT4-P5](../01-finished/yh-YT4-P5-os-sys-time迁移-2026-10-25.md)。
+  迁移记录见 [YT4-P5](../01-finished/archive/2026-10/yh-YT4-P5-os-sys-time迁移-2026-10-25.md)。
 - **OS1 首片已实现**：`libs/sys/constants.linux.{arm64,x64}.yh`、
   `raw.linux.yh`、`file.linux.yh` 提供 raw6 与文件/目录原语；
   `libs/os/file.linux.yh` 提供 `open_path/read_some/write_some/close_file/`

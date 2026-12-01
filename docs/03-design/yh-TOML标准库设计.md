@@ -271,7 +271,7 @@ T5 用固定 1.1 decoder 语料无跳过通过作为 reader 的必要门，不�
 - 资源：输入 16 MiB、容器嵌套 128、键段 128、浮点有效数字 4096、累计分配
   128 MiB；467/467 非法语料与专项边界用例验证拒绝路径。
 - 验收：六组 API/文件断言已迁入 `libs/toml/tests.test.yh`（11 test / 154 断言，
-  `yh test toml`；记录见 [YT4-P2](../01-finished/yh-YT4-P2-toml迁移-2026-10-25.md)）；
+  `yh test toml`；记录见 [YT4-P2](../01-finished/archive/2026-10/yh-YT4-P2-toml迁移-2026-10-25.md)）；
   官方 tagged JSON 桥
   `tests/modules/projects/tomltestdecoder` 对 toml-test v2.2.0 的
   `files-toml-1.1.0` 通过 **681/681**（有效 214、非法 467）；`make test`

@@ -28,6 +28,7 @@ ENTRY_ROOTS = [
     ROOT / "AGENTS.md",
     PLAN / "README.md",
 ]
+FINISHED_FLAT_MAX = 200
 LINK_RE = re.compile(r"\[[^\]]*\]\(([^)#]+\.md)(?:#[^)]*)?\)")
 
 
@@ -74,6 +75,10 @@ def main() -> int:
         for name in stray:
             print(f"FAIL 未引用计划：docs/02-plan/{name}")
         print("提示：移到 docs/01-finished/archive/plan/ 或登记到 docs/todo.md")
+        return 1
+    if args.check and inv["finished_flat"] > FINISHED_FLAT_MAX:
+        print(f"FAIL 完成文档平铺 {inv['finished_flat']} > {FINISHED_FLAT_MAX}；"
+              "请按 archive/<YYYY-MM>/ 归档")
         return 1
     print("PASS 文档归档：" + " ".join(f"{k}={v}" for k, v in inv.items()))
     return 0

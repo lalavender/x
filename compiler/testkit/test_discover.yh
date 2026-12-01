@@ -14,18 +14,18 @@ import token
 // 解析 --filter 与文件选择。数据结构与共享状态在 test_cmd.yh。
 // ============================================================================
 
-fn tc_reset() void {
-    if (g_tc.cases != 0) { free(g_tc.cases.to_type(*void)) }
-    if (g_tc.decls != 0) { free(g_tc.decls.to_type(*void)) }
-    g_tc.cases = 0
-    g_tc.case_n = 0
-    g_tc.case_cap = 0
-    g_tc.decls = 0
-    g_tc.decl_n = 0
-    g_tc.decl_cap = 0
-    g_tc.root_proj = -1
-    g_tc.root_off = -1
-    g_tc.root_len = 0
+fn tc_reset(tc *TcState) void {
+    if (tc.cases != 0) { free(tc.cases.to_type(*void)) }
+    if (tc.decls != 0) { free(tc.decls.to_type(*void)) }
+    tc.cases = 0
+    tc.case_n = 0
+    tc.case_cap = 0
+    tc.decls = 0
+    tc.decl_n = 0
+    tc.decl_cap = 0
+    tc.root_proj = -1
+    tc.root_off = -1
+    tc.root_len = 0
 }
 
 // tc_name_eq：名字池两段字节相等。
@@ -88,7 +88,7 @@ fn tc_is_sep(c int) int {
 }
 
 // tc_rel_path：把文件绝对路径换算为项目根相对路径。
-fn tc_rel_path(file int, off *int, olen *int) void {
+fn tc_rel_path(tc *TcState, file int, off *int, olen *int) void {
     let poff int = proj.file(file).path_off
     let plen int = proj.file(file).path_len
     if (proj.ctx().scan_file_off >= 0) {
@@ -104,31 +104,31 @@ fn tc_rel_path(file int, off *int, olen *int) void {
         return
     }
     let start int = 0
-    if (plen > g_tc.root_len && support.pool_ctx().data[poff + g_tc.root_len] == '/') {
+    if (plen > tc.root_len && support.pool_ctx().data[poff + tc.root_len] == '/') {
         let same int = 1
         let i int = 0
-        for i < g_tc.root_len {
-            if (support.pool_ctx().data[poff + i] != support.pool_ctx().data[g_tc.root_off + i]) {
+        for i < tc.root_len {
+            if (support.pool_ctx().data[poff + i] != support.pool_ctx().data[tc.root_off + i]) {
                 same = 0
                 break
             }
             i += 1
         }
-        if (same != 0) { start = g_tc.root_len + 1 }
+        if (same != 0) { start = tc.root_len + 1 }
     }
     off[0] = poff + start
     olen[0] = plen - start
 }
 
 // tc_identity：构造稳定身份 module::relpath::kind::name。
-fn tc_identity(c TCase, buf *u8) int {
+fn tc_identity(tc *TcState, c TCase, buf *u8) int {
     let n int = 0
     let m int = c.mod
     n = support.append_np(buf, n, proj.mod_at(m).name_off, proj.mod_at(m).name_len)
     n = support.append_str(buf, n, "::")
     let poff int = 0
     let plen int = 0
-    tc_rel_path(c.file, &poff, &plen)
+    tc_rel_path(tc, c.file, &poff, &plen)
     n = support.append_np(buf, n, poff, plen)
     n = support.append_str(buf, n, "::")
     if (c.kind == 1) {
@@ -169,26 +169,26 @@ fn tc_diag(file int, line int, col int, msg *char) int {
 }
 
 // tc_push_decl：追加一个文档测试可绑定的顶层声明。
-fn tc_push_decl(d TDecl) int {
-    if (g_tc.decl_n == g_tc.decl_cap) {
-        let ncap int = g_tc.decl_cap * 2
+fn tc_push_decl(tc *TcState, d TDecl) int {
+    if (tc.decl_n == tc.decl_cap) {
+        let ncap int = tc.decl_cap * 2
         if (ncap == 0) { ncap = 32 }
         let nd *TDecl = malloc((ncap * sizeof(TDecl)).to_type(u64)).to_type(*TDecl)
         if (nd == 0) { return errors.fail("内存分配失败") }
-        if (g_tc.decl_n > 0) {
-            memcpy(nd, g_tc.decls, (g_tc.decl_n * sizeof(TDecl)).to_type(u64))
+        if (tc.decl_n > 0) {
+            memcpy(nd, tc.decls, (tc.decl_n * sizeof(TDecl)).to_type(u64))
         }
-        if (g_tc.decls != 0) { free(g_tc.decls.to_type(*void)) }
-        g_tc.decls = nd
-        g_tc.decl_cap = ncap
+        if (tc.decls != 0) { free(tc.decls.to_type(*void)) }
+        tc.decls = nd
+        tc.decl_cap = ncap
     }
-    g_tc.decls[g_tc.decl_n] = d
-    g_tc.decl_n += 1
+    tc.decls[tc.decl_n] = d
+    tc.decl_n += 1
     return 0
 }
 
 // tc_add_decl：把 PDecl 中可绑定的顶层声明（函数/常量/全局变量/类型）加入索引。
-fn tc_add_decl(mod int, file int, node token.PDecl) int {
+fn tc_add_decl(tc *TcState, mod int, file int, node token.PDecl) int {
     if (node.kind == token.TK_TEST) { return 0 }
     let name_tok int = node.keyword + 1
     if (name_tok >= node.end || name_tok >= proj.file(file).token_n) { return 0 }
@@ -204,40 +204,40 @@ fn tc_add_decl(mod int, file int, node token.PDecl) int {
     d.name_len = tok.len
     d.line = tok.line
     d.col = tok.col
-    return tc_push_decl(d)
+    return tc_push_decl(tc, d)
 }
 
 // tc_push_case：追加一条测试；同文件同种类同名直接报错。
-fn tc_push_case(c TCase) int {
+fn tc_push_case(tc *TcState, c TCase) int {
     let i int = 0
-    for i < g_tc.case_n {
-        if (g_tc.cases[i].file == c.file && g_tc.cases[i].kind == c.kind
-            && tc_name_eq(g_tc.cases[i].name_off, g_tc.cases[i].name_len,
+    for i < tc.case_n {
+        if (tc.cases[i].file == c.file && tc.cases[i].kind == c.kind
+            && tc_name_eq(tc.cases[i].name_off, tc.cases[i].name_len,
                 c.name_off, c.name_len) != 0) {
             return tc_diag(c.file, c.line, c.col,
                 "同一文件内同种类测试名称重复")
         }
         i += 1
     }
-    if (g_tc.case_n == g_tc.case_cap) {
-        let ncap int = g_tc.case_cap * 2
+    if (tc.case_n == tc.case_cap) {
+        let ncap int = tc.case_cap * 2
         if (ncap == 0) { ncap = 32 }
         let nc *TCase = malloc((ncap * sizeof(TCase)).to_type(u64)).to_type(*TCase)
         if (nc == 0) { return errors.fail("内存分配失败") }
-        if (g_tc.case_n > 0) {
-            memcpy(nc, g_tc.cases, (g_tc.case_n * sizeof(TCase)).to_type(u64))
+        if (tc.case_n > 0) {
+            memcpy(nc, tc.cases, (tc.case_n * sizeof(TCase)).to_type(u64))
         }
-        if (g_tc.cases != 0) { free(g_tc.cases.to_type(*void)) }
-        g_tc.cases = nc
-        g_tc.case_cap = ncap
+        if (tc.cases != 0) { free(tc.cases.to_type(*void)) }
+        tc.cases = nc
+        tc.case_cap = ncap
     }
-    g_tc.cases[g_tc.case_n] = c
-    g_tc.case_n += 1
+    tc.cases[tc.case_n] = c
+    tc.case_n += 1
     return 0
 }
 
 // tc_add_case：从 test PDecl 提取名称、种类、声明位置与 PDecl 编号。
-fn tc_add_case(mod int, file int, node token.PDecl, decl_index int) int {
+fn tc_add_case(tc *TcState, mod int, file int, node token.PDecl, decl_index int) int {
     let name_tok int = node.keyword + 1
     if (name_tok >= node.end || name_tok >= proj.file(file).token_n) {
         return tc_diag(file, node.line, node.col, "test 声明的名称缺失")
@@ -262,7 +262,7 @@ fn tc_add_case(mod int, file int, node token.PDecl, decl_index int) int {
     let noff int = support.name_intern(start, nlen)
     if (noff < 0) { return -1 }
     let c TCase
-    c.pj = g_tc.root_proj
+    c.pj = tc.root_proj
     c.mod = mod
     c.file = file
     c.kind = kind
@@ -276,23 +276,23 @@ fn tc_add_case(mod int, file int, node token.PDecl, decl_index int) int {
     c.col = node.col
     c.decl = decl_index
     c.sel = 1
-    return tc_push_case(c)
+    return tc_push_case(tc, c)
 }
 
 // tc_lookup_decl：在模块顶层声明中查找文档测试目标；返回命中数。
-fn tc_lookup_decl(mod int, off int, olen int, out *TDecl) int {
+fn tc_lookup_decl(tc *TcState, mod int, off int, olen int, out *TDecl) int {
     let count int = 0
     let found int = -1
     let i int = 0
-    for i < g_tc.decl_n {
-        if (g_tc.decls[i].mod == mod
-            && tc_name_eq(g_tc.decls[i].name_off, g_tc.decls[i].name_len, off, olen) != 0) {
+    for i < tc.decl_n {
+        if (tc.decls[i].mod == mod
+            && tc_name_eq(tc.decls[i].name_off, tc.decls[i].name_len, off, olen) != 0) {
             count += 1
             found = i
         }
         i += 1
     }
-    if (count == 1) { out[0] = g_tc.decls[found] }
+    if (count == 1) { out[0] = tc.decls[found] }
     return count
 }
 
@@ -310,7 +310,7 @@ fn tc_is_import_alias(file int, off int, olen int) int {
 }
 
 // tc_case_less：稳定顺序：模块名、项目相对路径、行列、种类、名称。
-fn tc_case_less(a TCase, b TCase) int {
+fn tc_case_less(tc *TcState, a TCase, b TCase) int {
     let am int = proj.mod_at(a.mod).name_off
     let al int = proj.mod_at(a.mod).name_len
     let bm int = proj.mod_at(b.mod).name_off
@@ -322,8 +322,8 @@ fn tc_case_less(a TCase, b TCase) int {
     let alen int = 0
     let bo int = 0
     let blen int = 0
-    tc_rel_path(a.file, &ao, &alen)
-    tc_rel_path(b.file, &bo, &blen)
+    tc_rel_path(tc, a.file, &ao, &alen)
+    tc_rel_path(tc, b.file, &bo, &blen)
     if (tc_name_eq(ao, alen, bo, blen) == 0) {
         return tc_np_less(ao, alen, bo, blen)
     }
@@ -334,16 +334,16 @@ fn tc_case_less(a TCase, b TCase) int {
 }
 
 // tc_sort：插入排序；发现数量通常很小，避免额外缓冲区。
-fn tc_sort() void {
+fn tc_sort(tc *TcState) void {
     let i int = 1
-    for i < g_tc.case_n {
-        let item TCase = g_tc.cases[i]
+    for i < tc.case_n {
+        let item TCase = tc.cases[i]
         let j int = i
-        for j > 0 && tc_case_less(item, g_tc.cases[j - 1]) != 0 {
-            g_tc.cases[j] = g_tc.cases[j - 1]
+        for j > 0 && tc_case_less(tc, item, tc.cases[j - 1]) != 0 {
+            tc.cases[j] = tc.cases[j - 1]
             j -= 1
         }
-        g_tc.cases[j] = item
+        tc.cases[j] = item
         i += 1
     }
 }
@@ -361,12 +361,12 @@ fn tc_decl_kind_name(kind int) *char {
 }
 
 // tc_print：按稳定顺序输出测试身份；filter_off < 0 表示不过滤。
-fn tc_print(filter_off int, filter_len int) int {
+fn tc_print(tc *TcState, filter_off int, filter_len int) int {
     let shown int = 0
     let i int = 0
-    for i < g_tc.case_n {
+    for i < tc.case_n {
         let id [1024]u8
-        let n int = tc_identity(g_tc.cases[i], &id[0])
+        let n int = tc_identity(tc, tc.cases[i], &id[0])
         if (filter_off >= 0 && tc_contains(&id[0], n, filter_off, filter_len) == 0) {
             i += 1
             continue
@@ -375,15 +375,15 @@ fn tc_print(filter_off int, filter_len int) int {
         support.out_s("  ")
         let pos [32]u8
         let pn int = 0
-        pn = support.append_int(&pos[0], pn, g_tc.cases[i].line)
+        pn = support.append_int(&pos[0], pn, tc.cases[i].line)
         pn = support.append_byte(&pos[0], pn, ':')
-        pn = support.append_int(&pos[0], pn, g_tc.cases[i].col)
+        pn = support.append_int(&pos[0], pn, tc.cases[i].col)
         support.write_all(1, &pos[0], pn)
-        if (g_tc.cases[i].kind == 1 && g_tc.cases[i].target_kind != 0) {
+        if (tc.cases[i].kind == 1 && tc.cases[i].target_kind != 0) {
             support.out_s(" -> ")
-            support.out_s(tc_decl_kind_name(g_tc.cases[i].target_kind))
+            support.out_s(tc_decl_kind_name(tc.cases[i].target_kind))
             support.out_s(" ")
-            support.out_np(g_tc.cases[i].name_off, g_tc.cases[i].name_len)
+            support.out_np(tc.cases[i].name_off, tc.cases[i].name_len)
         }
         support.out_s("\n")
         shown += 1
@@ -406,8 +406,8 @@ fn tc_release_file_decls(file int) void {
 
 // tc_index_file：对文件做声明索引；add_tests=1 时才收集该文件的测试。
 // 文件选择器仍索引所属模块的全部文件，保证跨文件/前向文档目标可绑定。
-fn tc_index_file(mod int, file int, add_tests int) int {
-    if (build.mb_restore_front_file(proj.pool_str(proj.file(file).path_off), file) != 0) {
+fn tc_index_file(tc *TcState, mod int, file int, add_tests int) int {
+    if (build.mb_test_restore_file(proj.pool_str(proj.file(file).path_off), file) != 0) {
         return -1
     }
     token.ctx().pos = 0
@@ -424,14 +424,14 @@ fn tc_index_file(mod int, file int, add_tests int) int {
         let node token.PDecl = proj.file(file).decls[i]
         if (node.kind == token.TK_TEST) {
             if (add_tests != 0) {
-                if (tc_add_case(mod, file, node, i) != 0) {
+                if (tc_add_case(tc, mod, file, node, i) != 0) {
                     return -1
                 }
             }
             // 块体语法由 yh test 的语义构建（或 --syntax-check）验收；
             // 发现阶段只读声明索引，避免在父进程建立半初始化语义表。
         } else {
-            if (tc_add_decl(mod, file, node) != 0) {
+            if (tc_add_decl(tc, mod, file, node) != 0) {
                 return -1
             }
         }
@@ -442,31 +442,31 @@ fn tc_index_file(mod int, file int, add_tests int) int {
 }
 
 // tc_bind_targets：为所有文档测试绑定本模块顶层声明，拒绝缺失/歧义目标。
-fn tc_bind_targets() int {
+fn tc_bind_targets(tc *TcState) int {
     let i int = 0
-    for i < g_tc.case_n {
-        if (g_tc.cases[i].kind == 1) {
-            if (tc_is_import_alias(g_tc.cases[i].file, g_tc.cases[i].name_off,
-                    g_tc.cases[i].name_len) != 0) {
-                return tc_diag(g_tc.cases[i].file, g_tc.cases[i].line,
-                    g_tc.cases[i].col, "文档测试目标不能是导入模块名")
+    for i < tc.case_n {
+        if (tc.cases[i].kind == 1) {
+            if (tc_is_import_alias(tc.cases[i].file, tc.cases[i].name_off,
+                    tc.cases[i].name_len) != 0) {
+                return tc_diag(tc.cases[i].file, tc.cases[i].line,
+                    tc.cases[i].col, "文档测试目标不能是导入模块名")
             }
             let d TDecl
-            let count int = tc_lookup_decl(g_tc.cases[i].mod,
-                g_tc.cases[i].name_off, g_tc.cases[i].name_len, &d)
+            let count int = tc_lookup_decl(tc, tc.cases[i].mod,
+                tc.cases[i].name_off, tc.cases[i].name_len, &d)
             if (count == 0) {
-                return tc_diag(g_tc.cases[i].file, g_tc.cases[i].line,
-                    g_tc.cases[i].col,
+                return tc_diag(tc.cases[i].file, tc.cases[i].line,
+                    tc.cases[i].col,
                     "文档测试目标不是本模块顶层声明（不能是 import 或 prelude 名）")
             }
             if (count > 1) {
-                return tc_diag(g_tc.cases[i].file, g_tc.cases[i].line,
-                    g_tc.cases[i].col, "文档测试目标在本模块内不唯一")
+                return tc_diag(tc.cases[i].file, tc.cases[i].line,
+                    tc.cases[i].col, "文档测试目标在本模块内不唯一")
             }
-            g_tc.cases[i].target_kind = d.kind
-            g_tc.cases[i].target_file = d.file
-            g_tc.cases[i].target_line = d.line
-            g_tc.cases[i].target_col = d.col
+            tc.cases[i].target_kind = d.kind
+            tc.cases[i].target_file = d.file
+            tc.cases[i].target_line = d.line
+            tc.cases[i].target_col = d.col
         }
         i += 1
     }
@@ -474,11 +474,11 @@ fn tc_bind_targets() int {
 }
 
 // tc_discover：发现目标项目/模块/文件的测试，返回用例数（-1 失败）。
-fn tc_discover(pj int, mod_filter int, file_filter int) int {
-    tc_reset()
-    g_tc.root_proj = pj
-    g_tc.root_off = proj.proj_at(pj).root_off
-    g_tc.root_len = proj.proj_at(pj).root_len
+fn tc_discover(tc *TcState, pj int, mod_filter int, file_filter int) int {
+    tc_reset(tc)
+    tc.root_proj = pj
+    tc.root_off = proj.proj_at(pj).root_off
+    tc.root_len = proj.proj_at(pj).root_len
     let mi int = 0
     for mi < proj.pproj_mod_count(pj) {
         let m int = proj.pproj_mod_at(pj, mi)
@@ -490,18 +490,18 @@ fn tc_discover(pj int, mod_filter int, file_filter int) int {
         for fi < proj.mod_file_count(m) {
             let f int = proj.mod_file_at(m, fi)
             let add_tests int = (file_filter < 0 || file_filter == f).to_type(int)
-            if (tc_index_file(m, f, add_tests) != 0) {
+            if (tc_index_file(tc, m, f, add_tests) != 0) {
                 return -1
             }
             fi += 1
         }
         mi += 1
     }
-    if (tc_bind_targets() != 0) {
+    if (tc_bind_targets(tc) != 0) {
         return -1
     }
-    tc_sort()
-    return g_tc.case_n
+    tc_sort(tc)
+    return tc.case_n
 }
 
 // tc_find_file：按规范化路径查找项目文件；未找到返回 -1。

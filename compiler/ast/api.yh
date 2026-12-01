@@ -1,6 +1,7 @@
 module ast
 
 import token
+import support
 // ============================================================================
 // api.yh —— ast 模块公开面（pub 函数/结构体与 @[extern] 声明）
 //
@@ -335,15 +336,29 @@ struct AstStmtState {
     stmt_root_last int
 }
 
-let g_ast_type AstTypeState
-let g_ast_expr AstExprState
-let g_ast_decl AstDeclState
-let g_ast_fn AstFunctionState
-let g_ast_stmt AstStmtState
+// AstArenas：ast 模块的全部 worker 单例存储。
+// 原先 6 个模块级 let（5 个 arena + 声明索引）收成一个，生命周期一致。
+struct AstArenas {
+    store AstStore
+    ty AstTypeState
+    expr AstExprState
+    decl AstDeclState
+    fn AstFunctionState
+    stmt AstStmtState
+}
+
+// arenas：ast 状态根；首次使用时挂到 support.SessionCtx。
+fn arenas() *AstArenas {
+    if (support.session().ast_arenas == 0) {
+        let p *AstArenas = support.alloc_zero(sizeof(AstArenas).to_type(u64)).to_type(*AstArenas)
+        support.session().ast_arenas = p.to_type(*void)
+    }
+    return support.session().ast_arenas.to_type(*AstArenas)
+}
 
 // store：声明索引窄口；返回当前任务的 AstStore 指针。
 pub fn store() *AstStore {
-    return &g_store
+    return &arenas().store
 }
 
 // ============================================================================
@@ -354,119 +369,119 @@ pub fn store() *AstStore {
 
 // ast_stmt_node_first_child_of：语句节点首子（typed 模板函数体取用）。
 pub fn ast_stmt_node_first_child_of(id int) int {
-    return g_ast_stmt.nodes[id].first_child
+    return arenas().stmt.nodes[id].first_child
 }
 
 // ast_arena_grow_expr：保证表达式 arena 至少还能追加 need 行；0 成功。
 pub fn ast_arena_grow_expr(need int) int {
-    if (g_ast_expr.count + need <= g_ast_expr.cap) { return 0 }
-    let cap int = g_ast_expr.count + need
+    if (arenas().expr.count + need <= arenas().expr.cap) { return 0 }
+    let cap int = arenas().expr.count + need
     let next *AstExpr = malloc((cap * sizeof(AstExpr)).to_type(u64)).to_type(*AstExpr)
     if (next == 0) { return -1 }
-    if (g_ast_expr.count > 0) {
-        memcpy(next, g_ast_expr.nodes, (g_ast_expr.count * sizeof(AstExpr)).to_type(u64))
+    if (arenas().expr.count > 0) {
+        memcpy(next, arenas().expr.nodes, (arenas().expr.count * sizeof(AstExpr)).to_type(u64))
     }
-    if (g_ast_expr.nodes != 0) { free(g_ast_expr.nodes.to_type(*void)) }
-    g_ast_expr.nodes = next; g_ast_expr.cap = cap
+    if (arenas().expr.nodes != 0) { free(arenas().expr.nodes.to_type(*void)) }
+    arenas().expr.nodes = next; arenas().expr.cap = cap
     return 0
 }
 
 // ast_arena_grow_stmt：保证语句 arena 至少还能追加 need 行；0 成功。
 pub fn ast_arena_grow_stmt(need int) int {
-    if (g_ast_stmt.count + need <= g_ast_stmt.cap) { return 0 }
-    let cap int = g_ast_stmt.count + need
+    if (arenas().stmt.count + need <= arenas().stmt.cap) { return 0 }
+    let cap int = arenas().stmt.count + need
     let next *AstStmt = malloc((cap * sizeof(AstStmt)).to_type(u64)).to_type(*AstStmt)
     if (next == 0) { return -1 }
-    if (g_ast_stmt.count > 0) {
-        memcpy(next, g_ast_stmt.nodes, (g_ast_stmt.count * sizeof(AstStmt)).to_type(u64))
+    if (arenas().stmt.count > 0) {
+        memcpy(next, arenas().stmt.nodes, (arenas().stmt.count * sizeof(AstStmt)).to_type(u64))
     }
-    if (g_ast_stmt.nodes != 0) { free(g_ast_stmt.nodes.to_type(*void)) }
-    g_ast_stmt.nodes = next; g_ast_stmt.cap = cap
+    if (arenas().stmt.nodes != 0) { free(arenas().stmt.nodes.to_type(*void)) }
+    arenas().stmt.nodes = next; arenas().stmt.cap = cap
     return 0
 }
 
 // ast_arena_grow_edge：保证语句-表达式边 arena 至少还能追加 need 行；0 成功。
 pub fn ast_arena_grow_edge(need int) int {
-    if (g_ast_stmt.expr_count + need <= g_ast_stmt.expr_cap) { return 0 }
-    let cap int = g_ast_stmt.expr_count + need
+    if (arenas().stmt.expr_count + need <= arenas().stmt.expr_cap) { return 0 }
+    let cap int = arenas().stmt.expr_count + need
     let next *AstStmtExpr = malloc((cap * sizeof(AstStmtExpr)).to_type(u64)).to_type(*AstStmtExpr)
     if (next == 0) { return -1 }
-    if (g_ast_stmt.expr_count > 0) {
-        memcpy(next, g_ast_stmt.exprs, (g_ast_stmt.expr_count * sizeof(AstStmtExpr)).to_type(u64))
+    if (arenas().stmt.expr_count > 0) {
+        memcpy(next, arenas().stmt.exprs, (arenas().stmt.expr_count * sizeof(AstStmtExpr)).to_type(u64))
     }
-    if (g_ast_stmt.exprs != 0) { free(g_ast_stmt.exprs.to_type(*void)) }
-    g_ast_stmt.exprs = next; g_ast_stmt.expr_cap = cap
+    if (arenas().stmt.exprs != 0) { free(arenas().stmt.exprs.to_type(*void)) }
+    arenas().stmt.exprs = next; arenas().stmt.expr_cap = cap
     return 0
 }
 
 // ast_arena_grow_binding：保证绑定 arena 至少还能追加 need 行；0 成功。
 pub fn ast_arena_grow_binding(need int) int {
-    if (g_ast_stmt.binding_count + need <= g_ast_stmt.binding_cap) { return 0 }
-    let cap int = g_ast_stmt.binding_count + need
+    if (arenas().stmt.binding_count + need <= arenas().stmt.binding_cap) { return 0 }
+    let cap int = arenas().stmt.binding_count + need
     let next *AstBinding = malloc((cap * sizeof(AstBinding)).to_type(u64)).to_type(*AstBinding)
     if (next == 0) { return -1 }
-    if (g_ast_stmt.binding_count > 0) {
-        memcpy(next, g_ast_stmt.bindings, (g_ast_stmt.binding_count * sizeof(AstBinding)).to_type(u64))
+    if (arenas().stmt.binding_count > 0) {
+        memcpy(next, arenas().stmt.bindings, (arenas().stmt.binding_count * sizeof(AstBinding)).to_type(u64))
     }
-    if (g_ast_stmt.bindings != 0) { free(g_ast_stmt.bindings.to_type(*void)) }
-    g_ast_stmt.bindings = next; g_ast_stmt.binding_cap = cap
+    if (arenas().stmt.bindings != 0) { free(arenas().stmt.bindings.to_type(*void)) }
+    arenas().stmt.bindings = next; arenas().stmt.binding_cap = cap
     return 0
 }
 
 // ast_arena_grow_function：保证函数上下文 arena 至少还能追加 need 行；0 成功。
 pub fn ast_arena_grow_function(need int) int {
-    if (g_ast_fn.count + need <= g_ast_fn.cap) { return 0 }
-    let cap int = g_ast_fn.count + need
+    if (arenas().fn.count + need <= arenas().fn.cap) { return 0 }
+    let cap int = arenas().fn.count + need
     let next *AstFunctionContext = malloc(
         (cap * sizeof(AstFunctionContext)).to_type(u64)).to_type(*AstFunctionContext)
     if (next == 0) { return -1 }
-    if (g_ast_fn.count > 0) {
-        memcpy(next, g_ast_fn.nodes,
-            (g_ast_fn.count * sizeof(AstFunctionContext)).to_type(u64))
+    if (arenas().fn.count > 0) {
+        memcpy(next, arenas().fn.nodes,
+            (arenas().fn.count * sizeof(AstFunctionContext)).to_type(u64))
     }
-    if (g_ast_fn.nodes != 0) { free(g_ast_fn.nodes.to_type(*void)) }
-    g_ast_fn.nodes = next; g_ast_fn.cap = cap
+    if (arenas().fn.nodes != 0) { free(arenas().fn.nodes.to_type(*void)) }
+    arenas().fn.nodes = next; arenas().fn.cap = cap
     return 0
 }
 
 // ast_view：向调用方提供当前 AST arena 的借用视图，不分配、复制或转移所有权。
 // 视图只适用于捕获完成后的只读检查，并在下一次修改/reset 前失效。
 pub fn ast_view(out *AstView) void {
-    out.expr_nodes = g_ast_expr.nodes
-    out.expr_count = g_ast_expr.count
-    out.expr_parse_depth = g_ast_expr.parse_depth
-    out.expr_cap = g_ast_expr.cap
-    out.stmt_nodes = g_ast_stmt.nodes
-    out.stmt_count = g_ast_stmt.count
-    out.stmt_exprs = g_ast_stmt.exprs
-    out.stmt_expr_count = g_ast_stmt.expr_count
-    out.stmt_expr_cap = g_ast_stmt.expr_cap
-    out.stmt_current = g_ast_stmt.stmt_current
-    out.stmt_root_first = g_ast_stmt.stmt_root_first
-    out.stmt_root_last = g_ast_stmt.stmt_root_last
-    out.bindings = g_ast_stmt.bindings
-    out.binding_count = g_ast_stmt.binding_count
-    out.binding_cap = g_ast_stmt.binding_cap
-    out.comptime_fors = g_ast_stmt.comptime_fors
-    out.comptime_for_count = g_ast_stmt.comptime_for_count
-    out.decl_nodes = g_ast_decl.nodes
-    out.decl_count = g_ast_decl.count
-    out.decl_file_first = g_ast_decl.file_first
-    out.decl_file_cap = g_ast_decl.file_cap
-    out.function_nodes = g_ast_fn.nodes
-    out.function_count = g_ast_fn.count
-    out.function_cap = g_ast_fn.cap
-    out.function_active = g_ast_fn.active
+    out.expr_nodes = arenas().expr.nodes
+    out.expr_count = arenas().expr.count
+    out.expr_parse_depth = arenas().expr.parse_depth
+    out.expr_cap = arenas().expr.cap
+    out.stmt_nodes = arenas().stmt.nodes
+    out.stmt_count = arenas().stmt.count
+    out.stmt_exprs = arenas().stmt.exprs
+    out.stmt_expr_count = arenas().stmt.expr_count
+    out.stmt_expr_cap = arenas().stmt.expr_cap
+    out.stmt_current = arenas().stmt.stmt_current
+    out.stmt_root_first = arenas().stmt.stmt_root_first
+    out.stmt_root_last = arenas().stmt.stmt_root_last
+    out.bindings = arenas().stmt.bindings
+    out.binding_count = arenas().stmt.binding_count
+    out.binding_cap = arenas().stmt.binding_cap
+    out.comptime_fors = arenas().stmt.comptime_fors
+    out.comptime_for_count = arenas().stmt.comptime_for_count
+    out.decl_nodes = arenas().decl.nodes
+    out.decl_count = arenas().decl.count
+    out.decl_file_first = arenas().decl.file_first
+    out.decl_file_cap = arenas().decl.file_cap
+    out.function_nodes = arenas().fn.nodes
+    out.function_count = arenas().fn.count
+    out.function_cap = arenas().fn.cap
+    out.function_active = arenas().fn.active
 }
 
 // ast_view_append_expr/stmt/edge/binding/function：切片导入时把新增行数提交回 arena。
 // 直接写 `v.expr_count += n` 只改视图副本不生效，必须走 arena 全局计数。
-pub fn ast_view_append_expr(n int) void { g_ast_expr.count += n }
+pub fn ast_view_append_expr(n int) void { arenas().expr.count += n }
 
-pub fn ast_view_append_stmt(n int) void { g_ast_stmt.count += n }
+pub fn ast_view_append_stmt(n int) void { arenas().stmt.count += n }
 
-pub fn ast_view_append_edge(n int) void { g_ast_stmt.expr_count += n }
+pub fn ast_view_append_edge(n int) void { arenas().stmt.expr_count += n }
 
-pub fn ast_view_append_binding(n int) void { g_ast_stmt.binding_count += n }
+pub fn ast_view_append_binding(n int) void { arenas().stmt.binding_count += n }
 
-pub fn ast_view_append_function() void { g_ast_fn.count += 1 }
+pub fn ast_view_append_function() void { arenas().fn.count += 1 }

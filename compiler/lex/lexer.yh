@@ -65,8 +65,8 @@ fn lex_bytes_eq(start int, lit *char, n int) int {
 
 // err_here：以字节下标 i 换算行列（行号由主循环维护）报告词法错误。
 // 返回 -1 便于调用方链式返回。
-fn err_here(i int, msg *char) int {
-    return errors.err_lc(ctx().line, i - ctx().lstart + 1, msg)
+fn err_here(i int, msg *char, st *LexCtx) int {
+    return errors.err_lc(st.line, i - st.lstart + 1, msg)
 }
 
 // kw_kind：保留字查表。参数是标识符在 c_src 中的区间。
@@ -213,7 +213,7 @@ fn kw_kind(start int, n int) int {
 
 // lex_ident：扫描标识符（首字符已验证），查保留字表后入表。
 // 返回扫描结束下标；token 表满失败返回 -1。
-fn lex_ident(i int) int {
+fn lex_ident(i int, st *LexCtx) int {
     let start int = i
     i += 1
     for i < support.src_ctx().length {
@@ -240,7 +240,7 @@ fn lex_ident(i int) int {
     if (kind == 0) {
         kind = token.TOK_IDENT
     }
-    if (token.push(kind, start, i - start, ctx().line, start - ctx().lstart + 1) != 0) {
+    if (token.push(kind, start, i - start, st.line, start - st.lstart + 1) != 0) {
         return -1
     }
     return i
@@ -305,7 +305,7 @@ fn dec_scan(pos int) int {
 // 紧跟数字，因此 0..n 的 '0' 不会被误读为浮点）与指数（e/E [+-]? 数字）。
 // 前缀后无数字时回退为只取 '0'（与 ANTLR 参考一致）。
 // 返回扫描结束下标；失败返回 -1。
-fn lex_number(i int) int {
+fn lex_number(i int, st *LexCtx) int {
     let start int = i
     let b u8 = support.src_ctx().data[i]
     if (b == '0' && i + 1 < support.src_ctx().length) {
@@ -318,12 +318,12 @@ fn lex_number(i int) int {
             let j int = radix_scan(i + 2, mode)
             if (j < 0) {
                 // 0x/0b/0o 后无数字：只取 '0'，其余字节下轮重新分词
-                if (token.push(token.TOK_NUMBER, start, 1, ctx().line, start - ctx().lstart + 1) != 0) {
+                if (token.push(token.TOK_NUMBER, start, 1, st.line, start - st.lstart + 1) != 0) {
                     return -1
                 }
                 return start + 1
             }
-            if (token.push(token.TOK_NUMBER, start, j - start, ctx().line, start - ctx().lstart + 1) != 0) {
+            if (token.push(token.TOK_NUMBER, start, j - start, st.line, start - st.lstart + 1) != 0) {
                 return -1
             }
             return j
@@ -345,7 +345,7 @@ fn lex_number(i int) int {
             j2 = dec_scan(k)
         }
     }
-    if (token.push(token.TOK_NUMBER, start, j2 - start, ctx().line, start - ctx().lstart + 1) != 0) {
+    if (token.push(token.TOK_NUMBER, start, j2 - start, st.line, start - st.lstart + 1) != 0) {
         return -1
     }
     return j2
@@ -354,9 +354,9 @@ fn lex_number(i int) int {
 // lex_escape：扫描 c_src[i] 处的转义序列（i 指向反斜杠）。
 // 合法集合：\n \r \t \0 \a \b \f \v \' \" \\ 与 \xNN（两位十六进制）。
 // 返回序列之后的下标；未知/不完整转义报告词法错误并返回 -1。
-fn lex_escape(i int) int {
+fn lex_escape(i int, st *LexCtx) int {
     if (i + 1 >= support.src_ctx().length) {
-        return err_here(i, "转义序列不完整")
+        return err_here(i, "转义序列不完整", st)
     }
     let b u8 = support.src_ctx().data[i + 1]
     if (b == 'n' || b == 'r' || b == 't' || b == '0' || b == 'a' || b == 'b'
@@ -367,28 +367,28 @@ fn lex_escape(i int) int {
     if (b == 'x' && i + 3 < support.src_ctx().length && is_hex_digit(support.src_ctx().data[i + 2]) && is_hex_digit(support.src_ctx().data[i + 3])) {
         return i + 4
     }
-    return err_here(i, "未知转义序列")
+    return err_here(i, "未知转义序列", st)
 }
 
 // lex_string：扫描字符串字面量（i 指向开头双引号）。
 // 内部不允许裸换行（\n 与 \r），转义交给 lex_escape。
 // 返回结束下标（闭引号之后）；失败返回 -1。
-fn lex_string(i int) int {
+fn lex_string(i int, st *LexCtx) int {
     let start int = i
     i += 1
     for 1 {
         if (i >= support.src_ctx().length) {
-            return err_here(start, "字符串未终结")
+            return err_here(start, "字符串未终结", st)
         }
         let b u8 = support.src_ctx().data[i]
         if (b == '"') {
-            if (token.push(token.TOK_STRING, start, i + 1 - start, ctx().line, start - ctx().lstart + 1) != 0) {
+            if (token.push(token.TOK_STRING, start, i + 1 - start, st.line, start - st.lstart + 1) != 0) {
                 return -1
             }
             return i + 1
         }
         if (b == '\\') {
-            let r int = lex_escape(i)
+            let r int = lex_escape(i, st)
             if (r < 0) {
                 return -1
             }
@@ -396,7 +396,7 @@ fn lex_string(i int) int {
             continue
         }
         if (b == '\n' || b == '\r') {
-            return err_here(i, "字符串中不允许换行")
+            return err_here(i, "字符串中不允许换行", st)
         }
         i += 1
     }
@@ -406,29 +406,29 @@ fn lex_string(i int) int {
 // lex_char：扫描字符字面量（i 指向开头单引号）。
 // 引号内恰好一个「字符或一个转义单元」；其余情形报错。
 // 返回结束下标（闭引号之后）；失败返回 -1。
-fn lex_char(i int) int {
+fn lex_char(i int, st *LexCtx) int {
     let start int = i
     i += 1
     if (i >= support.src_ctx().length) {
-        return err_here(start, "字符字面量未终结")
+        return err_here(start, "字符字面量未终结", st)
     }
     let b u8 = support.src_ctx().data[i]
     if (b == '\\') {
-        let r int = lex_escape(i)
+        let r int = lex_escape(i, st)
         if (r < 0) {
             return -1
         }
         i = r
     } else {
         if (b == '\'' || b == '\n' || b == '\r') {
-            return err_here(i, "非法的字符字面量")
+            return err_here(i, "非法的字符字面量", st)
         }
         i += 1
     }
     if (i >= support.src_ctx().length || support.src_ctx().data[i] != '\'') {
-        return err_here(start, "字符字面量只能包含单个字符")
+        return err_here(start, "字符字面量只能包含单个字符", st)
     }
-    if (token.push(token.TOK_CHAR, start, i + 1 - start, ctx().line, start - ctx().lstart + 1) != 0) {
+    if (token.push(token.TOK_CHAR, start, i + 1 - start, st.line, start - st.lstart + 1) != 0) {
         return -1
     }
     return i + 1
@@ -437,7 +437,7 @@ fn lex_char(i int) int {
 // lex_op：扫描运算符/标点（注释已在主循环处理，注释前缀不会进入此处）。
 // 最长匹配：先试三字符（<<= >>= ...），再两字符，最后单字符。
 // 返回结束下标；无匹配（非法字符，如 #）报告词法错误并返回 -1。
-fn lex_op(i int) int {
+fn lex_op(i int, st *LexCtx) int {
     let start int = i
     let b u8 = support.src_ctx().data[i]
     let b1 u8 = 0
@@ -497,9 +497,9 @@ fn lex_op(i int) int {
     else if (b == '@') { kind = token.TK_AT; n = 1 }
     else if (b == '$') { kind = token.TK_DOLLAR; n = 1 }
     else {
-        return err_here(i, "非法字符")
+        return err_here(i, "非法字符", st)
     }
-    if (token.push(kind, start, n, ctx().line, start - ctx().lstart + 1) != 0) {
+    if (token.push(kind, start, n, st.line, start - st.lstart + 1) != 0) {
         return -1
     }
     return start + n

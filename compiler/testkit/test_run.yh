@@ -175,7 +175,7 @@ fn tc_write_file(path *char, data *u8, size int) int {
 
 // tc_gen_runner：生成入口模块源文件并登记到项目；返回入口模块下标（失败 -1）。
 // cases 的 [first, first+limit) 区间必须都属于 target 模块。
-fn tc_gen_runner(pj int, target int, order *int, first int, limit int,
+fn tc_gen_runner(tc *TcState, pj int, target int, order *int, first int, limit int,
     root_off int, root_len int) int {
     let text *u8 = 0
     let cap int = 0
@@ -223,7 +223,7 @@ fn tc_gen_runner(pj int, target int, order *int, first int, limit int,
             "    if (argc < 2) { return 2 }\n    let id int = 0\n    let digit int = 0\n    for argv[1][digit] != 0 {\n        if (argv[1][digit] < 48 || argv[1][digit] > 57) { return 2 }\n        id = id * 10 + (argv[1][digit].to_type(int) - 48)\n        digit += 1\n    }\n") != 0) { return -1 }
     let i int = 0
     for i < limit {
-        let c TCase = g_tc.cases[order[first + i]]
+        let c TCase = tc.cases[order[first + i]]
         if (tc_buf_puts(&text, &tn, &cap, "    if (id == ") != 0) { return -1 }
         if (tc_buf_int(&text, &tn, &cap, i) != 0) { return -1 }
         if (tc_buf_puts(&text, &tn, &cap, ") { ") != 0) { return -1 }
@@ -253,7 +253,7 @@ fn tc_gen_runner(pj int, target int, order *int, first int, limit int,
     path[pn] = 0
     if (tc_write_file(support.arr_cstr(&path[0]), text, tn) != 0) { return -1 }
     free(text.to_type(*void))
-    if (build.pj_index_file(support.arr_cstr(&path[0]), pj) != 0) { return -1 }
+    if (build.mb_test_index_file(support.arr_cstr(&path[0]), pj) != 0) { return -1 }
     return proj.module_in_project(pj, noff, nn)
 }
 
@@ -363,11 +363,11 @@ fn tc_case_result(rec_path *char, code int, timed_out int,
 
 // tc_test_key：本轮选中测试集合的稳定摘要（模块/文件/声明号/种类），
 // 参与测试构建的模块缓存键；选中范围变化时缓存自然失效。
-fn tc_test_key(count int) u64 {
+fn tc_test_key(tc *TcState, count int) u64 {
     let h u64 = 14695981039346656037
     let i int = 0
     for i < count {
-        let c TCase = g_tc.cases[i]
+        let c TCase = tc.cases[i]
         let v int = 0
         let fields [5]int
         fields[0] = c.mod
@@ -423,7 +423,7 @@ fn tc_file_ordinal(mod int, file int) int {
 }
 
 // tc_case_paths：为一个用例生成记录文件与日志文件路径（都放在 tmp 下）。
-fn tc_case_paths(bin *char, log_dir *char, mod_name_off int, mod_name_len int,
+fn tc_case_paths(tc *TcState, bin *char, log_dir *char, mod_name_off int, mod_name_len int,
     i int, rec *u8, log *u8) void {
     let rn int = support.append_str(rec, 0, bin)
     rn = support.append_str(rec, rn, ".rec.")
@@ -439,11 +439,11 @@ fn tc_case_paths(bin *char, log_dir *char, mod_name_off int, mod_name_len int,
 }
 
 // tc_report_case：打印一个用例的结果行与失败细节（失败时回显日志尾部）。
-fn tc_report_case(c TCase, outcome int, rec_line int, rec_col int,
+fn tc_report_case(tc *TcState, c TCase, outcome int, rec_line int, rec_col int,
     rec_msg_off int, rec_msg_len int, truncated int, log_path *char,
     passed *int, skipped *int, failed *int) void {
     let id [1024]u8
-    let idn int = tc_identity(c, &id[0])
+    let idn int = tc_identity(tc, c, &id[0])
     if (outcome == 0) {
         passed[0] += 1
         tc_out("PASS ")
@@ -489,10 +489,10 @@ fn tc_report_case(c TCase, outcome int, rec_line int, rec_col int,
 }
 
 // tc_build_and_run：为 target 模块生成入口、构建测试二进制并逐例执行。
-fn tc_build_and_run(pj int, target int, order *int, first int, limit int,
+fn tc_build_and_run(tc *TcState, pj int, target int, order *int, first int, limit int,
     root_off int, root_len int, timeout_ms int,
     passed *int, skipped *int, failed *int) int {
-    let runner int = tc_gen_runner(pj, target, order, first, limit, root_off, root_len)
+    let runner int = tc_gen_runner(tc, pj, target, order, first, limit, root_off, root_len)
     if (runner < 0) { return -1 }
     tc_clear_entry(pj)
     proj.mod_at(runner).is_entry = 1
@@ -524,7 +524,7 @@ fn tc_build_and_run(pj int, target int, order *int, first int, limit int,
     if (link.cmd_mkdirs(support.arr_cstr(&bindir[0])) != 0) {
         return errors.fail("无法创建测试产物目录")
     }
-    if (link.mb_link(support.arr_cstr(&bin[0]), build_off, build_len, count, pj) != 0) {
+    if (link.mb_link(support.arr_cstr(&bin[0]), build_off, build_len, count, pj, build.link_state()) != 0) {
         return -1
     }
     let log_dir [900]u8
@@ -558,7 +558,7 @@ fn tc_build_and_run(pj int, target int, order *int, first int, limit int,
             let idx int = base + j
             let recb [900]u8
             let logb [900]u8
-            tc_case_paths(support.arr_cstr(&bin[0]), support.arr_cstr(&log_dir[0]),
+            tc_case_paths(tc, support.arr_cstr(&bin[0]), support.arr_cstr(&log_dir[0]),
                 proj.mod_at(target).name_off, proj.mod_at(target).name_len, idx,
                 &recb[0], &logb[0])
             pids[j] = tc_case_start(support.arr_cstr(&bin[0]), support.arr_cstr(&recb[0]),
@@ -601,13 +601,13 @@ fn tc_build_and_run(pj int, target int, order *int, first int, limit int,
             let idx int = base + j
             let recb [900]u8
             let logb [900]u8
-            tc_case_paths(support.arr_cstr(&bin[0]), support.arr_cstr(&log_dir[0]),
+            tc_case_paths(tc, support.arr_cstr(&bin[0]), support.arr_cstr(&log_dir[0]),
                 proj.mod_at(target).name_off, proj.mod_at(target).name_len, idx,
                 &recb[0], &logb[0])
             let outcome int = tc_case_result(support.arr_cstr(&recb[0]),
                 codes[j], timeouts[j], &rlines[j], &rcols[j], &moffs[j],
                 &mlens[j], &truncs[j])
-            tc_report_case(g_tc.cases[order[first + idx]], outcome, rlines[j],
+            tc_report_case(tc, tc.cases[order[first + idx]], outcome, rlines[j],
                 rcols[j], moffs[j], mlens[j], truncs[j],
                 support.arr_cstr(&logb[0]), passed, skipped, failed)
             j += 1

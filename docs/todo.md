@@ -39,7 +39,7 @@ P1 已落地：15 个 >1000 行文件全部拆成同模块主题文件，`LARGE_
 [P1 记录](01-finished/yh-架构降熵与规范化P1-2026-11-29.md)。
 
 P2a 已落地：`pub` 1,370 → 1,188，未跨模块引用 256 → 34；删除一批死函数；
-`arch-audit` 把 tests fixture 计入消费者；模块级 `let` 221 → 219（P4 继续降到 42）。
+`arch-audit` 把 tests fixture 计入消费者；模块级 `let` 221 → 219 → **1**（S1–S4 上下文收口；仅 errors 根槽 1）。
 交付记录：[P2 记录](01-finished/yh-架构降熵与规范化P2-2026-11-29.md)。
 
 P3a 已落地：项目模型文件迁 `proj/`（build 23→16 文件），testkit build 调用
@@ -48,8 +48,9 @@ P3a 已落地：项目模型文件迁 `proj/`（build 23→16 文件），testki
 
 剩余（P2b/P3b/P5b，按方案分批）：
 
-- [ ] P2b（归 P4）：模块级 `let` 上下文化（42；主要模块已收口，线程池/LSP 前
-      再把上下文单例参数化）。
+- [ ] P2b（归 P4）：模块级 `let` 上下文化（1；errors 根槽；线程池/LSP 前
+      再把上下文单例参数化）。方案：[Session 参数化](02-plan/yh-Session参数化实施方案-2026-11-29.md)；
+      根迁移阻塞：[说明](02-plan/yh-Session根迁移阻塞-2026-11-30.md)。
 - [ ] P2c（按需）：剩余 35 个未跨模块 pub 均为 public 访问器类型或测试 API；
       改访问器签名/测试布局后再收。
 - [ ] P3b（剩余，可选）：平台 OS 实现文件（`project_dir.*`/`llvm_bind.*`/
@@ -314,9 +315,9 @@ argv 形态与旧调用面逐字节等价。只剩下面一条观察项。
 PF0–PF4 已全部落地（**不设硬门**，CI 只出报告与资产），口径见
 [性能方案](02-plan/yh-编译器性能测试方案-2026-10-23.md) +
 [归因口径](02-plan/yh-编译器性能归因口径-2026-10-26.md)，数字与留证见
-[PF1b 基线](01-finished/yh-编译器性能基线PF1b-2026-10-26.md)、
-[PF2 归因/失效矩阵](01-finished/yh-编译器性能归因与失效矩阵PF2-2026-10-26.md)、
-[PF3 规模/并发](01-finished/yh-编译器规模与并发扩展PF3-2026-10-26.md) 与
+[PF1b 基线](01-finished/archive/2026-10/yh-编译器性能基线PF1b-2026-10-26.md)、
+[PF2 归因/失效矩阵](01-finished/archive/2026-10/yh-编译器性能归因与失效矩阵PF2-2026-10-26.md)、
+[PF3 规模/并发](01-finished/archive/2026-10/yh-编译器规模与并发扩展PF3-2026-10-26.md) 与
 [噪声校准与判定规则](03-design/yh-性能回归判定与噪声校准.md)。
 当前基线（2026-10-26 口径）：冷编 10.1 s / 全量重编 16.8 s / 热编 0.98 s / 单函数改动 3.6 s
 （O0，20 轮），O0 冷编 worker 累计 23.5 s 里 lowering 66%、IR 构造 20%、内嵌桥 8%、前端 6%。
@@ -385,7 +386,7 @@ lowering 66% / IR 构造 20% / 内嵌桥 8% / 前端 6%（见上面的 PF2 报�
 [2026-10-25 迁移分析与决策](02-plan/yh-test语法迁移既有测试分析与规划-2026-10-25.md)
 （取代 10-23 版）已整理。**YT0–YT3b、YT2d、YT1.1 与 YT4-P0～P7 已全部完成**：
 每个标准库都有自己的测试文件（122 例），`just test-libs` 与主门全绿；
-证据见 [YT4 收口与门禁验证](01-finished/yh-YT4-收口与门禁验证-2026-10-25.md)
+证据见 [YT4 收口与门禁验证](01-finished/archive/2026-10/yh-YT4-收口与门禁验证-2026-10-25.md)
 与各阶段 `01-finished/yh-YT4-*.md`。以下只保留延后项。
 
 - [ ] **YT2d-2 剩余**：函数级 IR 与 check 切片缓存仍未用于测试构建
@@ -607,7 +608,7 @@ reader，T0–T5（含 T4.1 分配失败/预算门与 T5.1 安装导入）已完
 `libs/json/` 12 个源文件（reader + writer + 查询 + 文件读写），
 `libs/num/` 提供十进制 ↔ binary64 与最短往返格式化；
 六组断言已迁入 `libs/json/tests.test.yh`（12 个 test / 127 条断言，见
-[迁移记录](01-finished/yh-YT4-P1-json迁移-2026-10-25.md)），`jsonmodel`
+[迁移记录](01-finished/archive/2026-10/yh-YT4-P1-json迁移-2026-10-25.md)），`jsonmodel`
 保留为 `build-check.py` 的公开面 smoke；原 `tests/json/run.py` 与
 `make test-json` 已删除，由 `yh test json` / `just test-libs` 取代。口径：
 RFC 8259 完整语法 + 严格 profile（拒绝 BOM/重复键/孤立代理/尾逗号）；

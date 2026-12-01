@@ -200,7 +200,7 @@ pub struct Value {
 `value_f64(number)`、`value_bool(flag)`，均返回 `Value`。这些构造函数**不分配**，
 文本暂时借用调用者存储。
 **列表值不由公开构造函数创建**（CLI1 定案）：CLI0 实测切片没有可读取的 data 字段，
-无法把切片引用存进 union 载荷（见[完成记录](../01-finished/yh-cli0语言能力与ABI基线-2026-10-19.md)）；
+无法把切片引用存进 union 载荷（见[完成记录](../01-finished/archive/2026-10/yh-cli0语言能力与ABI基线-2026-10-19.md)）；
 序列的内部布局是模块私有实现，应用通过 `get_list` 读取解析产生的列表。
 当前版本取得非空列表默认值的方式是：先解析出一个列表，用 `get_value` 取出
 该 `Value`，再交给 `default_of`；`add_argument` 会深复制，之后释放原结果安全。
@@ -908,7 +908,7 @@ auto 由输出 fd 是否为终端和 NO_COLOR 决定，NO_COLOR 存在时关闭�
 （51 个 `test`，`yh test cli`）；真实 argv/退出码与 Python argparse 差分保留在
 `libs/cli/test/{climodel,clibasics,cliwarnings,clidiff}` + `run.py`/`diff.py`，
 由 `just test-libs` 执行。迁移记录见
-[YT4-P4](../01-finished/yh-YT4-P4-cli迁移-2026-10-25.md)。
+[YT4-P4](../01-finished/archive/2026-10/yh-YT4-P4-cli迁移-2026-10-25.md)。
 
 | 测试组 | 必须覆盖的行为 |
 | --- | --- |

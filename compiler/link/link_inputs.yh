@@ -16,40 +16,10 @@ import proj
 // 库文件一律使用 realpath 后的绝对路径；诊断保留清单原始路径。
 // ============================================================================
 
-// LinkLib：一次最终链接实际要传入的库文件。
-struct LinkLib {
-    path_off int       // realpath 绝对路径（池偏移）
-    path_len int
-    orig_off int       // 清单原始路径（池偏移，诊断用）
-    orig_len int
-    group_off int      // 所属组名（池偏移）
-    group_len int
-    line int           // 清单声明行
-    kind int           // 1 = .a 静态；2 = 共享库/.tbd
-    whole int          // 1 = 整库加载
-    digest u64         // 文件内容 FNV-1a 摘要
+// li_libs：把 LiState 的库数组按私有 LinkLib 类型解释。
+fn li_libs(st *LiState) *LinkLib {
+    return st.lib.to_type(*LinkLib)
 }
-
-// —— --link 选择（构建协调进程私有） ——
-// LiState：link_inputs 的清单选择/生效组/库/运行时参数缓冲状态。
-struct LiState {
-    select_off *int
-    select_len *int
-    select_n int
-    select_cap int
-    eff *int
-    eff_n int
-    eff_cap int
-    lib *LinkLib
-    lib_n int
-    lib_cap int
-    rt_off *int
-    rt_len *int
-    rt_n int
-    rt_cap int
-}
-
-let g_li LiState
 
 // li_name_eq：比较两个池内字符串。
 fn li_name_eq(aoff int, alen int, boff int, blen int) int {
@@ -80,28 +50,28 @@ fn li_find_group(pj int, target int, off int, plen int) int {
 }
 
 // li_eff_push：合并组下标数组追加。
-fn li_eff_push(idx int) int {
-    if (g_li.eff_n == g_li.eff_cap) {
-        let ncap int = g_li.eff_cap * 2
+fn li_eff_push(st *LiState, idx int) int {
+    if (st.eff_n == st.eff_cap) {
+        let ncap int = st.eff_cap * 2
         if (ncap == 0) { ncap = 8 }
         let next *int = malloc((ncap * sizeof(int)).to_type(u64)).to_type(*int)
         if (next == 0) { return errors.fail("链接组顺序表内存分配失败") }
-        if (g_li.eff_n > 0) {
-            memcpy(next, g_li.eff, (g_li.eff_n * sizeof(int)).to_type(u64))
-            free(g_li.eff.to_type(*void))
+        if (st.eff_n > 0) {
+            memcpy(next, st.eff, (st.eff_n * sizeof(int)).to_type(u64))
+            free(st.eff.to_type(*void))
         }
-        g_li.eff = next
-        g_li.eff_cap = ncap
+        st.eff = next
+        st.eff_cap = ncap
     }
-    g_li.eff[g_li.eff_n] = idx
-    g_li.eff_n += 1
+    st.eff[st.eff_n] = idx
+    st.eff_n += 1
     return 0
 }
 
 // li_effective_groups：合并公共组与当前目标组。
 // 同名目标组保持公共组位置；目标表新组按声明顺序追加。
-fn li_effective_groups(pj int) int {
-    g_li.eff_n = 0
+fn li_effective_groups(st *LiState, pj int) int {
+    st.eff_n = 0
     let target int = proj.target_code_current()
     if (target < 0) {
         return errors.fail("当前目标没有可用的 [link] 平台标签")
@@ -111,7 +81,7 @@ fn li_effective_groups(pj int) int {
         let g proj.PLinkGroup = proj.pproj_link_group_at(pj, i)[0]
         if (g.target == 0) {
             let replace int = li_find_group(pj, target, g.name_off, g.name_len)
-            if (li_eff_push(replace >= 0 ? replace : i) != 0) { return -1 }
+            if (li_eff_push(st, replace >= 0 ? replace : i) != 0) { return -1 }
         }
         i += 1
     }
@@ -120,7 +90,7 @@ fn li_effective_groups(pj int) int {
         let g proj.PLinkGroup = proj.pproj_link_group_at(pj, i)[0]
         if (g.target == target
             && li_find_group(pj, 0, g.name_off, g.name_len) < 0) {
-            if (li_eff_push(i) != 0) { return -1 }
+            if (li_eff_push(st, i) != 0) { return -1 }
         }
         i += 1
     }
@@ -128,11 +98,11 @@ fn li_effective_groups(pj int) int {
 }
 
 // li_find_effective：在合并组顺序中按名称查找，返回组下标；没有 -1。
-fn li_find_effective(pj int, off int, plen int) int {
+fn li_find_effective(st *LiState, pj int, off int, plen int) int {
     let i int = 0
-    for i < g_li.eff_n {
-        let g proj.PLinkGroup = li_group_at(pj, g_li.eff[i])
-        if (li_name_eq(g.name_off, g.name_len, off, plen) != 0) { return g_li.eff[i] }
+    for i < st.eff_n {
+        let g proj.PLinkGroup = li_group_at(pj, st.eff[i])
+        if (li_name_eq(g.name_off, g.name_len, off, plen) != 0) { return st.eff[i] }
         i += 1
     }
     return -1
@@ -185,7 +155,7 @@ fn li_error(pj int, group *proj.PLinkGroup, item *proj.PLinkItem,
 }
 
 // li_unknown_group：--link 指定了不存在的有效组。
-fn li_unknown_group(pj int, off int, plen int) int {
+fn li_unknown_group(st *LiState, pj int, off int, plen int) int {
     let buf [512]u8
     let n int = 0
     n = support.append_str(buf, n, "未知的 --link 组: ")
@@ -197,8 +167,8 @@ fn li_unknown_group(pj int, off int, plen int) int {
     }
     n = support.append_str(buf, n, "（可用组: ")
     let i int = 0
-    for i < g_li.eff_n {
-        let g proj.PLinkGroup = li_group_at(pj, g_li.eff[i])
+    for i < st.eff_n {
+        let g proj.PLinkGroup = li_group_at(pj, st.eff[i])
         if (i > 0) { n = support.append_str(buf, n, ", ") }
         k = 0
         for k < g.name_len && n < 470 {
@@ -547,11 +517,11 @@ fn li_digest_file(path *char, digest *u64) int {
 }
 
 // li_lib_find_path：按 realpath 去重，返回已有库下标或 -1。
-fn li_lib_find_path(off int, plen int) int {
+fn li_lib_find_path(st *LiState, off int, plen int) int {
     let i int = 0
-    for i < g_li.lib_n {
-        if (g_li.lib[i].path_len == plen
-            && li_name_eq(g_li.lib[i].path_off, g_li.lib[i].path_len, off, plen) != 0) {
+    for i < st.lib_n {
+        if (li_libs(st)[i].path_len == plen
+            && li_name_eq(li_libs(st)[i].path_off, li_libs(st)[i].path_len, off, plen) != 0) {
             return i
         }
         i += 1
@@ -560,32 +530,32 @@ fn li_lib_find_path(off int, plen int) int {
 }
 
 // li_lib_push：追加一个已校验库。
-fn li_lib_push(path_off int, path_len int, orig_off int, orig_len int,
+fn li_lib_push(st *LiState, path_off int, path_len int, orig_off int, orig_len int,
     group_off int, group_len int, line int, kind int, whole int, digest u64) int {
-    if (g_li.lib_n == g_li.lib_cap) {
-        let ncap int = g_li.lib_cap * 2
+    if (st.lib_n == st.lib_cap) {
+        let ncap int = st.lib_cap * 2
         if (ncap == 0) { ncap = 8 }
         let next *LinkLib = malloc((ncap * sizeof(LinkLib)).to_type(u64)) .
             to_type(*LinkLib)
         if (next == 0) { return errors.fail("链接库清单内存分配失败") }
-        if (g_li.lib_n > 0) {
-            memcpy(next, g_li.lib, (g_li.lib_n * sizeof(LinkLib)).to_type(u64))
-            free(g_li.lib.to_type(*void))
+        if (st.lib_n > 0) {
+            memcpy(next, li_libs(st), (st.lib_n * sizeof(LinkLib)).to_type(u64))
+            free(st.lib.to_type(*void))
         }
-        g_li.lib = next
-        g_li.lib_cap = ncap
+        st.lib = next.to_type(*void)
+        st.lib_cap = ncap
     }
-    g_li.lib[g_li.lib_n].path_off = path_off
-    g_li.lib[g_li.lib_n].path_len = path_len
-    g_li.lib[g_li.lib_n].orig_off = orig_off
-    g_li.lib[g_li.lib_n].orig_len = orig_len
-    g_li.lib[g_li.lib_n].group_off = group_off
-    g_li.lib[g_li.lib_n].group_len = group_len
-    g_li.lib[g_li.lib_n].line = line
-    g_li.lib[g_li.lib_n].kind = kind
-    g_li.lib[g_li.lib_n].whole = whole
-    g_li.lib[g_li.lib_n].digest = digest
-    g_li.lib_n += 1
+    li_libs(st)[st.lib_n].path_off = path_off
+    li_libs(st)[st.lib_n].path_len = path_len
+    li_libs(st)[st.lib_n].orig_off = orig_off
+    li_libs(st)[st.lib_n].orig_len = orig_len
+    li_libs(st)[st.lib_n].group_off = group_off
+    li_libs(st)[st.lib_n].group_len = group_len
+    li_libs(st)[st.lib_n].line = line
+    li_libs(st)[st.lib_n].kind = kind
+    li_libs(st)[st.lib_n].whole = whole
+    li_libs(st)[st.lib_n].digest = digest
+    st.lib_n += 1
     return 0
 }
 
@@ -696,33 +666,33 @@ fn li_manifest_path(build_off int, build_len int, out *u8) int {
 }
 
 // li_rt_push：追加一个运行库参数。
-fn li_rt_push(off int, plen int) int {
-    if (g_li.rt_n == g_li.rt_cap) {
-        let ncap int = g_li.rt_cap * 2
+fn li_rt_push(st *LiState, off int, plen int) int {
+    if (st.rt_n == st.rt_cap) {
+        let ncap int = st.rt_cap * 2
         if (ncap == 0) { ncap = 8 }
         let no *int = malloc((ncap * sizeof(int)).to_type(u64)).to_type(*int)
         let nl *int = malloc((ncap * sizeof(int)).to_type(u64)).to_type(*int)
         if (no == 0 || nl == 0) { return errors.fail("运行库参数表内存分配失败") }
-        if (g_li.rt_n > 0) {
-            memcpy(no, g_li.rt_off, (g_li.rt_n * sizeof(int)).to_type(u64))
-            memcpy(nl, g_li.rt_len, (g_li.rt_n * sizeof(int)).to_type(u64))
-            free(g_li.rt_off.to_type(*void))
-            free(g_li.rt_len.to_type(*void))
+        if (st.rt_n > 0) {
+            memcpy(no, st.rt_off, (st.rt_n * sizeof(int)).to_type(u64))
+            memcpy(nl, st.rt_len, (st.rt_n * sizeof(int)).to_type(u64))
+            free(st.rt_off.to_type(*void))
+            free(st.rt_len.to_type(*void))
         }
-        g_li.rt_off = no
-        g_li.rt_len = nl
-        g_li.rt_cap = ncap
+        st.rt_off = no
+        st.rt_len = nl
+        st.rt_cap = ncap
     }
-    g_li.rt_off[g_li.rt_n] = off
-    g_li.rt_len[g_li.rt_n] = plen
-    g_li.rt_n += 1
+    st.rt_off[st.rt_n] = off
+    st.rt_len[st.rt_n] = plen
+    st.rt_n += 1
     return 0
 }
 
 // li_runtime_prepare：读取构建机运行库参数文件；未设置时保持空。
 // 文件属于构建环境，不编进种子；普通项目不设置该变量。
-fn li_runtime_prepare() int {
-    g_li.rt_n = 0
+fn li_runtime_prepare(st *LiState) int {
+    st.rt_n = 0
     let env_off int = -1
     let env_len int = 0
     if (proj.env_fetch("YH_LINK_RUNTIME_FLAGS", &env_off, &env_len) != 0) {
@@ -742,7 +712,7 @@ fn li_runtime_prepare() int {
         if (end > start && support.src_ctx().data[end - 1] == 13) { end -= 1 }
         if (end > start) {
             let off int = support.tml_intern_str(support.src_ctx().data, start, end - start)
-            if (off < 0 || li_rt_push(off, end - start) != 0) { return -1 }
+            if (off < 0 || li_rt_push(st, off, end - start) != 0) { return -1 }
         }
         if (pos < n) { pos += 1 }
     }
@@ -750,21 +720,21 @@ fn li_runtime_prepare() int {
 }
 
 // li_runtime_count：运行库参数数量。
-fn li_runtime_count() int { return g_li.rt_n }
+fn li_runtime_count(st *LiState) int { return st.rt_n }
 
 // li_runtime_flag：第 i 个运行库参数（NUL 字符串）。
-fn li_runtime_flag(i int) *char {
-    if (i < 0 || i >= g_li.rt_n) { return 0.to_type(*char) }
-    return proj.pool_str(g_li.rt_off[i])
+fn li_runtime_flag(st *LiState, i int) *char {
+    if (i < 0 || i >= st.rt_n) { return 0.to_type(*char) }
+    return proj.pool_str(st.rt_off[i])
 }
 
 // li_runtime_hash：把运行库参数纳入链接键。
-fn li_runtime_hash(h *u64) void {
+fn li_runtime_hash(st *LiState, h *u64) void {
     let i int = 0
-    for i < g_li.rt_n {
-        let p *char = proj.pool_str(g_li.rt_off[i])
+    for i < st.rt_n {
+        let p *char = proj.pool_str(st.rt_off[i])
         let k int = 0
-        for k < g_li.rt_len[i] {
+        for k < st.rt_len[i] {
             proj.fnv(h, p[k].to_type(u8))
             k += 1
         }
@@ -774,12 +744,12 @@ fn li_runtime_hash(h *u64) void {
 }
 
 // li_prepare：合并组、选择库、校验并准备链接缓存输入。
-fn li_prepare(pj int, build_off int, build_len int) int {
-    g_li.lib_n = 0
-    if (li_runtime_prepare() != 0) { return -1 }
-    if (li_effective_groups(pj) != 0) { return -1 }
+fn li_prepare(st *LiState, pj int, build_off int, build_len int) int {
+    st.lib_n = 0
+    if (li_runtime_prepare(st) != 0) { return -1 }
+    if (li_effective_groups(st, pj) != 0) { return -1 }
     // 没有 [link] 组且没有显式选择时，不触碰 manifest；普通项目保持零开销。
-    if (g_li.eff_n == 0 && g_li.select_n == 0) { return 0 }
+    if (st.eff_n == 0 && st.select_n == 0) { return 0 }
     let manifest [700]u8
     li_manifest_path(build_off, build_len, &manifest[0])
     let old *u8 = 0
@@ -796,15 +766,15 @@ fn li_prepare(pj int, build_off int, build_len int) int {
     let out_n int = 0
     let out_cap int = 0
     let gi int = 0
-    for gi < g_li.eff_n {
-        let selected int = g_li.select_n == 0 ? 1 : 0
-        let group_idx int = g_li.eff[gi]
+    for gi < st.eff_n {
+        let selected int = st.select_n == 0 ? 1 : 0
+        let group_idx int = st.eff[gi]
         let group proj.PLinkGroup = li_group_at(pj, group_idx)
         if (selected == 0) {
             let si int = 0
-            for si < g_li.select_n {
+            for si < st.select_n {
                 if (li_name_eq(group.name_off, group.name_len,
-                    g_li.select_off[si], g_li.select_len[si]) != 0) {
+                    st.select_off[si], st.select_len[si]) != 0) {
                     selected = 1
                     break
                 }
@@ -824,7 +794,7 @@ fn li_prepare(pj int, build_off int, build_len int) int {
             if (li_realpath(support.arr_cstr(&full[0]), &roff, &rlen) != 0) {
                 return li_error(pj, &group, &item, "库文件不存在或无法解析")
             }
-            if (li_lib_find_path(roff, rlen) >= 0) { ii += 1; continue }
+            if (li_lib_find_path(st, roff, rlen) >= 0) { ii += 1; continue }
             let kind int = li_kind_from_path(item.orig_off, item.orig_len)
             if (kind == 0) {
                 return li_error(pj, &group, &item,
@@ -852,7 +822,7 @@ fn li_prepare(pj int, build_off int, build_len int) int {
             if (found == 0 && li_digest_file(rpath, &digest) != 0) {
                 return li_error(pj, &group, &item, "计算库文件摘要失败")
             }
-            if (li_lib_push(roff, rlen, item.orig_off, item.orig_len,
+            if (li_lib_push(st, roff, rlen, item.orig_off, item.orig_len,
                 group.name_off, group.name_len, item.line, kind,
                 group.whole, digest) != 0) {
                 return -1
@@ -863,13 +833,13 @@ fn li_prepare(pj int, build_off int, build_len int) int {
         }
         gi += 1
     }
-    if (g_li.select_n > 0) {
+    if (st.select_n > 0) {
         let si2 int = 0
-        for si2 < g_li.select_n {
-            if (li_find_effective(pj, g_li.select_off[si2],
-                g_li.select_len[si2]) < 0) {
-                return li_unknown_group(pj, g_li.select_off[si2],
-                    g_li.select_len[si2])
+        for si2 < st.select_n {
+            if (li_find_effective(st, pj, st.select_off[si2],
+                st.select_len[si2]) < 0) {
+                return li_unknown_group(st, pj, st.select_off[si2],
+                    st.select_len[si2])
             }
             si2 += 1
         }
@@ -889,34 +859,34 @@ fn li_manifest_mode(pj int) int {
 }
 
 // li_count：本次最终链接的库数量。
-fn li_count() int { return g_li.lib_n }
+fn li_count(st *LiState) int { return st.lib_n }
 
 // li_path：第 i 个库的 realpath 绝对路径。
-fn li_path(i int) *char {
-    if (i < 0 || i >= g_li.lib_n) { return 0 }
-    return proj.pool_str(g_li.lib[i].path_off)
+fn li_path(st *LiState, i int) *char {
+    if (i < 0 || i >= st.lib_n) { return 0 }
+    return proj.pool_str(li_libs(st)[i].path_off)
 }
 
 // li_whole：第 i 个库是否整库加载。
-fn li_whole(i int) int {
-    if (i < 0 || i >= g_li.lib_n) { return 0 }
-    return g_li.lib[i].whole
+fn li_whole(st *LiState, i int) int {
+    if (i < 0 || i >= st.lib_n) { return 0 }
+    return li_libs(st)[i].whole
 }
 
 // li_hash：把库顺序、路径、类型与内容摘要纳入链接键。
-fn li_hash(h *u64) void {
+fn li_hash(st *LiState, h *u64) void {
     let i int = 0
-    for i < g_li.lib_n {
-        let p *char = proj.pool_str(g_li.lib[i].path_off)
+    for i < st.lib_n {
+        let p *char = proj.pool_str(li_libs(st)[i].path_off)
         let k int = 0
-        for k < g_li.lib[i].path_len {
+        for k < li_libs(st)[i].path_len {
             proj.fnv(h, p[k].to_type(u8))
             k += 1
         }
         proj.fnv(h, 0)
-        proj.fnv(h, g_li.lib[i].kind.to_type(u8))
-        proj.fnv(h, g_li.lib[i].whole.to_type(u8))
-        let d u64 = g_li.lib[i].digest
+        proj.fnv(h, li_libs(st)[i].kind.to_type(u8))
+        proj.fnv(h, li_libs(st)[i].whole.to_type(u8))
+        let d u64 = li_libs(st)[i].digest
         let b int = 0
         for b < 8 {
             proj.fnv(h, (d & 255).to_type(u8))
@@ -925,20 +895,20 @@ fn li_hash(h *u64) void {
         }
         i += 1
     }
-    li_runtime_hash(h)
+    li_runtime_hash(st, h)
 }
 
 // li_runtime_path：拼接选中共享库目录，供 yh run 子进程搜索。
 // .a 与链接期 .tbd 不产生运行时目录。
-fn li_runtime_path() *char {
+fn li_runtime_path(st *LiState) *char {
     let out [8192]u8
     let n int = 0
     let li int = 0
-    for li < g_li.lib_n {
-        if (g_li.lib[li].kind != 2) { li += 1; continue }
-        let path *char = proj.pool_str(g_li.lib[li].path_off)
-        let plen int = g_li.lib[li].path_len
-        if (li_ends_with(g_li.lib[li].orig_off, g_li.lib[li].orig_len, ".tbd") != 0) {
+    for li < st.lib_n {
+        if (li_libs(st)[li].kind != 2) { li += 1; continue }
+        let path *char = proj.pool_str(li_libs(st)[li].path_off)
+        let plen int = li_libs(st)[li].path_len
+        if (li_ends_with(li_libs(st)[li].orig_off, li_libs(st)[li].orig_len, ".tbd") != 0) {
             li += 1
             continue
         }

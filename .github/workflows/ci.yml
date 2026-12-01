@@ -12,6 +12,10 @@ name: ci
 # job 调同一个 ci-gate 再打包，因此两个 workflow 不会再各维护一套门禁清单。
 # 新增测试或调整门禁 → 改 justfile 的 ci-gate / platform_gate，不要改 YAML。
 #
+# 发布提交去重：tag 与分支在同一次 push 推送时，HEAD 已带版本 tag，分支门整体
+# 让位给 release.yml（同一份 KEEP=1 ci-gate，且是打包资产的那一遍），不再把四端
+# 门禁跑两遍。tag 晚于分支单独推送时看不到 tag，分支门照常跑，不会漏门。
+#
 # 闭包策略（用户决定：闭包不上传 Release，由 CI 机器自行准备）：
 #   Linux   从 vendor/llvm/sdk.lock.json 的 Ubuntu deb 取静态 LLVM/lld（分钟级）；
 #   Darwin  源码构建 LLVM 21.1.8（首次 1–2 小时，actions/cache 复用）；
@@ -57,7 +61,36 @@ env:
   YH_ANTLR: "0"
 
 jobs:
+  # release-tag：判断本次 push 的 HEAD 是否已带版本 tag（x.y.z / x.y.z-rc.N）。
+  # 只认 push：PR 与手动 dispatch 一律跑分支门。所有平台 job 都 needs 本 job；
+  # skip=1 时它们被跳过而不是各自跑一遍（tag 流水线负责同一份门禁）。
+  # 必须 fetch-depth: 0：浅克隆不带 tag，判断会永远落空。
+  release-tag:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      skip: ${{ steps.check.outputs.skip }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: 判断 HEAD 是否带发布 tag
+        id: check
+        run: |
+          set -euo pipefail
+          skip=0
+          if [ "$GITHUB_EVENT_NAME" = "push" ]; then
+            tag=$(git tag --points-at HEAD | grep -Ex '[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?' | head -n1 || true)
+            if [ -n "$tag" ]; then
+              echo "HEAD 带发布 tag：${tag}；分支门跳过（release.yml 跑同一份 ci-gate）"
+              skip=1
+            fi
+          fi
+          echo "skip=$skip" >> "$GITHUB_OUTPUT"
+
   linux-x64:
+    needs: release-tag
+    if: needs.release-tag.outputs.skip != '1'
     # 固定 24.04：ubuntu-latest 已滚到 26.04（libxml2 SONAME 变了，0.0.11 种子跑不起来；
     # 26.04 的 gcc15/gnu23 还会把 C 侧 strtol 重定向到 glibc 的 C23 变体，libs 的
     # C ABI 用例会红——所以不要改用 ubuntu-latest）。
@@ -84,6 +117,8 @@ jobs:
         run: just ci-gate
 
   linux-arm64:
+    needs: release-tag
+    if: needs.release-tag.outputs.skip != '1'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 180
     env:
@@ -112,6 +147,8 @@ jobs:
         run: just ci-gate
 
   darwin-arm64:
+    needs: release-tag
+    if: needs.release-tag.outputs.skip != '1'
     runs-on: macos-15
     timeout-minutes: 360
     env:
@@ -144,6 +181,8 @@ jobs:
         run: just ci-gate
 
   windows-x64:
+    needs: release-tag
+    if: needs.release-tag.outputs.skip != '1'
     # pin 2022：windows-latest 已滚到 VS 18 镜像，闭包 CMake 生成器写死的
     # 「Visual Studio 17 2022」找不到匹配实例（长期方案：生成器动态检测）。
     # release.yml 用同一个 pin，两边必须一致。
