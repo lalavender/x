@@ -92,13 +92,13 @@ fn write_all(fd int, buf *u8, n int) int {
 }
 
 // append_ct_expand_trace：为展开体内诊断追加外层到内层的编译期循环值。
-fn append_ct_expand_trace(buf *u8, n int, limit int) int {
-    if (diag().ct_depth <= 0 || n >= limit - 600) { return n }
+fn append_ct_expand_trace_at(root_in *SessionRoot, buf *u8, n int, limit int) int {
+    if (diag_at(root_in).ct_depth <= 0 || n >= limit - 600) { return n }
     n = append_str_limit(buf, n, limit, " [编译期展开值: ")
     let i int = 0
-    for i < diag().ct_depth {
+    for i < diag_at(root_in).ct_depth {
         if (i > 0) { n = append_str_limit(buf, n, limit, " -> ") }
-        n = append_int(buf, n, diag().ct_values[i])
+        n = append_int(buf, n, diag_at(root_in).ct_values[i])
         i += 1
     }
     return append_str_limit(buf, n, limit, "]")
@@ -109,7 +109,7 @@ fn append_ct_expand_trace(buf *u8, n int, limit int) int {
 //
 // 只在错误路径（格式化一条诊断时）执行；编译成功路径不触碰源码槽位，
 // 因此成功构建没有额外开销。所有函数不分配：输出写调用方栈缓冲，源字节只
-// 读 g_root.err.src_data_slot 指向的只读源码，不做任何复制。
+// 读 err_state().src_data_slot 指向的只读源码，不做任何复制。
 // 宽度规则（与 V 0.5 实测一致，见 docs/03-design/yh-编译诊断规范.md）：
 // tab 记 4 列（固定，非 tab stop）、CJK/全角记 2 列、组合字符记 0 列、
 // 非法字节记 1 列；行号栏宽最小 5，超过 5 位自动加宽。
@@ -304,25 +304,25 @@ fn append_line_text(buf *u8, n int, limit int, src *u8, start int, end int,
 // rich_allowed：本行诊断是否可以使用富格式（源码片段）。
 // 回退条件见回退矩阵：显式 plain、.s.ct 行号映射、源槽缺失/空、行号非法，
 // 以及「路径槽的当前值与源码归属路径不一致」（路径被单独切换过的窗口）。
-fn rich_allowed(line int) int {
-    if (diag().plain != 0) { return 0 }
-    if (diag().line_bias != 0) { return 0 }
-    if (source_path_matches() == 0) { return 0 }
-    if (g_root.err.src_data_slot == 0 || g_root.err.src_len_slot == 0) { return 0 }
-    let src *u8 = *g_root.err.src_data_slot
+fn rich_allowed_at(root_in *SessionRoot, line int) int {
+    if (diag_at(root_in).plain != 0) { return 0 }
+    if (diag_at(root_in).line_bias != 0) { return 0 }
+    if (source_path_matches_at(root_in) == 0) { return 0 }
+    if (err_state_at(root_in).src_data_slot == 0 || err_state_at(root_in).src_len_slot == 0) { return 0 }
+    let src *u8 = *err_state_at(root_in).src_data_slot
     if (src == 0) { return 0 }
-    if (*g_root.err.src_len_slot <= 0) { return 0 }
+    if (*err_state_at(root_in).src_len_slot <= 0) { return 0 }
     if (line < 1) { return 0 }
-    if (line_start_of(src, *g_root.err.src_len_slot, line) < 0) { return 0 }
+    if (line_start_of(src, *err_state_at(root_in).src_len_slot, line) < 0) { return 0 }
     return 1
 }
 
 // fmt_snippet：追加「前 2 行 + 出错行 + caret + 后 2 行」到 buf，返回新位置。
 // 出错行的长行按 DIAG_LINE_COLS 显示列开窗（围绕 caret），首尾补「…」；
 // 上下文行只做尾部截断。caret 行的行号栏与源码行严格对齐。
-fn fmt_snippet(buf *u8, n int, limit int, line int, col int, width int) int {
-    let src *u8 = *g_root.err.src_data_slot
-    let slen int = *g_root.err.src_len_slot
+fn fmt_snippet_at(root_in *SessionRoot, buf *u8, n int, limit int, line int, col int, width int) int {
+    let src *u8 = *err_state_at(root_in).src_data_slot
+    let slen int = *err_state_at(root_in).src_len_slot
     let start int = line_start_of(src, slen, line)
     let end int = line_end_of(src, slen, start)
     let total int = count_lines(src, slen)
@@ -394,7 +394,7 @@ fn fmt_snippet(buf *u8, n int, limit int, line int, col int, width int) int {
                 if (under_to > win_end) { under_to = win_end }
                 let cols int = text_width(src, caret_at, under_to)
                 // 着色只包住下划线本身：源码行与行号栏保持原色更易读
-                if (diag().color != 0) {
+                if (diag_at(root_in).color != 0) {
                     n = append_sgr(buf, n, limit, "1;31")
                 }
                 if (cols <= 1) {
@@ -406,7 +406,7 @@ fn fmt_snippet(buf *u8, n int, limit int, line int, col int, width int) int {
                         k += 1
                     }
                 }
-                if (diag().color != 0) {
+                if (diag_at(root_in).color != 0) {
                     n = append_sgr(buf, n, limit, "0")
                 }
             }
@@ -429,7 +429,7 @@ fn fmt_snippet(buf *u8, n int, limit int, line int, col int, width int) int {
             let ucols int = text_width(src, cur_start, cur_start + utake)
             n = append_pad(buf, n, limit, gutter)
             n = append_str_limit(buf, n, limit, " | ")
-            if (diag().color != 0) {
+            if (diag_at(root_in).color != 0) {
                 n = append_sgr(buf, n, limit, "1;31")
             }
             let uk int = 0
@@ -437,7 +437,7 @@ fn fmt_snippet(buf *u8, n int, limit int, line int, col int, width int) int {
                 n = append_byte(buf, n, '~')
                 uk += 1
             }
-            if (diag().color != 0) {
+            if (diag_at(root_in).color != 0) {
                 n = append_sgr(buf, n, limit, "0")
             }
             n = append_byte(buf, n, '\n')
@@ -463,9 +463,9 @@ fn append_sgr(buf *u8, n int, limit int, code *char) int {
 // append_kind：追加头行的「: 错误: 」/「: 警告: 」段。
 // 着色开启时只给「错误」「警告」两个字上色，冒号与空格保持无色，
 // 这样 stdout 被管道吞掉颜色时行文仍然通顺。
-fn append_kind(buf *u8, n int, limit int, is_warn int) int {
+fn append_kind_at(root_in *SessionRoot, buf *u8, n int, limit int, is_warn int) int {
     n = append_str_limit(buf, n, limit, ": ")
-    if (diag().color != 0) {
+    if (diag_at(root_in).color != 0) {
         if (is_warn != 0) {
             n = append_sgr(buf, n, limit, "1;33")
         } else {
@@ -477,7 +477,7 @@ fn append_kind(buf *u8, n int, limit int, is_warn int) int {
     } else {
         n = append_str_limit(buf, n, limit, "错误")
     }
-    if (diag().color != 0) {
+    if (diag_at(root_in).color != 0) {
         n = append_sgr(buf, n, limit, "0")
     }
     return append_str_limit(buf, n, limit, ": ")
@@ -495,7 +495,13 @@ fn append_diag_note(buf *u8, n int, limit int, note *char) int {
 // fmt_diag：把一条带位置的诊断渲染到 buf（无说明行），返回写入字节数。
 // 兼容入口：测试与老调用点用它；有说明行时用 fmt_diag_note。
 fn fmt_diag(buf *u8, cap int, is_warn int, line int, col int, width int, msg *char) int {
-    return fmt_diag_note(buf, cap, is_warn, line, col, width, msg, 0)
+    return fmt_diag_note_at(current_root(), buf, cap, is_warn, line, col, width, msg, 0)
+}
+
+// fmt_diag_note：兼容测试入口。
+fn fmt_diag_note(buf *u8, cap int, is_warn int, line int, col int, width int,
+    msg *char, note *char) int {
+    return fmt_diag_note_at(current_root(), buf, cap, is_warn, line, col, width, msg, note)
 }
 
 // fmt_diag_note：把一条带位置的诊断渲染到 buf，返回写入字节数（含结尾换行）。
@@ -503,21 +509,21 @@ fn fmt_diag(buf *u8, cap int, is_warn int, line int, col int, width int, msg *ch
 //       片段（rich_allowed 成立时）→ 可选的「说明:」行。
 // 头行拼装与 D1 之前逐字节相同（同一 2047 字节截断点），plain 回退与富格式
 // 共用同一段代码；颜色只在 diag().color!=0 时插入 SGR 序列。
-fn fmt_diag_note(buf *u8, cap int, is_warn int, line int, col int, width int,
+fn fmt_diag_note_at(root_in *SessionRoot, buf *u8, cap int, is_warn int, line int, col int, width int,
     msg *char, note *char) int {
     let limit int = cap - 2
     let head_limit int = 2047
     if (head_limit > limit) { head_limit = limit }
     let n int = 0
-    n = append_str_limit(buf, n, head_limit, *g_root.err.path_slot)
+    n = append_str_limit(buf, n, head_limit, *err_state_at(root_in).path_slot)
     n = append_byte(buf, n, ':')
-    n = append_int(buf, n, line + diag().line_bias)
+    n = append_int(buf, n, line + diag_at(root_in).line_bias)
     n = append_byte(buf, n, ':')
     n = append_int(buf, n, col)
-    n = append_kind(buf, n, head_limit, is_warn)
+    n = append_kind_at(root_in, buf, n, head_limit, is_warn)
     n = append_str_limit(buf, n, head_limit, msg)
-    n = append_ct_expand_trace(buf, n, head_limit)
-    if (rich_allowed(line) == 0) {
+    n = append_ct_expand_trace_at(root_in, buf, n, head_limit)
+    if (rich_allowed_at(root_in, line) == 0) {
         // 单行回退：与 D1 之前完全一致的收尾（含超长截断的换行位置）
         if (n < head_limit) {
             n = append_byte(buf, n, '\n')
@@ -528,6 +534,6 @@ fn fmt_diag_note(buf *u8, cap int, is_warn int, line int, col int, width int,
         return append_diag_note(buf, n, limit, note)
     }
     n = append_byte(buf, n, '\n')
-    n = fmt_snippet(buf, n, limit, line, col, width)
+    n = fmt_snippet_at(root_in, buf, n, limit, line, col, width)
     return append_diag_note(buf, n, limit, note)
 }

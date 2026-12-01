@@ -237,11 +237,11 @@ pub const ATTR_OPAQUE int = support.ATTR_OPAQUE
 pub const ATTR_COMPTIME int = support.ATTR_COMPTIME
 
 // Tok：单个 token 的全部信息。
-// token 不复制字符串，start/len 直接引用 support.fc().c_src 的字节区间；line/col 为
+// token 不复制字符串，start/len 直接引用 support.fc_at(errors.current_root()).c_src 的字节区间；line/col 为
 // 1 基位置（col 按 token 首字节相对行首的字节偏移 + 1 计）。
 pub struct Tok {
     kind int       // 种类（上方常量之一）
-    start int      // 在 support.fc().c_src 中的起始字节下标
+    start int      // 在 support.fc_at(errors.current_root()).c_src 中的起始字节下标
     len int        // 字节长度（EOF 为 0）
     line int       // 1 基行号
     col int        // 1 基列号（字节偏移）
@@ -267,6 +267,7 @@ pub struct TokenCtx {
     count int // 已存 token 数（含 EOF）
     cap int // 已分配槽位数
     pos int // 当前 token 下标（解析游标）
+    session *errors.SessionRoot // 显式 Session 根
 }
 
 // is_assign_op：k 是否为赋值运算符（TK_ASSIGN..TK_RSHIFTEQ 连号）。
@@ -274,18 +275,31 @@ pub fn is_assign_op(k int) int {
     return (k >= TK_ASSIGN && k <= TK_RSHIFTEQ).to_type(int)
 }
 
+// bind_session：build 把显式 Session 根交给 token。
+pub fn bind_session(root *errors.SessionRoot) void {
+    ctx().session = root
+}
+
+// tsession：token 使用的 Session 根；未绑定时回退当前根。
+fn tsession() *errors.SessionRoot {
+    if (ctx().session == 0) {
+        ctx().session = errors.current_root()
+    }
+    return ctx().session
+}
+
 // ctx：返回当前任务的 token 上下文；首次使用时挂到 support.SessionCtx。
 // token 不再持有模块级单例，状态随会话生命周期。
 pub fn ctx() *TokenCtx {
-    if (support.session().token_ctx == 0) {
+    if (support.session_at(errors.current_root()).token_ctx == 0) {
         let p *TokenCtx = support.alloc(sizeof(TokenCtx).to_type(u64)).to_type(*TokenCtx)
         p.tokens = 0
         p.count = 0
         p.cap = 0
         p.pos = 0
-        support.session().token_ctx = p.to_type(*void)
+        support.session_at(errors.current_root()).token_ctx = p.to_type(*void)
     }
-    return support.session().token_ctx.to_type(*TokenCtx)
+    return support.session_at(errors.current_root()).token_ctx.to_type(*TokenCtx)
 }
 
 // push：向 token 表追加一个 token，容量满时倍增扩容。
@@ -345,19 +359,19 @@ fn real_index(index int) int {
 // 合成 token 按 real_index 回指最近的真实 token。
 pub fn err_at(index int, msg *char) int {
     let tk *TokenCtx = ctx()
-    if (tk.count <= 0) { return errors.err_span(0, 1, 1, msg) }
+    if (tk.count <= 0) { return errors.err_span_at(tsession(), 0, 1, 1, msg) }
     let i int = real_index(index)
     let t *Tok = &tk.tokens[i]
-    return errors.err_span(t.line, t.col, t.len, msg)
+    return errors.err_span_at(tsession(), t.line, t.col, t.len, msg)
 }
 
 // err_at_note：同 err_at，另带一条「说明:」行（修复建议）。
 pub fn err_at_note(index int, msg *char, note *char) int {
     let tk *TokenCtx = ctx()
-    if (tk.count <= 0) { return errors.err_span_note(0, 1, 1, msg, note) }
+    if (tk.count <= 0) { return errors.err_span_note_at(tsession(), 0, 1, 1, msg, note) }
     let i int = real_index(index)
     let t *Tok = &tk.tokens[i]
-    return errors.err_span_note(t.line, t.col, t.len, msg, note)
+    return errors.err_span_note_at(tsession(), t.line, t.col, t.len, msg, note)
 }
 
 // err_tok_note：同 err_tok，另带一条「说明:」行（修复建议）。
@@ -384,7 +398,7 @@ pub fn err_call_span(first int, after int, msg *char) int {
     let last *Tok = &tk.tokens[j]
     let width int = last.start + last.len - t.start
     if (width <= 0) { width = t.len }
-    return errors.err_span(t.line, t.col, width, msg)
+    return errors.err_span_at(tsession(), t.line, t.col, width, msg)
 }
 
 

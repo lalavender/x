@@ -12,28 +12,28 @@ import types
 // ============================================================================
 
 fn sem_call_begin(callee *support.Res) int {
-    if (support.session().compile == 0) {
+    if (support.session_at(psession()).compile == 0) {
         return 1
     }
     // 嵌套调用：记录本层实参基线与直接调用标志（内层不污染外层）
-    if (support.fc().c_call_depth >= 64) {
+    if (support.fc_at(psession()).c_call_depth >= 64) {
         return token.err_tok("调用嵌套过深")
     }
-    support.fc().c_call_base[support.fc().c_call_depth] = support.fc().c_arg_n
-    support.fc().c_call_direct[support.fc().c_call_depth] = 0
-    support.fc().c_call_abi[support.fc().c_call_depth] = support.ABI_YH
+    support.fc_at(psession()).c_call_base[support.fc_at(psession()).c_call_depth] = support.fc_at(psession()).c_arg_n
+    support.fc_at(psession()).c_call_direct[support.fc_at(psession()).c_call_depth] = 0
+    support.fc_at(psession()).c_call_abi[support.fc_at(psession()).c_call_depth] = support.ABI_YH
     if (table.ms().types[callee.type_id].kind == types.TY_FN) {
-        support.fc().c_call_abi[support.fc().c_call_depth] = table.ms().sig_abi[table.ms().types[callee.type_id].sub]
+        support.fc_at(psession()).c_call_abi[support.fc_at(psession()).c_call_depth] = table.ms().sig_abi[table.ms().types[callee.type_id].sub]
     }
-    support.fc().c_call_lparen[support.fc().c_call_depth] = support.fc().c_pending_lparen
-    support.fc().c_call_depth += 1
+    support.fc_at(psession()).c_call_lparen[support.fc_at(psession()).c_call_depth] = support.fc_at(psession()).c_pending_lparen
+    support.fc_at(psession()).c_call_depth += 1
     if (callee.sym >= 0) {
         if (table.ms().syms[callee.sym].kind == table.SYM_FN) {
-            support.fc().c_call_direct[support.fc().c_call_depth - 1] = 1
+            support.fc_at(psession()).c_call_direct[support.fc_at(psession()).c_call_depth - 1] = 1
             return 1
         }
     }
-    if (support.fc().c_fold != 0) {
+    if (support.fc_at(psession()).c_fold != 0) {
         return token.err_tok("函数调用不是编译期常量")
     }
     return 0
@@ -42,28 +42,28 @@ fn sem_call_begin(callee *support.Res) int {
 // sem_push_arg：每个实参求值后立即保存标量或按值聚合副本，后续实参不能改变已求值的值。
 // callee 提供形参类型；数组退化为指针时仍保存原地址，切片副本只复制描述符、不复制元素。
 fn sem_push_arg(r *support.Res, callee *support.Res) int {
-    if (support.session().compile == 0) {
+    if (support.session_at(psession()).compile == 0) {
         return 0
     }
-    if (support.fc().c_arg_n >= 256) {
+    if (support.fc_at(psession()).c_arg_n >= 256) {
         return token.err_tok("实参过多")
     }
-    sem_res_copy(&support.fc().c_args[support.fc().c_arg_n], r)
-    support.fc().c_argtys[support.fc().c_arg_n] = r.type_id
-    support.fc().c_arg_n += 1
-    if (support.fc().c_fold != 0) {
+    sem_res_copy(&support.fc_at(psession()).c_args[support.fc_at(psession()).c_arg_n], r)
+    support.fc_at(psession()).c_argtys[support.fc_at(psession()).c_arg_n] = r.type_id
+    support.fc_at(psession()).c_arg_n += 1
+    if (support.fc_at(psession()).c_fold != 0) {
         return 0
     }
     let kind int = table.ms().types[r.type_id].kind
     let copy int = 0
-    if (support.fc().c_call_depth > 0) {
-        let depth int = support.fc().c_call_depth - 1
-        if (support.fc().c_call_abi[depth] == support.ABI_C && (kind == types.TY_STRUCT || kind == types.TY_UNION)) {
+    if (support.fc_at(psession()).c_call_depth > 0) {
+        let depth int = support.fc_at(psession()).c_call_depth - 1
+        if (support.fc_at(psession()).c_call_abi[depth] == support.ABI_C && (kind == types.TY_STRUCT || kind == types.TY_UNION)) {
             copy = 1
         }
         if (table.ms().types[callee.type_id].kind == types.TY_FN) {
             let sig int = table.ms().types[callee.type_id].sub
-            let position int = support.fc().c_arg_n - support.fc().c_call_base[depth] - 1
+            let position int = support.fc_at(psession()).c_arg_n - support.fc_at(psession()).c_call_base[depth] - 1
             if (position < table.ms().sig_np[sig]) {
                 let want int = table.ms().sig_params[table.ms().sig_first[sig] + position]
                 if (table.ms().types[want].kind == kind
@@ -79,21 +79,21 @@ fn sem_push_arg(r *support.Res, callee *support.Res) int {
 // sem_call：检查本层实参并发射调用。整数与浮点寄存器独立编号，
 // 混合实参先全部暂存，再分类装载，保证每个值栈槽只消费一次。
 fn sem_call(callee *support.Res, r *support.Res) int {
-    if (support.session().compile == 0) {
+    if (support.session_at(psession()).compile == 0) {
         sem_res_reset(r, 0)
         return 0
     }
     if (table.ms().types[callee.type_id].kind != types.TY_FN) {
         return token.err_tok("被调用的表达式不是函数")
     }
-    support.fc().c_call_depth -= 1
-    let base int = support.fc().c_call_base[support.fc().c_call_depth]
-    let direct int = support.fc().c_call_direct[support.fc().c_call_depth]
+    support.fc_at(psession()).c_call_depth -= 1
+    let base int = support.fc_at(psession()).c_call_base[support.fc_at(psession()).c_call_depth]
+    let direct int = support.fc_at(psession()).c_call_direct[support.fc_at(psession()).c_call_depth]
     let sig int = table.ms().types[callee.type_id].sub
     let np int = table.ms().sig_np[sig]
     let vararg int = table.ms().sig_vararg[sig]
     let ret int = table.ms().sig_ret[sig]
-    let na int = support.fc().c_arg_n - base
+    let na int = support.fc_at(psession()).c_arg_n - base
     let noreturn int = 0
     if (direct != 0 && callee.sym >= 0
         && (table.ms().syms[callee.sym].flags & table.F_NORETURN) != 0) {
@@ -101,7 +101,7 @@ fn sem_call(callee *support.Res, r *support.Res) int {
     }
     // vararg==2：类型化变参（末尾打包为切片）；==1：裸 C 变参（仅 prelude）
     // 多行跨度：从本层调用的 '(' 到 ')'（`c_call_lparen` 由 parse 在调用点记录）。
-    let lparen int = support.fc().c_call_lparen[support.fc().c_call_depth]
+    let lparen int = support.fc_at(psession()).c_call_lparen[support.fc_at(psession()).c_call_depth]
     if (vararg == 2) {
         if (na < np) {
             return token.err_call_span(lparen, token.ctx().pos + 1,
@@ -125,13 +125,13 @@ fn sem_call(callee *support.Res, r *support.Res) int {
             // C ABI 回调的函数类型必须保存 C 调用约定；直接函数、变量、
             // 返回值和字段均按完整签名检查，普通 yh 函数不能穿过边界。
             if (table.ms().types[want].kind == types.TY_FN && table.ms().sig_abi[sig] == support.ABI_C) {
-                let arg_tid int = support.fc().c_args[base + i].type_id
+                let arg_tid int = support.fc_at(psession()).c_args[base + i].type_id
                 if (table.ms().types[arg_tid].kind != types.TY_FN
                     || table.ms().sig_abi[table.ms().types[arg_tid].sub] != support.ABI_C) {
                     // 位置指回**调用表达式的首 token**：`err_tok` 此刻已越过实参列表、
                     // 游标停在 ')' 上（曾出现 caret 落在右括号）。c_expr_first 由
                     // parse_expr_iso 在隔离表达式入口记录，嵌套调用不会覆盖。
-                    let anchor int = support.fc().c_expr_first
+                    let anchor int = support.fc_at(psession()).c_expr_first
                     if (anchor < 0) {
                         return token.err_tok("C ABI 回调实参必须是 extern 函数")
                     }
@@ -139,7 +139,7 @@ fn sem_call(callee *support.Res, r *support.Res) int {
                 }
             }
             // 数组实参按指针形参退化
-            let wat int = support.fc().c_args[base + i].type_id
+            let wat int = support.fc_at(psession()).c_args[base + i].type_id
             if (table.ms().types[wat].kind == types.TY_ARRAY && table.ms().types[want].kind == types.TY_PTR) {
                 if (table.ms().types[wat].elem != table.ms().types[want].elem && table.ms().types[want].elem != types.TY_VOID) {
                     return token.err_tok("数组元素类型与指针形参不匹配")
@@ -155,18 +155,18 @@ fn sem_call(callee *support.Res, r *support.Res) int {
                 i += 1
                 continue
             }
-            if (sem_can_assign(want, wat, support.fc().c_args[base + i].is_lit, support.fc().c_args[base + i].ival, support.fc().c_args[base + i].lit_big) != 0) {
+            if (sem_can_assign(want, wat, support.fc_at(psession()).c_args[base + i].is_lit, support.fc_at(psession()).c_args[base + i].ival, support.fc_at(psession()).c_args[base + i].lit_big) != 0) {
                 return -1
             }
         } else if (vararg == 2) {
             // 类型化变参：尾部实参类型须与元素类型相容
             let velem_t int = table.ms().types[table.ms().sig_params[first + np]].elem
-            if (sem_can_assign(velem_t, support.fc().c_args[base + i].type_id, support.fc().c_args[base + i].is_lit, support.fc().c_args[base + i].ival, support.fc().c_args[base + i].lit_big) != 0) {
+            if (sem_can_assign(velem_t, support.fc_at(psession()).c_args[base + i].type_id, support.fc_at(psession()).c_args[base + i].is_lit, support.fc_at(psession()).c_args[base + i].ival, support.fc_at(psession()).c_args[base + i].lit_big) != 0) {
                 return -1
             }
         } else {
             // 裸变参位置：整数/指针按 C 提升进寄存器
-            let at2 int = support.fc().c_args[base + i].type_id
+            let at2 int = support.fc_at(psession()).c_args[base + i].type_id
             let k2 int = table.ms().types[at2].kind
             if (table.ty_is_float(at2) != 0) {
                 return token.err_tok("裸变参的浮点实参将在 B7 支持")
@@ -177,7 +177,7 @@ fn sem_call(callee *support.Res, r *support.Res) int {
         }
         i += 1
     }
-    if (support.fc().c_fold != 0) {
+    if (support.fc_at(psession()).c_fold != 0) {
         return token.err_tok("函数调用不是编译期常量")
     }
     if (table.ms().sig_abi[sig] == support.ABI_C) {
@@ -185,11 +185,11 @@ fn sem_call(callee *support.Res, r *support.Res) int {
         let ret_c int = table.ms().sig_ret[sig]
         let ret_agg_c int = (table.ms().types[ret_c].kind == types.TY_STRUCT
             || table.ms().types[ret_c].kind == types.TY_UNION).to_type(int)
-        support.fc().c_arg_n = base
+        support.fc_at(psession()).c_arg_n = base
         sem_res_reset(r, ret_c)
-        support.fc().c_res_is_addr = ret_agg_c
+        support.fc_at(psession()).c_res_is_addr = ret_agg_c
         // noreturn 的 C 调用仍是不可达边界，可达性判定必须保留。
-        if (noreturn != 0) { support.fc().c_expr_noreturn = 1 }
+        if (noreturn != 0) { support.fc_at(psession()).c_expr_noreturn = 1 }
         return 0
     }
     // 类型化变参：尾部实参打包为切片参数（数据由 lowering 生成）。
@@ -197,7 +197,7 @@ fn sem_call(callee *support.Res, r *support.Res) int {
     if (vararg == 2) {
         let vslice int = table.ms().sig_params[first + np]
         // 尾部已变成切片参数，后续分类不能沿用第一个浮点变参的类型。
-        support.fc().c_args[base + np].type_id = vslice
+        support.fc_at(psession()).c_args[base + np].type_id = vslice
         na2 = np + 1
     }
     // LL12：寄存器/栈实参与调用指令由 lowering 生成，这里保留浮点上限诊断。
@@ -206,17 +206,17 @@ fn sem_call(callee *support.Res, r *support.Res) int {
     let nfp int = 0
     let k int = base
     for k < base + regn {
-        if (table.ty_is_float(support.fc().c_args[k].type_id) != 0) { nfp += 1 }
+        if (table.ty_is_float(support.fc_at(psession()).c_args[k].type_id) != 0) { nfp += 1 }
         k += 1
     }
     if (nfp > support.TG_ARG_REGS) {
         return token.err_tok("过多的浮点参数暂不支持")
     }
     let retk int = table.ms().types[ret].kind
-    if (noreturn != 0) { support.fc().c_expr_noreturn = 1 }
-    support.fc().c_arg_n = base
+    if (noreturn != 0) { support.fc_at(psession()).c_expr_noreturn = 1 }
+    support.fc_at(psession()).c_arg_n = base
     sem_res_reset(r, ret)
-    support.fc().c_res_is_addr = (retk == types.TY_STRUCT || retk == types.TY_UNION
+    support.fc_at(psession()).c_res_is_addr = (retk == types.TY_STRUCT || retk == types.TY_UNION
         || retk == types.TY_ARRAY || retk == types.TY_SLICE).to_type(int)
     return 0
 }

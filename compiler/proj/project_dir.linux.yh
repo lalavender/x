@@ -1,30 +1,44 @@
 module proj
 import errors
+import support
 import libs.list
+
+// pj_os_dir_arch：宿主 Linux 的架构选择（运行时读 host_target，不按构建目标）。
+// arm64 与 x86_64 的 openat/close/getdents64 编号及 O_DIRECTORY/O_NOFOLLOW
+// 取值不同，不能共用一组常量。
+fn pj_os_dir_arch_arm() int {
+    return support.cfg_at(psession()).host_target.arch == support.TARGET_ARCH_ARM64 ? 1 : 0
+}
 
 // pj_os_dir_probe：d_type 缺失（DT_UNKNOWN = 0）时用 openat 探测是否为目录。
 // 部分 overlayfs / 网络文件系统不填 d_type；只看 `d_type == 4` 会把目录当文件
 // 跳过，目录里的模块就此「消失」。openat(O_DIRECTORY|O_NOFOLLOW) 成功 → 目录。
-// x86_64（asm-generic）：openat = 257，close = 3，
-// O_DIRECTORY = 0x10000，O_NOFOLLOW = 0x20000 → 合计 0x30000。
-// dirfd 是同一目录已打开的 fd，name 是 getdents64 记录里的 NUL 结尾名字。
 fn pj_os_dir_probe(dirfd i64, name *u8) int {
-    let fd i64 = linux_syscall6(257.to_type(u64), dirfd.to_type(u64),
-        name.to_type(u64), 0x30000.to_type(u64), 0.to_type(u64),
-        0.to_type(u64), 0.to_type(u64))
+    let arm int = pj_os_dir_arch_arm()
+    let openat_nr u64 = arm != 0 ? 56.to_type(u64) : 257.to_type(u64)
+    let close_nr u64 = arm != 0 ? 57.to_type(u64) : 3.to_type(u64)
+    let flags u64 = arm != 0 ? 0xC000.to_type(u64) : 0x30000.to_type(u64)
+    let fd i64 = linux_syscall6(openat_nr, dirfd.to_type(u64),
+        name.to_type(u64), flags, 0.to_type(u64), 0.to_type(u64), 0.to_type(u64))
     if (fd < 0) {
         return 0
     }
-    linux_syscall6(3.to_type(u64), fd.to_type(u64), 0.to_type(u64),
+    linux_syscall6(close_nr, fd.to_type(u64), 0.to_type(u64),
         0.to_type(u64), 0.to_type(u64), 0.to_type(u64), 0.to_type(u64))
     return 1
 }
 
-// pj_os_dir_list：通过 Linux x86_64 openat/getdents64 枚举目录并复制目录项。
-// syscall 编号与 O_DIRECTORY 取值限定在 asm-generic x86_64 ABI，不可供 ARM64 复用。
+// pj_os_dir_list：通过 Linux openat/getdents64 syscall 枚举目录并复制目录项。
+// arm64 与 x86_64 共用同一份结构解析，只把 syscall 编号和 open flags 按
+// 宿主架构切换；原始目录项在缓冲区复用前复制到本次扫描向量，不经过 libc/CRT。
 pub fn pj_os_dir_list(dir *char, entries *list.List) int {
-    let fd i64 = linux_syscall6(257.to_type(u64), (-100).to_type(u64),
-        dir.to_type(u64), 0x10000.to_type(u64), 0.to_type(u64),
+    let arm int = pj_os_dir_arch_arm()
+    let openat_nr u64 = arm != 0 ? 56.to_type(u64) : 257.to_type(u64)
+    let close_nr u64 = arm != 0 ? 57.to_type(u64) : 3.to_type(u64)
+    let getdents_nr u64 = arm != 0 ? 61.to_type(u64) : 217.to_type(u64)
+    let dir_flags u64 = arm != 0 ? 0x4000.to_type(u64) : 0x10000.to_type(u64)
+    let fd i64 = linux_syscall6(openat_nr, (-100).to_type(u64),
+        dir.to_type(u64), dir_flags, 0.to_type(u64),
         0.to_type(u64), 0.to_type(u64))
     if (fd < 0) {
         return errors.fail_path("无法打开目录: ", dir)
@@ -33,7 +47,7 @@ pub fn pj_os_dir_list(dir *char, entries *list.List) int {
     let bufp *u8 = &buf[0]
     let failed int = 0
     for 1 == 1 {
-        let n i64 = linux_syscall6(217.to_type(u64), fd.to_type(u64),
+        let n i64 = linux_syscall6(getdents_nr, fd.to_type(u64),
             bufp.to_type(u64), 8192.to_type(u64), 0.to_type(u64),
             0.to_type(u64), 0.to_type(u64))
         if (n < 0) {
@@ -78,7 +92,7 @@ pub fn pj_os_dir_list(dir *char, entries *list.List) int {
             break
         }
     }
-    linux_syscall6(3.to_type(u64), fd.to_type(u64), 0.to_type(u64),
+    linux_syscall6(close_nr, fd.to_type(u64), 0.to_type(u64),
         0.to_type(u64), 0.to_type(u64), 0.to_type(u64), 0.to_type(u64))
     if (failed != 0) {
         return errors.fail_path("无法读取目录: ", dir)

@@ -2,7 +2,8 @@
 
 修改时间：2026-11-29
 状态：**进行中（S1–S4 主体收口已完成）**；模块级可变 `let` 从 42 降到 **1**，
-只剩 errors 根槽（`ErrState` + support 指针）；其余模块上下文已锚定到 `SessionCtx`。
+只剩 errors 根指针；`SessionRoot` 已由 main 栈显式持有，兼容期由 `g_root_ptr` 指向；
+support 已改为通过 `errors.current_root()` 直接读写根上的 support 指针。
 lex/testkit 已显式传参；link `LiState` 已移入 `BuildCtx`；其余模块把散落
 上下文按所有者合并为单一结构。**尚未达到“零全局”**：除 lex/testkit/cache
 外，多数模块的入口仍通过模块内单例读写，需继续显式参数化。
@@ -94,14 +95,14 @@ Session（build 持有）
 
 ## 5. 当前状态
 
-- 已完成：42 → **1** 个模块级可变 `let`（2026-11-30）；文件 219 → 221，行
-  66,723 → 66,914。仅 errors 根槽 1。
+- 已完成：42 → **1** 个模块级可变 `let`（2026-11-30）；文件 219 → 217，行
+  66,723 → 67,092。仅 errors 根指针 1，SessionRoot 生命周期已移到 main。
 - S1：lex 游标、testkit 发现态栈上化；cache Store、token 表迁 `SessionCtx`；
   support 双单例合一。
 - S2：ast/proj/table 全部迁到 `SessionCtx`；尚未全部改成函数实参。
 - S3：comptime/check/parse 全部迁到 `SessionCtx`。
 - S4：link/build/main 全部迁到 `SessionCtx`；`LiState` 仍显式传入 link 计划。
-- 未完成：验收判据 1（零模块级可变 `let`）未达成；errors 根槽仍需显式参数链；
+- 未完成：验收判据 1（零模块级可变 `let`）未达成；`g_root_ptr` 仍需显式参数链；
   S5 线程池/LSP 前置未开始。
 - 下一步：逐模块把“唯一主上下文”从访问器改为入口参数；优先从 errors/token
   这类高频叶子开始设计统一 Session，不再新增单例。

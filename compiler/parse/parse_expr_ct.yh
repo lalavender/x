@@ -33,15 +33,15 @@ fn parse_comptime_pred(res *support.Res, kind int) int {
     p_adv() // 谓词名
     if (p_expect(token.TK_LPAREN, "类型谓词期望 '('") != 0) { return -1 }
     let x support.Res
-    let saved_fold int = support.fc().c_fold
+    let saved_fold int = support.fc_at(psession()).c_fold
     let saved_bare int = ctx().ct_meta_bare
     // 谓词不求值实参：折叠上下文（如 $if 条件）下也按普通语义解析，
     // 只取静态类型；发射由 c_em_suppress 静默；允许裸元信息绑定
     // （`$is_type(f, T)` 的 f 是字段/枚举迭代绑定，只作类型引用）。
-    support.fc().c_fold = 0
+    support.fc_at(psession()).c_fold = 0
     ctx().ct_meta_bare += 1
     let xr int = parse_expr_iso(&x)
-    support.fc().c_fold = saved_fold
+    support.fc_at(psession()).c_fold = saved_fold
     ctx().ct_meta_bare = saved_bare
     if (xr != 0) { return -1 }
     let target int = -1
@@ -52,7 +52,7 @@ fn parse_comptime_pred(res *support.Res, kind int) int {
     }
     if (p_expect(token.TK_RPAREN, "期望 ')' ") != 0) { return -1 }
     let v int = 0
-    if (support.session().compile != 0) {
+    if (support.session_at(psession()).compile != 0) {
         if (kind == 1) { v = (x.type_id == target).to_type(int) }
         else if (kind == 2) { v = table.ty_is_integer(x.type_id) }
         else { v = table.ty_is_float(x.type_id) }
@@ -60,8 +60,8 @@ fn parse_comptime_pred(res *support.Res, kind int) int {
     let c support.Res
     if (support.sem_res_const(&c, types.TY_BOOL, v.to_type(i64)) != 0) { return -1 }
     support.res_copy(res, &c)
-    support.fc().c_res_is_addr = 0
-    if (support.session().ast_capture != 0
+    support.fc_at(psession()).c_res_is_addr = 0
+    if (support.session_at(psession()).ast_capture != 0
         && ast.ast_expr_finish(res, ast.AST_EXPR_PRIMARY, token.TOK_IDENT, first,
             -1, -1, -1) != 0) { return -1 }
     return 0
@@ -89,7 +89,7 @@ fn parse_comptime_field_access(res *support.Res) int {
     let str_len int = token.ctx().tokens[token.ctx().pos].len
     p_adv()
     if (p_expect(token.TK_RPAREN, "期望 ')' ") != 0) { return -1 }
-    if (support.session().compile == 0) { return 0 }
+    if (support.session_at(psession()).compile == 0) { return 0 }
     if (str_len < 3) { return token.err_tok("$field 的字段名不能为空") }
     let name_start int = str_start + 1
     let name_len int = str_len - 2
@@ -112,7 +112,7 @@ fn parse_comptime_field_access(res *support.Res) int {
             let same int = 1
             let j int = 0
             for j < name_len {
-                if (support.pool_ctx().data[fld.name_off + j] != support.src_ctx().data[name_start + j]) {
+                if (support.pool_ctx_at(psession()).data[fld.name_off + j] != support.src_ctx_at(psession()).data[name_start + j]) {
                     same = 0
                     break
                 }
@@ -175,7 +175,7 @@ fn parse_comptime_call(res *support.Res) int {
     let sym int = -1
     let sig int = -1
     let np int = 0
-    if (support.session().compile != 0) {
+    if (support.session_at(psession()).compile != 0) {
         let signature_sym int = -1
         if (qualified == 0) {
             signature_sym = table.sym_lookup(member_start, member_len)
@@ -234,13 +234,13 @@ fn parse_comptime_call(res *support.Res) int {
     if (p_expect(token.TK_LPAREN, "编译期调用期望 '('") != 0) { return -1 }
     let args [64]support.Res
     let arg_n int = 0
-    let defer_eval int = ((support.fc().c_fn_flags & table.F_COMPTIME) != 0).to_type(int)
+    let defer_eval int = ((support.fc_at(psession()).c_fn_flags & table.F_COMPTIME) != 0).to_type(int)
     if (p_cur() != token.TK_RPAREN) {
         for 1 {
             if (arg_n >= 64) { return token.err_tok("编译期调用实参过多") }
-            let save_exp int = support.fc().c_expect_tid
+            let save_exp int = support.fc_at(psession()).c_expect_tid
             if (sig >= 0 && arg_n < np) {
-                support.fc().c_expect_tid = table.ms().sig_params[table.ms().sig_first[sig] + arg_n]
+                support.fc_at(psession()).c_expect_tid = table.ms().sig_params[table.ms().sig_first[sig] + arg_n]
             }
             // 跨模块编译期调用的实参在提供方编译单元里求值，字面量会拿到那边的
             // 数据标签号，按标签号反查本地只读池会命中无关字面量（静默错值）。
@@ -248,7 +248,7 @@ fn parse_comptime_call(res *support.Res) int {
             // 顶层或普通函数里的编译期调用实参必须在 pass1 折叠成常量；聚合字面量
             // 做不到，这里给出可读诊断，替代内部的「结构体/数组字面量不是编译期常量」。
             let folded int = 0
-            if ((support.fc().c_fn_flags & table.F_COMPTIME) == 0 && sig >= 0 && arg_n < np) {
+            if ((support.fc_at(psession()).c_fn_flags & table.F_COMPTIME) == 0 && sig >= 0 && arg_n < np) {
                 let ptid2 int = table.ms().sig_params[table.ms().sig_first[sig] + arg_n]
                 let pk int = table.ms().types[ptid2].kind
                 let agg_param int = 0
@@ -316,10 +316,10 @@ fn parse_comptime_call(res *support.Res) int {
                 p_adv()
                 continue
             }
-            if (defer_eval == 0) { support.fc().c_fold += 1 }
+            if (defer_eval == 0) { support.fc_at(psession()).c_fold += 1 }
             let ar int = parse_expr_iso(&args[arg_n])
-            if (defer_eval == 0) { support.fc().c_fold -= 1 }
-            support.fc().c_expect_tid = save_exp
+            if (defer_eval == 0) { support.fc_at(psession()).c_fold -= 1 }
+            support.fc_at(psession()).c_expect_tid = save_exp
             if (ar != 0) { return -1 }
             if (sig >= 0 && arg_n < np) {
                 let ptid int = table.ms().sig_params[table.ms().sig_first[sig] + arg_n]
@@ -357,11 +357,11 @@ fn parse_comptime_call(res *support.Res) int {
         }
     }
     if (p_expect(token.TK_RPAREN, "编译期调用期望 ')' ") != 0) { return -1 }
-    if (support.session().compile == 0) {
+    if (support.session_at(psession()).compile == 0) {
         support.res_reset(res, 0)
         return 0
     }
-    if ((support.fc().c_fn_flags & table.F_COMPTIME) != 0) {
+    if ((support.fc_at(psession()).c_fn_flags & table.F_COMPTIME) != 0) {
         // 位置指回 `$` 调用首 token（call_token）：此刻游标已越过实参列表，
         // 停在 ')' 上（曾出现 caret 落在右括号）。
         if (arg_n != np) {
@@ -375,7 +375,7 @@ fn parse_comptime_call(res *support.Res) int {
             ai += 1
         }
         support.res_reset(res, table.ms().sig_ret[sig])
-        if (support.session().ast_capture != 0 && support.fc().c_ct_prepare_active != 0) {
+        if (support.session_at(psession()).ast_capture != 0 && support.fc_at(psession()).c_ct_prepare_active != 0) {
             let args_ast int = -1
             let ai2 int = 0
             for ai2 < arg_n {
@@ -394,7 +394,7 @@ fn parse_comptime_call(res *support.Res) int {
             // 函数符号归属于调用节点；外层 primary 是返回值表达式，不是函数值。
             res.sym = -1
         }
-        support.fc().c_res_is_addr = 0
+        support.fc_at(psession()).c_res_is_addr = 0
         return 0
     }
     return check.ct_call(call_token, sym, &args[0], arg_n, res)
@@ -429,13 +429,13 @@ fn p_ct_arg_array_literal(res *support.Res, tid int) int {
         } else if (ek == types.TY_UNION || ek == types.TY_SLICE) {
             return 1
         } else {
-            let save_exp int = support.fc().c_expect_tid
-            support.fc().c_expect_tid = at.elem
-            support.fc().c_fold += 1
+            let save_exp int = support.fc_at(psession()).c_expect_tid
+            support.fc_at(psession()).c_expect_tid = at.elem
+            support.fc_at(psession()).c_fold += 1
             let fr support.Res
             let rr int = parse_expr_iso(&fr)
-            support.fc().c_fold -= 1
-            support.fc().c_expect_tid = save_exp
+            support.fc_at(psession()).c_fold -= 1
+            support.fc_at(psession()).c_expect_tid = save_exp
             if (rr != 0) { return -1 }
             if (fr.is_const == 0) { return 1 }
             if (check.sem_can_assign(at.elem, fr.type_id, fr.is_lit,
@@ -488,13 +488,13 @@ fn p_ct_arg_slice_literal(res *support.Res, tid int) int {
         } else if (ek == types.TY_UNION || ek == types.TY_SLICE) {
             return 1
         } else {
-            let save_exp int = support.fc().c_expect_tid
-            support.fc().c_expect_tid = st.elem
-            support.fc().c_fold += 1
+            let save_exp int = support.fc_at(psession()).c_expect_tid
+            support.fc_at(psession()).c_expect_tid = st.elem
+            support.fc_at(psession()).c_fold += 1
             let fr support.Res
             let rr int = parse_expr_iso(&fr)
-            support.fc().c_fold -= 1
-            support.fc().c_expect_tid = save_exp
+            support.fc_at(psession()).c_fold -= 1
+            support.fc_at(psession()).c_expect_tid = save_exp
             if (rr != 0) { return -1 }
             if (fr.is_const == 0) { return 1 }
             if (check.sem_can_assign(st.elem, fr.type_id, fr.is_lit,
@@ -544,7 +544,7 @@ fn p_ct_arg_struct_literal(res *support.Res, tid int) int {
                 let same int = 1
                 let j int = 0
                 for j < nlen {
-                    if (support.pool_ctx().data[field.name_off + j] != support.src_ctx().data[nstart + j]) {
+                    if (support.pool_ctx_at(psession()).data[field.name_off + j] != support.src_ctx_at(psession()).data[nstart + j]) {
                         same = 0
                         break
                     }
@@ -577,13 +577,13 @@ fn p_ct_arg_struct_literal(res *support.Res, tid int) int {
             if (sub != 0) { return 1 }
             vals[fi] = sr.ival
         } else {
-            let save_exp int = support.fc().c_expect_tid
-            support.fc().c_expect_tid = field2.type_id
-            support.fc().c_fold += 1
+            let save_exp int = support.fc_at(psession()).c_expect_tid
+            support.fc_at(psession()).c_expect_tid = field2.type_id
+            support.fc_at(psession()).c_fold += 1
             let fr support.Res
             let rr int = parse_expr_iso(&fr)
-            support.fc().c_fold -= 1
-            support.fc().c_expect_tid = save_exp
+            support.fc_at(psession()).c_fold -= 1
+            support.fc_at(psession()).c_expect_tid = save_exp
             if (rr != 0) { return -1 }
             if (fr.is_const == 0) { return 1 }
             if (check.sem_can_assign(field2.type_id, fr.type_id, fr.is_lit,

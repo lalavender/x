@@ -77,6 +77,7 @@ pub struct ModelStore {
     scope_n int
     tables *void     // 字符串/枚举定长表（tables.yh 私有类型，惰性分配）
     static_data *void // 静态数据对象目录（本文件私有类型，惰性分配）
+    session *errors.SessionRoot // 显式 Session 根
 }
 // g_model：语义表存储单例（worker 进程内一份）。
 // AGGTYPE_LIMIT：聚合类型登记上限（超出干净报错，不能越界）。
@@ -166,11 +167,25 @@ fn model_layout_struct(first int, n int, is_union int,
 
 // ms：语义表存储窄口。
 pub fn ms() *ModelStore {
-    if (support.session().model_store == 0) {
+    let root *errors.SessionRoot = errors.current_root()
+    if (support.session_at(root).model_store == 0) {
         let p *ModelStore = support.alloc_zero(sizeof(ModelStore).to_type(u64)).to_type(*ModelStore)
-        support.session().model_store = p.to_type(*void)
+        support.session_at(root).model_store = p.to_type(*void)
     }
-    return support.session().model_store.to_type(*ModelStore)
+    return support.session_at(root).model_store.to_type(*ModelStore)
+}
+
+// bind_session：main 把显式 Session 根交给语义表。
+pub fn bind_session(root *errors.SessionRoot) void {
+    ms().session = root
+}
+
+// tsession：语义表使用的 Session 根；独立测试进程未绑定时回退当前根。
+fn tsession() *errors.SessionRoot {
+    if (ms().session == 0) {
+        ms().session = errors.current_root()
+    }
+    return ms().session
 }
 
 // mstore_reset：把存储整体清零（support.session_reset 调用；旧缓冲由既有代码先释放）。
@@ -267,7 +282,7 @@ pub fn sym_lookup_off(off int, n int) int {
             let match int = 1
             let j int = 0
             for j < n {
-                if (support.pool_ctx().data[ms().syms[i].name_off + j] != support.pool_ctx().data[off + j]) {
+                if (support.pool_ctx_at(tsession()).data[ms().syms[i].name_off + j] != support.pool_ctx_at(tsession()).data[off + j]) {
                     match = 0
                     break
                 }
@@ -290,7 +305,7 @@ pub fn sym_lookup(start int, n int) int {
             let match int = 1
             let j int = 0
             for j < n {
-                if (support.pool_ctx().data[ms().syms[i].name_off + j] != support.src_ctx().data[start + j]) {
+                if (support.pool_ctx_at(tsession()).data[ms().syms[i].name_off + j] != support.src_ctx_at(tsession()).data[start + j]) {
                     match = 0
                     break
                 }
@@ -384,7 +399,7 @@ pub fn ty_lookup_name(start int, n int) int {
             let match int = 1
             let j int = 0
             for j < n {
-                if (support.pool_ctx().data[ms().names[i].name_off + j] != support.src_ctx().data[start + j]) {
+                if (support.pool_ctx_at(tsession()).data[ms().names[i].name_off + j] != support.src_ctx_at(tsession()).data[start + j]) {
                     match = 0
                     break
                 }
@@ -408,7 +423,7 @@ pub fn ty_lookup_name_pool(off int, n int) int {
             let match int = 1
             let j int = 0
             for j < n {
-                if (support.pool_ctx().data[ms().names[i].name_off + j] != support.pool_ctx().data[off + j]) {
+                if (support.pool_ctx_at(tsession()).data[ms().names[i].name_off + j] != support.pool_ctx_at(tsession()).data[off + j]) {
                     match = 0
                     break
                 }
@@ -438,7 +453,7 @@ pub fn sym_find_enum_member(etid int, src *u8, start int, n int) int {
             let off int = candidate.name_off
             let j int = 0
             for j < n {
-                if (support.pool_ctx().data[off + j].to_type(int)
+                if (support.pool_ctx_at(tsession()).data[off + j].to_type(int)
                     != src[start + j].to_type(int)) {
                     break
                 }
@@ -886,17 +901,17 @@ pub fn sym_mangle(si int, sfx_off int, sfx_len int) int {
     let n int = 0
     let i int = 0
     for i < ms().syms[si].name_len {
-        tmp[n] = support.pool_ctx().data[ms().syms[si].name_off + i]
+        tmp[n] = support.pool_ctx_at(tsession()).data[ms().syms[si].name_off + i]
         n += 1
         i += 1
     }
     i = 0
     for i < sfx_len {
-        tmp[n] = support.pool_ctx().data[sfx_off + i]
+        tmp[n] = support.pool_ctx_at(tsession()).data[sfx_off + i]
         n += 1
         i += 1
     }
-    let off int = support.tml_intern_str(tmp, 0, n)
+    let off int = support.tml_intern_str_at(tsession(), tmp, 0, n)
     if (off < 0) {
         return -1
     }
@@ -915,17 +930,17 @@ pub fn tname_mangle(ti int, sfx_off int, sfx_len int) int {
     let n int = 0
     let i int = 0
     for i < ms().names[ti].name_len {
-        tmp[n] = support.pool_ctx().data[ms().names[ti].name_off + i]
+        tmp[n] = support.pool_ctx_at(tsession()).data[ms().names[ti].name_off + i]
         n += 1
         i += 1
     }
     i = 0
     for i < sfx_len {
-        tmp[n] = support.pool_ctx().data[sfx_off + i]
+        tmp[n] = support.pool_ctx_at(tsession()).data[sfx_off + i]
         n += 1
         i += 1
     }
-    let off int = support.tml_intern_str(tmp, 0, n)
+    let off int = support.tml_intern_str_at(tsession(), tmp, 0, n)
     if (off < 0) {
         return -1
     }
@@ -955,7 +970,7 @@ pub fn ty_field_lookup(stid int, start int, n int) int {
             let match int = 1
             let j int = 0
             for j < n {
-                if (support.pool_ctx().data[ms().fields[f].name_off + j] != support.src_ctx().data[start + j]) {
+                if (support.pool_ctx_at(tsession()).data[ms().fields[f].name_off + j] != support.src_ctx_at(tsession()).data[start + j]) {
                     match = 0
                     break
                 }

@@ -14,7 +14,7 @@ import types
 
 fn sem_number(start int, n int, r *support.Res) int {
     sem_res_reset(r, types.TY_I32)
-    if (support.session().compile == 0) {
+    if (support.session_at(psession()).compile == 0) {
         return 0
     }
     r.is_lit = 1
@@ -32,8 +32,8 @@ fn sem_number(start int, n int, r *support.Res) int {
     if (sem_parse_number(start, n) != 0) {
         return -1
     }
-    r.ival = support.fc().c_fold_ival
-    r.lit_big = support.fc().c_fold_big
+    r.ival = support.fc_at(psession()).c_fold_ival
+    r.lit_big = support.fc_at(psession()).c_fold_big
     return 0
 }
 
@@ -53,11 +53,11 @@ fn sem_num_is_float(start int, n int) int {
 
 fn sem_string(start int, slen int, r *support.Res) int {
     sem_res_reset(r, table.ty_ptr(types.TY_CHAR))
-    if (support.session().compile == 0) {
+    if (support.session_at(psession()).compile == 0) {
         return 0
     }
     // LL12：标签只登记，字符串数据由后端快照按标签生成。
-    let lbl int = support.data_label_advance()
+    let lbl int = support.data_label_advance_at(psession())
     // 登记标签 → 原样字节，供编译期过程与后端快照按标签号反查。
     if (table.data_str_add(lbl, start, slen) != 0) { return -1 }
     r.is_const = 1
@@ -69,10 +69,10 @@ fn sem_string(start int, slen int, r *support.Res) int {
 // 与 sem_string 相同的数据标签路径，quoted=2 让解码器处理转义但不剥引号。
 fn sem_raw_string(start int, slen int, r *support.Res) int {
     sem_res_reset(r, table.ty_ptr(types.TY_CHAR))
-    if (support.session().compile == 0) {
+    if (support.session_at(psession()).compile == 0) {
         return 0
     }
-    let lbl int = support.data_label_advance()
+    let lbl int = support.data_label_advance_at(psession())
     if (table.data_str_add_body(lbl, start, slen) != 0) { return -1 }
     r.is_const = 1
     r.ival = lbl.to_type(i64)
@@ -81,14 +81,14 @@ fn sem_raw_string(start int, slen int, r *support.Res) int {
 
 fn sem_char(start int, clen int, r *support.Res) int {
     sem_res_reset(r, types.TY_CHAR)
-    if (support.session().compile == 0) {
+    if (support.session_at(psession()).compile == 0) {
         return 0
     }
     // 解码单一字符/转义单元（start+1 起）
-    let b u8 = support.src_ctx().data[start + 1]
+    let b u8 = support.src_ctx_at(psession()).data[start + 1]
     let v int = b.to_type(int)
     if (b == '\\') {
-        let e u8 = support.src_ctx().data[start + 2]
+        let e u8 = support.src_ctx_at(psession()).data[start + 2]
         v = 0
         if (e == 'n') { v = 10 }
         if (e == 'r') { v = 13 }
@@ -103,7 +103,7 @@ fn sem_char(start int, clen int, r *support.Res) int {
         if (e == '\\') { v = 92 }
         if (e == '$') { v = 36 }
         if (e == 'x') {
-            v = support.hexval(support.src_ctx().data[start + 3]) * 16 + support.hexval(support.src_ctx().data[start + 4])
+            v = support.hexval(support.src_ctx_at(psession()).data[start + 3]) * 16 + support.hexval(support.src_ctx_at(psession()).data[start + 4])
         }
     }
     r.is_const = 1
@@ -114,7 +114,7 @@ fn sem_char(start int, clen int, r *support.Res) int {
 
 fn sem_bool(v int, r *support.Res) int {
     support.sem_res_const(r, types.TY_BOOL, v.to_type(i64))
-    if (support.session().compile == 0) {
+    if (support.session_at(psession()).compile == 0) {
         return 0
     }
     return 0
@@ -122,7 +122,7 @@ fn sem_bool(v int, r *support.Res) int {
 
 fn sem_ident(start int, n int, r *support.Res) int {
     sem_res_reset(r, 0)
-    if (support.session().compile == 0) {
+    if (support.session_at(psession()).compile == 0) {
         return 0
     }
     let idx int = table.sym_lookup(start, n)
@@ -152,14 +152,14 @@ fn sem_ident_val(idx int, r *support.Res, ident_tok int) int {
             // 聚合常量只读：**赋值目标**（c_lvalue == 1）直接拒绝。降级为变量语义只是
             // 为了按符号地址读取，不能连可写性一起放开；取地址（c_lvalue >= 2）是合法的
             // 只读引用，放行 —— 否则 `$f(&TABLE[0])` 这类编译期实参会被误拒。
-            if (support.fc().c_lvalue == 1) {
+            if (support.fc_at(psession()).c_lvalue == 1) {
                 return token.err_tok("不能给 const 聚合常量赋值")
             }
             // 导入的聚合常量：接口加载时物化了本单元副本（cval = 本地数据标签号），
             // 按标签装载地址（与字符串指针常量同一路径），提供方符号不参与消费者链接。
             if ((table.ms().syms[idx].flags & table.F_EXTERN) != 0
                 && table.ms().syms[idx].cval != 0) {
-                support.fc().c_res_is_addr = 1
+                support.fc_at(psession()).c_res_is_addr = 1
                 return 0
             }
             kind = table.SYM_VAR
@@ -175,8 +175,8 @@ fn sem_ident_val(idx int, r *support.Res, ident_tok int) int {
             return 0
         }
         if (table.ms().syms[idx].const_ready == 0) {
-            if (support.fc().c_ct_prepare_active != 0
-                && (support.fc().c_fn_flags & table.F_COMPTIME) != 0) {
+            if (support.fc_at(psession()).c_ct_prepare_active != 0
+                && (support.fc_at(psession()).c_fn_flags & table.F_COMPTIME) != 0) {
                 return 0
             }
             return token.err_tok("编译期常量尚未就绪")
@@ -193,17 +193,17 @@ fn sem_ident_val(idx int, r *support.Res, ident_tok int) int {
         return 0
     }
     if (kind == table.SYM_FN) {
-        if (support.fc().c_fold != 0) {
+        if (support.fc_at(psession()).c_fold != 0) {
             if (ident_tok >= 0) {
                 return token.err_at(ident_tok, "函数引用不是编译期常量")
             }
             return token.err_tok("函数引用不是编译期常量")
         }
-        support.fc().c_res_is_addr = 1
+        support.fc_at(psession()).c_res_is_addr = 1
         return 0
     }
     // 变量
-    if (support.fc().c_fold != 0) {
+    if (support.fc_at(psession()).c_fold != 0) {
         if (ident_tok >= 0) {
             return token.err_at(ident_tok, "变量不是编译期常量")
         }
@@ -214,18 +214,18 @@ fn sem_ident_val(idx int, r *support.Res, ident_tok int) int {
     let global int = ((table.ms().syms[idx].flags & table.F_GLOBAL) != 0).to_type(int)
     if (k == types.TY_ARRAY || k == types.TY_STRUCT || k == types.TY_UNION || k == types.TY_SLICE) {
         // 聚合：值语义即地址（数组退化 / 结构体以地址使用）
-        support.fc().c_res_is_addr = 1
+        support.fc_at(psession()).c_res_is_addr = 1
         return 0
     }
-    if (support.fc().c_lvalue != 0) {
-        support.fc().c_res_is_addr = 1
+    if (support.fc_at(psession()).c_lvalue != 0) {
+        support.fc_at(psession()).c_res_is_addr = 1
         return 0
     }
     if (table.ty_is_float(tid) != 0) {
-        support.fc().c_res_is_addr = 0
+        support.fc_at(psession()).c_res_is_addr = 0
         return 0
     }
-    support.fc().c_res_is_addr = 0
+    support.fc_at(psession()).c_res_is_addr = 0
     return 0
 }
 
@@ -235,7 +235,7 @@ fn sem_enum_meta_value(meta *support.Res) int {
         || (table.ms().syms[meta.sym].flags & table.F_ENUM_META) == 0) {
         return token.err_tok("枚举 values 元信息绑定无效")
     }
-    if (support.fc().c_lvalue != 0) {
+    if (support.fc_at(psession()).c_lvalue != 0) {
         return token.err_tok("枚举 values 成员只读")
     }
     let member int = table.ms().syms[meta.sym].offset
@@ -256,7 +256,7 @@ fn sem_enum_meta_name(meta *support.Res) int {
         || (table.ms().syms[meta.sym].flags & table.F_ENUM_META) == 0) {
         return token.err_tok("枚举 values 元信息绑定无效")
     }
-    if (support.fc().c_lvalue != 0) {
+    if (support.fc_at(psession()).c_lvalue != 0) {
         return token.err_tok("枚举 values 成员只读")
     }
     let member int = table.ms().syms[meta.sym].offset
@@ -266,7 +266,7 @@ fn sem_enum_meta_name(meta *support.Res) int {
         return token.err_tok("枚举 values 成员索引无效")
     }
     // LL12：标签只登记，名称数据由快照生成。
-    let lbl int = support.data_label_advance()
+    let lbl int = support.data_label_advance_at(psession())
     if (table.data_str_add_pool(lbl, table.ms().syms[member].name_off,
         table.ms().syms[member].name_len) != 0) { return -1 }
     sem_res_reset(meta, table.ty_ptr(types.TY_CHAR))
@@ -283,7 +283,7 @@ fn sem_field_meta_name(meta *support.Res) int {
         || (table.ms().syms[meta.sym].flags & table.F_FIELD_META) == 0) {
         return token.err_tok("字段元信息绑定无效")
     }
-    if (support.fc().c_lvalue != 0) {
+    if (support.fc_at(psession()).c_lvalue != 0) {
         return token.err_tok("字段元信息只读")
     }
     let owner int = table.ms().syms[meta.sym].cval.to_type(int)
@@ -296,7 +296,7 @@ fn sem_field_meta_name(meta *support.Res) int {
     }
     let field types.SField = table.ms().fields[table.ms().types[owner].sub + index]
     // LL12：标签只登记，名称数据由快照生成。
-    let lbl int = support.data_label_advance()
+    let lbl int = support.data_label_advance_at(psession())
     if (table.data_str_add_pool(lbl, field.name_off, field.name_len) != 0) { return -1 }
     sem_res_reset(meta, table.ty_ptr(types.TY_CHAR))
     meta.is_const = 1

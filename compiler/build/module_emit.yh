@@ -66,8 +66,8 @@ fn mb_job_make(out *ModuleJob, m int, build_off int, build_len int,
     }
     out.mod = m
     out.mode = JOB_BUILD
-    if (support.session().check_only != 0) { out.mode = out.mode | JOB_CHECK }
-    if (support.session().test_mode != 0) { out.mode = out.mode | JOB_TEST }
+    if (support.session_at(bsession()).check_only != 0) { out.mode = out.mode | JOB_CHECK }
+    if (support.session_at(bsession()).test_mode != 0) { out.mode = out.mode | JOB_TEST }
     out.dep_base = bc().dep_base
     out.build_off = build_off
     out.build_len = build_len
@@ -169,7 +169,7 @@ fn mb_compile_start(m int, root_off int, root_len int, build_off int,
     // check 不读取或更新正式构建 manifest 与缓存。yh test 用独立的构建目录
     // （tmp/yh-test）与扩展键（见下方 c_test_key），既不复用生产对象，也能在
     // 选中测试集合不变时增量复用测试对象。
-    if (support.session().check_only != 0) {
+    if (support.session_at(bsession()).check_only != 0) {
         let job ModuleJob
         if (mb_job_make(&job, m, build_off, build_len,
                 support.arr_cstr(asmdir), 0) != 0) {
@@ -194,10 +194,10 @@ fn mb_compile_start(m int, root_off int, root_len int, build_off int,
     if (proj.mod_dir_rel(m, &rel_dir[0], 1024) < 0) { return -1 }
     if (cache.key_mix_text(&ckey, support.arr_cstr(&rel_dir[0])) != 0) { return -1 }
     if (cache.key_mix_int(&ckey, is_entry) != 0) { return -1 }
-    if (cache.key_mix_int(&ckey, support.session().legacy_system) != 0) { return -1 }
+    if (cache.key_mix_int(&ckey, support.session_at(bsession()).legacy_system) != 0) { return -1 }
     // yh test：测试对象还取决于「本轮选中了哪些测试」，把选择摘要与协议版本
     // 并入键。生产构建不混入，且两种构建目录本身互不相通。
-    if (support.session().test_mode != 0) {
+    if (support.session_at(bsession()).test_mode != 0) {
         if (cache.key_mix_text(&ckey, "yh-test-key-1") != 0) { return -1 }
         if (cache.key_mix_u64(&ckey, proj.ctx().test_key) != 0) { return -1 }
     }
@@ -269,13 +269,13 @@ fn mb_compile_start(m int, root_off int, root_len int, build_off int,
         //   [64..96) .s.i OutputID；[96..128) .s.ct OutputID。
         // 所有 ID 都是 SHA-256 原始摘要；旧 64 字节 FNV manifest 按长度拒绝。
         let manifest_len int = 128
-        if (support.read_source(support.arr_cstr(mpath)) == 0
-            && support.src_ctx().length == manifest_len) {
+        if (support.read_source_at(bsession(), support.arr_cstr(mpath)) == 0
+            && support.src_ctx_at(bsession()).length == manifest_len) {
             // read_source 的 c_src 缓冲会被后续 object/iface 读取覆盖；先复制
             // manifest 快照，再比较任何内容摘要。
             let saved [128]u8
             let si int = 0
-            for si < manifest_len { saved[si] = support.src_ctx().data[si]; si += 1 }
+            for si < manifest_len { saved[si] = support.src_ctx_at(bsession()).data[si]; si += 1 }
             let same int = 1
             let ci int = 0
             for ci < cache.CACHE_ID_SIZE {
@@ -328,7 +328,7 @@ fn mb_compile_start(m int, root_off int, root_len int, build_off int,
             if (same != 0) {
                 mb_cache_debug_action("module local hit", &action_id[0])
                 support.out_s("  [缓存] ")
-                support.out_np(proj.mod_at(m).name_off, proj.mod_at(m).name_len)
+                support.out_np_at(bsession(), proj.mod_at(m).name_off, proj.mod_at(m).name_len)
                 support.out_s("\n")
                 return 1
             }
@@ -340,7 +340,7 @@ fn mb_compile_start(m int, root_off int, root_len int, build_off int,
     if (mb_cache_lookup_module(m, build_off, build_len, &action_id[0]) == 1) {
         mb_cache_debug_action("module global hit", &action_id[0])
         support.out_s("  [缓存] ")
-        support.out_np(proj.mod_at(m).name_off, proj.mod_at(m).name_len)
+        support.out_np_at(bsession(), proj.mod_at(m).name_off, proj.mod_at(m).name_len)
         support.out_s("\n")
         return 1
     }
@@ -415,12 +415,12 @@ fn mb_iface_ct_same(m int, build_off int, build_len int) int {
     }
     // 没有 CT 正文（文件缺失/空）时不存在旧 CT 可复用，允许早期启动。
     if (proj.file_exists(support.arr_cstr(session)) == 0) { return 1 }
-    if (support.read_source(support.arr_cstr(session)) != 0) { return 0 }
-    if (support.src_ctx().length == 0) { return 1 }
+    if (support.read_source_at(bsession(), support.arr_cstr(session)) != 0) { return 0 }
+    if (support.src_ctx_at(bsession()).length == 0) { return 1 }
     // 首次构建没有持久 CT，不存在可复用的旧值；session ready 已是新接口。
     if (proj.file_exists(support.arr_cstr(plain)) == 0) { return 1 }
-    if (support.read_source(support.arr_cstr(plain)) != 0) { return 0 }
-    if (support.src_ctx().length == 0) { return 0 }
+    if (support.read_source_at(bsession(), support.arr_cstr(plain)) != 0) { return 0 }
+    if (support.src_ctx_at(bsession()).length == 0) { return 0 }
     let hs u64 = proj.hash_init()
     let hp u64 = proj.hash_init()
     if (proj.hash_file(&hs, support.arr_cstr(session)) != 0
@@ -430,7 +430,7 @@ fn mb_iface_ct_same(m int, build_off int, build_len int) int {
 
 // mb_iface_copy_file：完整读取源接口，经同目录暂存后原子发布到目标路径。
 fn mb_iface_copy_file(src *char, dst *char) int {
-    if (support.read_source(src) != 0) {
+    if (support.read_source_at(bsession(), src) != 0) {
         return -1
     }
     let tmp [800]u8
@@ -443,7 +443,7 @@ fn mb_iface_copy_file(src *char, dst *char) int {
     if (fd < 0) {
         return -1
     }
-    let wr int = support.write_all(fd, support.src_ctx().data, support.src_ctx().length)
+    let wr int = support.write_all(fd, support.src_ctx_at(bsession()).data, support.src_ctx_at(bsession()).length)
     let cr int = close(fd)
     if (wr != 0 || cr != 0 || rename(support.arr_cstr(tmp), dst) != 0) {
         unlink(support.arr_cstr(tmp))
@@ -476,12 +476,12 @@ fn mb_file_head_bind(fi int) int {
             ii += 1
         }
         if (found < 0) {
-            return errors.err_lc(proj.fs().imports[i].line, proj.fs().imports[i].col,
+            return errors.err_lc_at(bsession(), proj.fs().imports[i].line, proj.fs().imports[i].col,
                 "内部错误：导入与扫描记录不对应")
         }
         let imp_proj int = proj.mod_at(proj.file(fi).mod).proj
         if (proj.import_at(found).test_only != 0
-            && (support.session().test_mode == 0 || imp_proj != proj.ctx().test_project)) {
+            && (support.session_at(bsession()).test_mode == 0 || imp_proj != proj.ctx().test_project)) {
             // 生产构建/非目标项目不绑定 test 专用导入；标记 used 以免报未使用。
             proj.fs().import_mod[i] = -1
             proj.fs().import_used[i] = 1
@@ -499,7 +499,7 @@ fn mb_file_head_bind(fi int) int {
             di += 1
         }
         if (mi < 0) {
-            return errors.err_lc(proj.fs().imports[i].line, proj.fs().imports[i].col,
+            return errors.err_lc_at(bsession(), proj.fs().imports[i].line, proj.fs().imports[i].col,
                 "内部错误：导入的接口未加载")
         }
         proj.fs().import_mod[i] = mi
@@ -514,8 +514,8 @@ fn mb_file_head_bind(fi int) int {
                 let same int = 1
                 let j int = 0
                 for j < proj.fs().imports[i].alias_len {
-                    if (support.src_ctx().data[token.ctx().tokens[ti].start + j]
-                        != support.pool_ctx().data[proj.fs().imports[i].alias_off + j]) {
+                    if (support.src_ctx_at(bsession()).data[token.ctx().tokens[ti].start + j]
+                        != support.pool_ctx_at(bsession()).data[proj.fs().imports[i].alias_off + j]) {
                         same = 0
                         break
                     }
@@ -574,7 +574,7 @@ fn mb_pass2_file(path *char, fi int, mode int) int {
         let i int = 0
         for i < proj.fs().import_n {
             if (proj.fs().import_used[i] == 0) {
-                return errors.err_lc(proj.fs().imports[i].line, proj.fs().imports[i].col,
+                return errors.err_lc_at(bsession(), proj.fs().imports[i].line, proj.fs().imports[i].col,
                     "导入未使用（同文件没有任何限定名引用）")
             }
             i += 1
@@ -597,7 +597,7 @@ fn mb_check_binding_clash(m int) int {
             }
             let imp_proj int = proj.mod_at(proj.file(f).mod).proj
             if (proj.import_at(ii).test_only != 0
-                && (support.session().test_mode == 0 || imp_proj != proj.ctx().test_project)) {
+                && (support.session_at(bsession()).test_mode == 0 || imp_proj != proj.ctx().test_project)) {
                 ii += 1
                 continue
             }
@@ -610,13 +610,13 @@ fn mb_check_binding_clash(m int) int {
                 n = support.append_str_cap(buf, 192, n, "顶层声明与导入名冲突（导入名 ")
                 n = support.append_np_cap(buf, 192, n, proj.import_at(ii).off, proj.import_at(ii).len)
                 n = support.append_str_cap(buf, 192, n, "）")
-                let mo int = support.tml_intern_str(buf, 0, n)
+                let mo int = support.tml_intern_str_at(bsession(), buf, 0, n)
                 if (mo < 0) {
                     return -1
                 }
-                return errors.err_path_pos(proj.pool_str(proj.file(f).path_off),
+                return errors.err_path_pos_at(bsession(), proj.pool_str(proj.file(f).path_off),
                     table.ms().syms[idx].def_line, table.ms().syms[idx].def_col,
-                    support.np_cstr(mo))
+                    support.np_cstr_at(bsession(), mo))
             }
             ii += 1
         }

@@ -17,9 +17,9 @@ import ast
 // parse_global_bind_iface_label：接口加载时为导入聚合常量副本分配本地标签。
 // LL12：只登记 cval 与 c_data_n，不写 .globl/.LD 文本（与 CT 数据同规则）。
 fn parse_global_bind_iface_label(idx int) void {
-    if (support.session().iface_load != 0) {
-        let lbl int = support.data_label()
-        support.data_label_advance()
+    if (support.session_at(psession()).iface_load != 0) {
+        let lbl int = support.data_label_at(psession())
+        support.data_label_advance_at(psession())
         table.ms().syms[idx].cval = lbl.to_type(i64)
     }
 }
@@ -40,7 +40,7 @@ fn parse_binding(global int, kind int) int {
     if (tid < 0) {
         return -1
     }
-    if (support.session().compile == 0) {
+    if (support.session_at(psession()).compile == 0) {
         // 语法模式：只看初值形态
         if (p_cur() == token.TK_ASSIGN) {
             p_adv()
@@ -56,12 +56,12 @@ fn parse_binding(global int, kind int) int {
         return token.err_tok("不透明 C 类型只能通过指针声明")
     }
     let idx int = -1
-    if (support.session().pass == 1) {
+    if (support.session_at(psession()).pass == 1) {
         // 顶层登记：标量/聚合（结构体/数组/切片）一律登记名字与类型；
         // 零初始化聚合在 pass 2 走 .bss，带初始化器的聚合走
         // parse_global_init 的数据发射。
         let fl int = table.F_GLOBAL
-        if (support.fc().c_decl_pub != 0) {
+        if (support.fc_at(psession()).c_decl_pub != 0) {
             fl |= table.F_PUB
         }
         idx = check.sym_push(start, n, kind, tid, fl)
@@ -93,7 +93,7 @@ fn parse_binding(global int, kind int) int {
     }
     if (p_cur() == token.TK_ASSIGN) {
         p_adv()
-        if (support.session().pass == 1) {
+        if (support.session_at(psession()).pass == 1) {
             if (global != 0 && kind == table.SYM_CONST
                 && table.ty_is_integer(tid) != 0) {
                 let probe int = parse_global_ct_const_probe(idx, tid)
@@ -105,19 +105,19 @@ fn parse_binding(global int, kind int) int {
         if (global != 0) {
             // 接口/CT 闭包重放没有本模块的文件级 AstDecl；保留常量求值和
             // 数据模型，禁止把临时源码初始化式捕获到消费者的声明 arena。
-            let saved_capture int = support.session().ast_capture
-            if (support.session().iface_load != 0 || support.session().ct_iface_mode != 0) { support.session().ast_capture = 0 }
+            let saved_capture int = support.session_at(psession()).ast_capture
+            if (support.session_at(psession()).iface_load != 0 || support.session_at(psession()).ct_iface_mode != 0) { support.session_at(psession()).ast_capture = 0 }
             let result int = parse_global_init(idx, tid, kind)
-            support.session().ast_capture = saved_capture
+            support.session_at(psession()).ast_capture = saved_capture
             return result
         }
         return parse_local_init(idx, tid, kind)
     }
     // 无初值
-    if (support.session().compile != 0 && kind == table.SYM_CONST) {
+    if (support.session_at(psession()).compile != 0 && kind == table.SYM_CONST) {
         return token.err_tok("const 必须带初值")
     }
-    if (support.session().compile != 0 && support.session().pass == 2 && global != 0 && kind == table.SYM_VAR) {
+    if (support.session_at(psession()).compile != 0 && support.session_at(psession()).pass == 2 && global != 0 && kind == table.SYM_VAR) {
         // 零初始化全局 → .bss
         return sem_global_zero(idx, tid)
     }
@@ -134,7 +134,7 @@ fn record_aggregate_const_src(idx int, first int, after int, kind int) int {
     let last int = after - 1
     let span int = token.ctx().tokens[last].start + token.ctx().tokens[last].len - start
     if (span <= 0) { return 0 }
-    let off int = support.tml_intern_str(support.src_ctx().data, start, span)
+    let off int = support.tml_intern_str_at(psession(), support.src_ctx_at(psession()).data, start, span)
     if (off < 0) { return -1 }
     table.ms().syms[idx].const_expr_off = off
     table.ms().syms[idx].const_expr_len = span
@@ -147,7 +147,7 @@ fn record_aggregate_const_src(idx int, first int, after int, kind int) int {
 // op=TOK_STRING、is_const=1、const_bits=数据标签号（与 sem_string 的语义事实一致）。
 // 捕获关闭返回 -1（调用方不挂链）；参数或 arena 失败经 errors.fail 返回 -2。
 fn parse_global_string_ast(str_type int, first int, after int, lbl int) int {
-    if (support.session().ast_capture == 0) { return -1 }
+    if (support.session_at(psession()).ast_capture == 0) { return -1 }
     if (str_type < 0 || first < 0 || after <= first || lbl <= 0) {
         errors.fail("内部错误：全局字符串初始化 AST 参数无效")
         return -2
@@ -186,8 +186,8 @@ fn parse_global_init(idx int, tid int, kind int) int {
         }
         let struct_ast int = -1
         if (parse_global_struct_init(idx, tid, ct_obj, &struct_ast) != 0) { return -1 }
-        if (support.session().ast_capture != 0
-            && ast.ast_decl_attach_init(support.session().active_file, ast.store().file_decl_i,
+        if (support.session_at(psession()).ast_capture != 0
+            && ast.ast_decl_attach_init(support.session_at(psession()).active_file, ast.store().file_decl_i,
                 struct_ast) != 0) { return -1 }
         // 聚合常量没有标量值，但数据已发射到数据段：标记为已就绪，避免读取时
         // 被「编译期常量尚未就绪」拦下（运行期按全局符号地址访问字段）。
@@ -227,8 +227,8 @@ fn parse_global_init(idx int, tid int, kind int) int {
         }
         let array_ast int = -1
         if (parse_global_array_init(idx, tid, fk, &ct_obj, &array_ast) != 0) { return -1 }
-        if (support.session().ast_capture != 0
-            && ast.ast_decl_attach_init(support.session().active_file, ast.store().file_decl_i,
+        if (support.session_at(psession()).ast_capture != 0
+            && ast.ast_decl_attach_init(support.session_at(psession()).active_file, ast.store().file_decl_i,
                 array_ast) != 0) { return -1 }
         // 聚合常量：数据已发射，标记已就绪供运行期按符号地址读取。
         if (kind == table.SYM_CONST) {
@@ -244,10 +244,10 @@ fn parse_global_init(idx int, tid int, kind int) int {
         return 0
     }
     let init_token_first int = token.ctx().pos
-    support.fc().c_fold += 1
+    support.fc_at(psession()).c_fold += 1
     let r support.Res
     let rr int = parse_expr_iso(&r)
-    support.fc().c_fold -= 1
+    support.fc_at(psession()).c_fold -= 1
     let init_token_after int = token.ctx().pos
     if (rr != 0) {
         return -1
@@ -256,8 +256,8 @@ fn parse_global_init(idx int, tid int, kind int) int {
         return token.err_tok("全局初始化必须是编译期常量")
     }
     // 标量/指针初始化式根挂到声明（含零初始化走 BSS 的形态），快照据此物化字节。
-    if (support.session().ast_capture != 0
-        && ast.ast_decl_attach_init(support.session().active_file, ast.store().file_decl_i,
+    if (support.session_at(psession()).ast_capture != 0
+        && ast.ast_decl_attach_init(support.session_at(psession()).active_file, ast.store().file_decl_i,
             r.ast_id) != 0) { return -1 }
     if (check.sem_can_assign(tid, r.type_id, r.is_lit, r.ival, r.lit_big) != 0) {
         return -1
@@ -271,7 +271,7 @@ fn parse_global_init(idx int, tid int, kind int) int {
                 token.ctx().tokens[init_token_first].len) != 0) {
             let expr_start int = token.ctx().tokens[init_token_first].start
             let expr_len int = token.ctx().tokens[init_token_first].len
-            let expr_off int = support.tml_intern_str(support.src_ctx().data, expr_start,
+            let expr_off int = support.tml_intern_str_at(psession(), support.src_ctx_at(psession()).data, expr_start,
                 expr_len)
             if (expr_off < 0) { return -1 }
             table.ms().syms[idx].const_expr_off = expr_off
@@ -283,7 +283,7 @@ fn parse_global_init(idx int, tid int, kind int) int {
             && token.ctx().tokens[init_token_first].kind == token.TOK_STRING) {
             let expr_start int = token.ctx().tokens[init_token_first].start
             let expr_len int = token.ctx().tokens[init_token_first].len
-            let expr_off int = support.tml_intern_str(support.src_ctx().data, expr_start,
+            let expr_off int = support.tml_intern_str_at(psession(), support.src_ctx_at(psession()).data, expr_start,
                 expr_len)
             if (expr_off < 0) { return -1 }
             table.ms().syms[idx].const_expr_off = expr_off
@@ -296,7 +296,7 @@ fn parse_global_init(idx int, tid int, kind int) int {
             && token.ctx().tokens[init_token_first].kind == token.TOK_IDENT) {
             let rid_start int = token.ctx().tokens[init_token_first].start
             let rid_len int = token.ctx().tokens[init_token_first].len
-            let rid_off int = support.tml_intern_str(support.src_ctx().data, rid_start, rid_len)
+            let rid_off int = support.tml_intern_str_at(psession(), support.src_ctx_at(psession()).data, rid_start, rid_len)
             if (rid_off < 0) { return -1 }
             table.ms().syms[idx].const_expr_off = rid_off
             table.ms().syms[idx].const_expr_len = rid_len
@@ -349,7 +349,7 @@ fn parse_global_comptime_aggregate_ex(idx int, tid int, kind int,
     init_pos int) int {
     let pub_ex int = (kind == table.SYM_CONST && support.module_mode() != 0
         && (table.ms().syms[idx].flags & table.F_PUB) != 0).to_type(int)
-    if (support.session().iface_load != 0) {
+    if (support.session_at(psession()).iface_load != 0) {
         // 接口加载阶段：pub 形态（.s.i）的调用目标隐藏符号尚未登记，
         // 私有隐藏形态（.s.ct 闭包常量）的目标正文尚未捕获——两者都推迟到
         // 接口闭包加载完成之后（module_worker 调 pub_agg_deferred_run）。
@@ -392,44 +392,44 @@ fn parse_global_comptime_aggregate_ex(idx int, tid int, kind int,
 // pub_agg_deferred_add：登记导入侧 pub $ 聚合常量的延迟执行项（记录 .s.i
 // 路径与初始化式 token 起点）。执行见 pub_agg_deferred_run。
 fn pub_agg_deferred_add(idx int, first int) int {
-    if (support.fc().c_pub_agg_dep_n == support.fc().c_pub_agg_dep_cap) {
-        let ncap int = support.fc().c_pub_agg_dep_cap * 2
+    if (support.fc_at(psession()).c_pub_agg_dep_n == support.fc_at(psession()).c_pub_agg_dep_cap) {
+        let ncap int = support.fc_at(psession()).c_pub_agg_dep_cap * 2
         if (ncap == 0) { ncap = 8 }
         let nd *support.PubAggDeferred = malloc(
             (ncap * sizeof(support.PubAggDeferred)).to_type(u64)) .
             to_type(*support.PubAggDeferred)
         if (nd == 0) { return errors.fail("pub 聚合常量延迟表分配失败") }
-        if (support.fc().c_pub_agg_dep_n > 0) {
-            memcpy(nd, support.fc().c_pub_agg_dep,
-                (support.fc().c_pub_agg_dep_n * sizeof(support.PubAggDeferred))
+        if (support.fc_at(psession()).c_pub_agg_dep_n > 0) {
+            memcpy(nd, support.fc_at(psession()).c_pub_agg_dep,
+                (support.fc_at(psession()).c_pub_agg_dep_n * sizeof(support.PubAggDeferred))
                     .to_type(u64))
         }
-        if (support.fc().c_pub_agg_dep != 0) {
-            free(support.fc().c_pub_agg_dep.to_type(*void))
+        if (support.fc_at(psession()).c_pub_agg_dep != 0) {
+            free(support.fc_at(psession()).c_pub_agg_dep.to_type(*void))
         }
-        support.fc().c_pub_agg_dep = nd
-        support.fc().c_pub_agg_dep_cap = ncap
+        support.fc_at(psession()).c_pub_agg_dep = nd
+        support.fc_at(psession()).c_pub_agg_dep_cap = ncap
     }
-    let item *support.PubAggDeferred = &support.fc().c_pub_agg_dep[support.fc().c_pub_agg_dep_n]
+    let item *support.PubAggDeferred = &support.fc_at(psession()).c_pub_agg_dep[support.fc_at(psession()).c_pub_agg_dep_n]
     let plen int = 0
-    for support.src_ctx().path[plen] != 0 { plen += 1 }
-    let poff int = support.tml_intern_str(support.src_ctx().path.to_type(*u8), 0, plen)
+    for support.src_ctx_at(psession()).path[plen] != 0 { plen += 1 }
+    let poff int = support.tml_intern_str_at(psession(), support.src_ctx_at(psession()).path.to_type(*u8), 0, plen)
     if (poff < 0) { return errors.fail("pub 聚合常量路径登记失败") }
     item.sym = idx
     item.first = first
     item.after = -1
     item.path_off = poff
     item.path_len = plen
-    support.fc().c_pub_agg_dep_n += 1
+    support.fc_at(psession()).c_pub_agg_dep_n += 1
     return 0
 }
 
 // parse_global_comptime_aggregate：折叠顶层 CT 聚合结果并写入全局数据符号。
 fn parse_global_comptime_aggregate(idx int, tid int) int {
-    support.fc().c_fold += 1
+    support.fc_at(psession()).c_fold += 1
     let result support.Res
     let status int = parse_expr_iso(&result)
-    support.fc().c_fold -= 1
+    support.fc_at(psession()).c_fold -= 1
     if (status != 0) { return -1 }
     if (result.is_const == 0) {
         return token.err_tok("全局聚合初始化必须是编译期聚合结果")
@@ -462,10 +462,10 @@ fn parse_global_ct_const_probe(idx int, tid int) int {
         // 只在目标编译期函数已捕获 typed IR 时才提前折叠：pass1 期间一律让位给
         // pass2a 之后的 typed 布局常量依赖调度，避免使用第二套 token 解释器。
         || check.ct_is_prepared(sym) == 0) { return 0 }
-    support.fc().c_fold += 1
+    support.fc_at(psession()).c_fold += 1
     let value support.Res
     let status int = parse_expr_iso(&value)
-    support.fc().c_fold -= 1
+    support.fc_at(psession()).c_fold -= 1
     if (status != 0) { return -1 }
     if (value.is_const == 0) {
         return token.err_tok("全局整数常量初始化必须是编译期常量")
@@ -504,15 +504,15 @@ fn parse_global_ct_const_has_unready_name() int {
 }
 
 fn sem_global_zero(idx int, tid int) int {
-    if (support.session().iface_load != 0) {
+    if (support.session_at(psession()).iface_load != 0) {
         return 0
     }
-    if (support.fc().c_bss_n >= 4096) {
+    if (support.fc_at(psession()).c_bss_n >= 4096) {
         return token.err_tok("零初始化全局过多")
     }
-    table.ms().syms[idx].offset = support.fc().c_bss_n
-    support.fc().c_bss_syms[support.fc().c_bss_n] = idx
-    support.fc().c_bss_n += 1
+    table.ms().syms[idx].offset = support.fc_at(psession()).c_bss_n
+    support.fc_at(psession()).c_bss_syms[support.fc_at(psession()).c_bss_n] = idx
+    support.fc_at(psession()).c_bss_n += 1
     if (parse_global_static_root(idx, tid) == -1) { return -1 }
     return 0
 }
@@ -544,12 +544,12 @@ fn parse_global_array_init(idx int, tid int, fk int, ct_obj *i64, ast_out *int) 
                 let str_first int = token.ctx().pos
                 p_adv()
                 kinds[count] = 1
-                vals[count] = support.data_label().to_type(i64)
+                vals[count] = support.data_label_at(psession()).to_type(i64)
                 labels[count] = vals[count].to_type(int)
-                support.data_label_advance()
+                support.data_label_advance_at(psession())
                 str_start[count] = ss
                 str_len[count] = sl
-                if (support.session().ast_capture != 0) {
+                if (support.session_at(psession()).ast_capture != 0) {
                     let snode int = parse_global_string_ast(elem, str_first,
                         token.ctx().pos, vals[count].to_type(int))
                     if (snode < 0
@@ -564,10 +564,10 @@ fn parse_global_array_init(idx int, tid int, fk int, ct_obj *i64, ast_out *int) 
                 break
             }
             let elem_first int = token.ctx().pos
-            support.fc().c_fold += 1
+            support.fc_at(psession()).c_fold += 1
             let e support.Res
             let er int = parse_expr_iso(&e)
-            support.fc().c_fold -= 1
+            support.fc_at(psession()).c_fold -= 1
             if (er != 0) {
                 return -1
             }
@@ -577,7 +577,7 @@ fn parse_global_array_init(idx int, tid int, fk int, ct_obj *i64, ast_out *int) 
             if (check.sem_can_assign(elem, e.type_id, e.is_lit, e.ival, e.lit_big) != 0) {
                 return -1
             }
-            if (support.session().ast_capture != 0
+            if (support.session_at(psession()).ast_capture != 0
                 && ast.ast_expr_args_append(&list, e.ast_id) != 0) { return -1 }
             if (table.ty_is_float(elem) != 0) {
                 if (table.ty_is_float(e.type_id) == 0) {
@@ -610,7 +610,7 @@ fn parse_global_array_init(idx int, tid int, fk int, ct_obj *i64, ast_out *int) 
     if (fk == types.TY_ARRAY && count != table.ms().types[tid].len) {
         return token.err_tok("数组字面量元素个数与数组长度不一致")
     }
-    if (support.session().ast_capture != 0) {
+    if (support.session_at(psession()).ast_capture != 0) {
         let root int = ast.ast_expr_add(ast.AST_EXPR_ARRAY, token.TK_LBRACKET,
             first, token.ctx().pos, tid, list, -1, -1)
         if (root < 0 || ast.ast_expr_set_expect(root, tid) != 0) { return -1 }
@@ -640,8 +640,8 @@ fn parse_global_array_init(idx int, tid int, fk int, ct_obj *i64, ast_out *int) 
     // 发射变量数据
     let lbl int = 0
     if (fk == types.TY_SLICE) {
-        lbl = support.data_label()
-        support.data_label_advance()
+        lbl = support.data_label_at(psession())
+        support.data_label_advance_at(psession())
     }
     parse_global_bind_iface_label(idx)
     let static_row int = parse_global_static_root(idx, tid)
@@ -710,7 +710,7 @@ fn parse_global_struct_init(idx int, tid int, ct_obj i64, ast_out *int) int {
     if (p_expect(token.TK_RBRACE, "期望 '}'") != 0) {
         return -1
     }
-    if (support.session().ast_capture != 0) {
+    if (support.session_at(psession()).ast_capture != 0) {
         let root int = ast.ast_expr_add(ast.AST_EXPR_STRUCT_INIT, token.TK_LBRACE,
             first, token.ctx().pos, tid, fields, -1, -1)
         if (root < 0 || ast.ast_expr_set_expect(root, tid) != 0) { return -1 }
@@ -760,7 +760,7 @@ fn parse_global_struct_body(tid int, base int, cur *int, ct_obj i64,
                 fidx - table.ms().types[tid].sub, &value_ast, static_row) != 0) {
             return -1
         }
-        if (support.session().ast_capture != 0) {
+        if (support.session_at(psession()).ast_capture != 0) {
             if (value_ast < 0) {
                 return errors.fail("内部错误：全局结构体初始化 AST 缺少字段值")
             }
@@ -824,7 +824,7 @@ fn parse_global_field_value(fidx int, base int, cur *int, ct_obj i64,
         if (p_expect(token.TK_RBRACE, "期望 '}'") != 0) {
             return -1
         }
-        if (support.session().ast_capture != 0) {
+        if (support.session_at(psession()).ast_capture != 0) {
             let nested_root int = ast.ast_expr_add(ast.AST_EXPR_STRUCT_INIT,
                 token.TK_LBRACE, nested_first, token.ctx().pos, ftid, nested_fields, -1, -1)
             if (nested_root < 0 || ast.ast_expr_set_expect(nested_root, ftid) != 0) { return -1 }
@@ -855,22 +855,22 @@ fn parse_global_field_value(fidx int, base int, cur *int, ct_obj i64,
             let sl int = token.ctx().tokens[token.ctx().pos].len
             let str_first int = token.ctx().pos
             p_adv()
-            let lbl int = support.data_label()
-            support.data_label_advance()
+            let lbl int = support.data_label_at(psession())
+            support.data_label_advance_at(psession())
             if (table.ms().types[ftid].size != 8
                 || parse_global_static_pointer(static_row, foff, lbl, 0) != 0
                 || parse_global_static_string(ss, sl, lbl) != 0) { return -1 }
-            if (support.session().ast_capture != 0) {
+            if (support.session_at(psession()).ast_capture != 0) {
                 let snode int = parse_global_string_ast(ftid, str_first, token.ctx().pos, lbl)
                 if (snode < 0) { return -1 }
                 ast_out[0] = snode
             }
             r = 0
         } else {
-            support.fc().c_fold += 1
+            support.fc_at(psession()).c_fold += 1
             let pv support.Res
             let pr int = parse_expr_iso(&pv)
-            support.fc().c_fold -= 1
+            support.fc_at(psession()).c_fold -= 1
             if (pr != 0) {
                 return -1
             }
@@ -883,15 +883,15 @@ fn parse_global_field_value(fidx int, base int, cur *int, ct_obj i64,
             if (pv.ival != 0) {
                 return token.err_tok("指针字段全局初始化仅支持字符串与 NULL")
             }
-            if (support.session().ast_capture != 0) { ast_out[0] = pv.ast_id }
+            if (support.session_at(psession()).ast_capture != 0) { ast_out[0] = pv.ast_id }
             if (parse_global_static_scalar(static_row, foff, ftid, 0) != 0) { return -1 }
             r = 0
         }
     } else if (table.ty_is_float(ftid) != 0) {
-        support.fc().c_fold += 1
+        support.fc_at(psession()).c_fold += 1
         let fv2 support.Res
         let fr int = parse_expr_iso(&fv2)
-        support.fc().c_fold -= 1
+        support.fc_at(psession()).c_fold -= 1
         if (fr != 0) {
             return -1
         }
@@ -906,17 +906,17 @@ fn parse_global_field_value(fidx int, base int, cur *int, ct_obj i64,
         }
         if (parse_global_static_scalar(static_row, foff, ftid, fv2.fval_bits) != 0) { return -1 }
         r = 0
-        if (support.session().ast_capture != 0) { ast_out[0] = fv2.ast_id }
+        if (support.session_at(psession()).ast_capture != 0) { ast_out[0] = fv2.ast_id }
         if (r == 0 && ct_obj != 0
             && check.ct_agg_set(ct_obj, ct_index, ftid,
                 fv2.fval_bits) != 0) {
             return -1
         }
     } else {
-        support.fc().c_fold += 1
+        support.fc_at(psession()).c_fold += 1
         let v support.Res
         let vr int = parse_expr_iso(&v)
-        support.fc().c_fold -= 1
+        support.fc_at(psession()).c_fold -= 1
         if (vr != 0) {
             return -1
         }
@@ -926,7 +926,7 @@ fn parse_global_field_value(fidx int, base int, cur *int, ct_obj i64,
         if (check.sem_can_assign(ftid, v.type_id, v.is_lit, v.ival, v.lit_big) != 0) {
             return -1
         }
-        if (support.session().ast_capture != 0) { ast_out[0] = v.ast_id }
+        if (support.session_at(psession()).ast_capture != 0) { ast_out[0] = v.ast_id }
         if (parse_global_static_scalar(static_row, foff, ftid, v.ival) != 0) { return -1 }
         r = 0
         if (r == 0 && ct_obj != 0

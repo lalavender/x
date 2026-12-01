@@ -576,11 +576,11 @@ C4 起 `YH_CACHE` 指向全局 content store（默认平台缓存目录，`off` 
 | `check` | 语义内核 + 表达式/语句驱动入口 + 影子门 + 结构复核（2026-11-11 S4-4/S4-2） | `check/sem_value.yh`/`sem_decl.yh`/`sem_flow.yh`/`sem_literal.yh`/`sem_call.yh`（`sem_*` 内核）、`check/eval.yh` 与 `check/stmt_eval.yh`（`sem_eval_*` 驱动入口）、`check/full.yh`（影子门重算）、`check/verify.yh`、`mb_emit_indexed_module` 的 verify 段 |
 | CT 展开 | 在 parse 文件子遍中完成 | `parse_comptime`、`parse_ct_layout`、`mb_pass2_file` mode 2–4 |
 | 模块边界 | `gen` 已删除（2026-11-07）；依赖矩阵由 `just arch-check` 校验（2026-11-29 恢复） | `tools/arch-audit.py`、`check/symbols`、`check/ct_facts` |
-| 状态 | `TaskCtx` 字段 0；会话状态集中在 `support.session()`（`SessionCtx`），模块级可变 `let` 221（`just arch-report`） | `support/api.yh`、`support/source.yh::state_init`、worker 初始化 |
+| 状态 | `TaskCtx` 字段 0；会话状态集中在 `support.session()`（`SessionCtx`），模块级可变 `let` 仅 1 个（`errors.RootState`） | `support/api.yh`、`errors/api.yh`、worker 初始化 |
 | 接口 | `.s.i`/`.s.ct` 读写仍在 `parse` | `parse/iface*`、`mb_*_emit` |
 | 项目模型 | `proj` 负责清单/表/绑定/link 配置；`build` 负责需 lex/parse 的扫描与装载 | `proj/*`、`build/project_index`、`build/project_load` |
 | 缓存 | 模块/函数 check/函数 IR/链接分散 | `build/module_cache`、`function_ir_cache`、`link/link_cache` |
-| 平台 | 平台文件按后缀复制 | `proj/project_dir.*`、`argv.*`、`console.*`、`llvm_bind.*`、`*_runtime.*` |
+| 平台 | Linux `project_dir` 已按宿主架构合并；其余真实 ABI 差异保留 | `proj/project_dir.*`、`argv.*`、`console.*`、`*_runtime.*` |
 
 ---
 

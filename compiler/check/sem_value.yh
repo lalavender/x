@@ -16,7 +16,7 @@ fn sem_parse_float_bits(start int, n int) i64 {
     let i int = start
     let end int = start + n
     for i < end {
-        let b u8 = support.src_ctx().data[i]
+        let b u8 = support.src_ctx_at(psession()).data[i]
         if (b != '_') {
             buf[at] = b
             at += 1
@@ -31,7 +31,7 @@ fn sem_parse_float_bits(start int, n int) i64 {
 
 fn sem_binop(op int, lhs *support.Res, rhs *support.Res) int {
     let tid int = 0
-    if (support.session().compile == 0) {
+    if (support.session_at(psession()).compile == 0) {
         lhs.type_id = 0
         return 0
     }
@@ -53,9 +53,9 @@ fn sem_binop(op int, lhs *support.Res, rhs *support.Res) int {
                 return token.err_tok("指针比较类型不匹配")
             }
             support.sem_res_const(lhs, types.TY_BOOL, 0)
-            if (support.fc().c_fold == 0) {
+            if (support.fc_at(psession()).c_fold == 0) {
             }
-            support.fc().c_res_is_addr = 0
+            support.fc_at(psession()).c_res_is_addr = 0
             return 0
         }
     }
@@ -80,28 +80,28 @@ fn sem_binop(op int, lhs *support.Res, rhs *support.Res) int {
     }
     if (lk == types.TY_PTR && table.ty_is_integer(rhs.type_id) != 0) {
         if (op == token.TK_PLUS || op == token.TK_MINUS) {
-            if (support.fc().c_fold != 0) {
+            if (support.fc_at(psession()).c_fold != 0) {
                 return token.err_tok("指针运算不是编译期常量")
             }
-            support.fc().c_res_is_addr = 1   // 结果是地址（可再解引用/下标）
+            support.fc_at(psession()).c_res_is_addr = 1   // 结果是地址（可再解引用/下标）
             return 0
         }
         return token.err_tok("指针只支持 + / - 整数")
     }
     if (rk == types.TY_PTR && table.ty_is_integer(lhs.type_id) != 0 && op == token.TK_PLUS) {
-        if (support.fc().c_fold != 0) {
+        if (support.fc_at(psession()).c_fold != 0) {
             return token.err_tok("指针运算不是编译期常量")
         }
         // x9 = 整数，x0 = 指针：交换后缩放
         // 结果类型取指针一侧（此前漏设会让 `i + p` 被当成整数）
         lhs.type_id = rhs.type_id
-        support.fc().c_res_is_addr = 1
+        support.fc_at(psession()).c_res_is_addr = 1
         return 0
     }
     tid = sem_promote(lhs.type_id, rhs.type_id)
     if (table.ty_is_float(tid) != 0) {
         // 浮点二元/比较：折叠时直接按位模式求值，运行期左 d1、右 d0（值栈已按序压入）
-        if (support.fc().c_fold != 0) {
+        if (support.fc_at(psession()).c_fold != 0) {
             if (lhs.is_const == 0 || rhs.is_const == 0) {
                 return token.err_tok("这里需要编译期常量")
             }
@@ -131,7 +131,7 @@ fn sem_binop(op int, lhs *support.Res, rhs *support.Res) int {
             sem_res_reset(lhs, tid)
         }
         lhs.is_const = 0
-        support.fc().c_res_is_addr = 0
+        support.fc_at(psession()).c_res_is_addr = 0
         return 0
     }
     if (table.ty_is_scalar(tid) == 0) {
@@ -142,7 +142,7 @@ fn sem_binop(op int, lhs *support.Res, rhs *support.Res) int {
         || op == token.TK_GT || op == token.TK_GEQ) {
         is_cmp = 1
     }
-    if (support.fc().c_fold != 0) {
+    if (support.fc_at(psession()).c_fold != 0) {
         if (lhs.is_const == 0 || rhs.is_const == 0) {
             return token.err_tok("这里需要编译期常量")
         }
@@ -164,12 +164,12 @@ fn sem_binop(op int, lhs *support.Res, rhs *support.Res) int {
         sem_res_reset(lhs, tid)
     }
     lhs.is_const = 0
-    support.fc().c_res_is_addr = 0
+    support.fc_at(psession()).c_res_is_addr = 0
     return 0
 }
 
 fn sem_unary(op int, operand *support.Res) int {
-    if (support.session().compile == 0) {
+    if (support.session_at(psession()).compile == 0) {
         operand.type_id = 0
         return 0
     }
@@ -181,24 +181,24 @@ fn sem_unary(op int, operand *support.Res) int {
         let ek int = table.ms().types[elem].kind
         let agg int = (ek == types.TY_STRUCT || ek == types.TY_UNION
             || ek == types.TY_ARRAY || ek == types.TY_SLICE).to_type(int)
-        if (support.fc().c_lvalue == 0 && support.fc().c_fold == 0 && agg == 0) {
+        if (support.fc_at(psession()).c_lvalue == 0 && support.fc_at(psession()).c_fold == 0 && agg == 0) {
             // x0 = 指针值（地址）→ 装入点值
         }
         // 聚合的值语义就是对象地址（见 emit_arm64.yh 的聚合原语约定）：
         // 解引用聚合**不装入**，x0 保持地址；按标量装入会把对象开头 8 字节
         // 当成地址（`*dst = *src` 曾因此块拷贝到野地址而段错误）。
-        support.fc().c_res_is_addr = 1
+        support.fc_at(psession()).c_res_is_addr = 1
         sem_res_reset(operand, table.ms().types[operand.type_id].elem)
         operand.is_const = 0
         return 0
     }
     if (op == token.TK_AMP) {
-        if (support.fc().c_res_is_addr == 0) {
+        if (support.fc_at(psession()).c_res_is_addr == 0) {
             return token.err_tok("取地址的操作数必须是左值")
         }
         let pt int = table.ty_ptr(operand.type_id)
         sem_res_reset(operand, pt)
-        support.fc().c_res_is_addr = 1
+        support.fc_at(psession()).c_res_is_addr = 1
         return 0
     }
     if (operand.is_const != 0) {
@@ -209,7 +209,7 @@ fn sem_unary(op int, operand *support.Res) int {
                     operand.is_lit, &fp_value) != 0) { return -1 }
             operand.ival = fp_value
             operand.fval_bits = fp_value
-            if (support.fc().c_fold == 0) {
+            if (support.fc_at(psession()).c_fold == 0) {
             }
             return 0
         }
@@ -242,7 +242,7 @@ fn sem_unary(op int, operand *support.Res) int {
     if (table.ty_is_float(tid) != 0) {
         if (op == token.TK_MINUS) {
             sem_res_reset(operand, tid)
-            support.fc().c_res_is_addr = 0
+            support.fc_at(psession()).c_res_is_addr = 0
             return 0
         }
         if (op == token.TK_PLUS) {
@@ -257,12 +257,12 @@ fn sem_unary(op int, operand *support.Res) int {
         return token.err_tok("该类型不支持一元运算")
     }
     sem_res_reset(operand, tid)
-    support.fc().c_res_is_addr = 0
+    support.fc_at(psession()).c_res_is_addr = 0
     return 0
 }
 
 fn sem_index(base *support.Res, idx *support.Res) int {
-    if (support.session().compile == 0) {
+    if (support.session_at(psession()).compile == 0) {
         base.type_id = 0
         return 0
     }
@@ -280,11 +280,11 @@ fn sem_index(base *support.Res, idx *support.Res) int {
     } else {
         return token.err_tok("该类型不支持下标访问")
     }
-    if (support.fc().c_fold != 0) {
+    if (support.fc_at(psession()).c_fold != 0) {
         return token.err_tok("下标访问不是编译期常量")
     }
     // lvalue 模式下指针变量的基址是「变量的地址」——先装入指针值
-    if (bk == types.TY_PTR && support.fc().c_lvalue != 0) {
+    if (bk == types.TY_PTR && support.fc_at(psession()).c_lvalue != 0) {
     }
     // 切片：基址是切片数据指针（槽内偏移 8），需先取 data 字段
     if (bk == types.TY_SLICE) {
@@ -300,28 +300,28 @@ fn sem_index(base *support.Res, idx *support.Res) int {
     let ek int = table.ms().types[elem].kind
     if (ek == types.TY_STRUCT || ek == types.TY_UNION || ek == types.TY_ARRAY || ek == types.TY_SLICE) {
         // 聚合元素：保留地址语义（成员/下标链后续再加偏移）
-        support.fc().c_res_is_addr = 1
-    } else if (support.fc().c_lvalue == 0) {
+        support.fc_at(psession()).c_res_is_addr = 1
+    } else if (support.fc_at(psession()).c_lvalue == 0) {
         if (table.ty_is_float(elem) != 0) {
             // 浮点元素：装入浮点寄存器
             let fsfx *char = "d"
             if (table.ms().types[elem].size == 4) { fsfx = "s" }
         } else {
         }
-        support.fc().c_res_is_addr = 0
+        support.fc_at(psession()).c_res_is_addr = 0
     } else {
-        support.fc().c_res_is_addr = 1
+        support.fc_at(psession()).c_res_is_addr = 1
     }
     sem_res_reset(base, elem)
     return 0
 }
 
 fn sem_slice(base *support.Res, sres *support.Res, eres *support.Res) int {
-    if (support.session().compile == 0) {
+    if (support.session_at(psession()).compile == 0) {
         base.type_id = 0
         return 0
     }
-    if (support.fc().c_fold != 0) {
+    if (support.fc_at(psession()).c_fold != 0) {
         return token.err_tok("切片表达式不是编译期常量")
     }
     let bk int = table.ms().types[base.type_id].kind
@@ -351,12 +351,12 @@ fn sem_slice(base *support.Res, sres *support.Res, eres *support.Res) int {
     base.type_id = table.ty_slice(elem)
     base.is_lit = 0
     base.is_const = 0
-    support.fc().c_res_is_addr = 1
+    support.fc_at(psession()).c_res_is_addr = 1
     return 0
 }
 
 fn sem_member(base *support.Res, name_start int, name_len int) int {
-    if (support.session().compile == 0) {
+    if (support.session_at(psession()).compile == 0) {
         base.type_id = 0
         return 0
     }
@@ -386,7 +386,7 @@ fn sem_member(base *support.Res, name_start int, name_len int) int {
             // 模块模式：枚举类型名会被求值成枚举值，而此时成员符号在当前编译单元的
             // 名字表里已经查不到（实测），因此这里只能给出可操作的诊断。同模块顶层
             // 常量引用同一成员是正常的，推荐用常量中转。
-            if (support.cfg().module_mode != 0) {
+            if (support.cfg_at(psession()).module_mode != 0) {
                 return token.err_tok("模块模式下编译期正文里直接引用枚举成员暂不支持；请在同模块顶层用 `pub const X int = 枚举名.成员;` 中转后再引用")
             }
             return token.err_at(token.index_at_offset(name_start), "枚举没有这个成员")
@@ -398,7 +398,7 @@ fn sem_member(base *support.Res, name_start int, name_len int) int {
         support.sem_res_const(base, base.type_id, value)
         return 0
     }
-    let base_indirect int = support.fc().c_res_is_addr
+    let base_indirect int = support.fc_at(psession()).c_res_is_addr
     let bk int = table.ms().types[base.type_id].kind
     let stid int = 0
     if (bk == types.TY_PTR) {
@@ -425,7 +425,7 @@ fn sem_member(base *support.Res, name_start int, name_len int) int {
             let match int = 1
             let j int = 0
             for j < name_len {
-                if (support.pool_ctx().data[table.ms().fields[f].name_off + j] != support.src_ctx().data[name_start + j]) {
+                if (support.pool_ctx_at(psession()).data[table.ms().fields[f].name_off + j] != support.src_ctx_at(psession()).data[name_start + j]) {
                     match = 0
                     break
                 }
@@ -443,12 +443,12 @@ fn sem_member(base *support.Res, name_start int, name_len int) int {
     }
     // pub struct 一等化：字段一律公开，跨模块访问不再有字段级限制
     // （类型的跨模块可见性仍由类型自身的 pub 决定）。
-    if (support.fc().c_fold != 0) {
+    if (support.fc_at(psession()).c_fold != 0) {
         return token.err_tok("字段访问不是编译期常量")
     }
     let off int = table.ms().fields[found].offset
     if (bk == types.TY_PTR) {
-        if (support.fc().c_lvalue != 0 && base_indirect != 0) {
+        if (support.fc_at(psession()).c_lvalue != 0 && base_indirect != 0) {
             // x0 = 指针变量的地址 → 装入指针值
         }
         // x0 = 结构体地址；加字段偏移
@@ -461,16 +461,16 @@ fn sem_member(base *support.Res, name_start int, name_len int) int {
         }
     }
     let ftid int = table.ms().fields[found].type_id
-    if (support.fc().c_lvalue == 0) {
+    if (support.fc_at(psession()).c_lvalue == 0) {
         let fk int = table.ms().types[ftid].kind
         if (fk != types.TY_STRUCT && fk != types.TY_UNION && fk != types.TY_ARRAY && fk != types.TY_SLICE) {
-            support.fc().c_res_is_addr = 0
+            support.fc_at(psession()).c_res_is_addr = 0
         } else {
             // 聚合字段：保持地址语义
-            support.fc().c_res_is_addr = 1
+            support.fc_at(psession()).c_res_is_addr = 1
         }
     } else {
-        support.fc().c_res_is_addr = 1
+        support.fc_at(psession()).c_res_is_addr = 1
     }
     sem_res_reset(base, ftid)
     return 0
@@ -480,7 +480,7 @@ fn sem_member(base *support.Res, name_start int, name_len int) int {
 // first_tok >= 0 时诊断落在该 token（`sizeof` 关键字）上；< 0 回退游标。
 fn sem_sizeof_at(first_tok int, tid int, r *support.Res) int {
     sem_res_reset(r, types.TY_I32)
-    if (support.session().compile == 0) {
+    if (support.session_at(psession()).compile == 0) {
         return 0
     }
     if (table.ty_is_opaque(tid) != 0) {
@@ -491,7 +491,7 @@ fn sem_sizeof_at(first_tok int, tid int, r *support.Res) int {
     }
     if (table.ms().types[tid].size < 0) {
         // typed CT 函数先保存 sizeof 的目标类型，等布局调度器完成依赖后再执行。
-        if (support.session().ast_capture != 0 && support.session().pass == 2) {
+        if (support.session_at(psession()).ast_capture != 0 && support.session_at(psession()).pass == 2) {
             r.layout_type_id = tid
             return 0
         }
@@ -507,7 +507,7 @@ fn sem_sizeof_at(first_tok int, tid int, r *support.Res) int {
 }
 
 fn sem_cast(operand *support.Res, tid int) int {
-    if (support.session().compile == 0) {
+    if (support.session_at(psession()).compile == 0) {
         operand.type_id = 0
         return 0
     }
@@ -529,7 +529,7 @@ fn sem_cast(operand *support.Res, tid int) int {
         if (table.ms().types[operand.type_id].elem != table.ms().types[tid].elem) {
             return token.err_tok("数组元素类型与目标切片不一致")
         }
-        if (support.fc().c_fold != 0) {
+        if (support.fc_at(psession()).c_fold != 0) {
             return token.err_tok("数组转切片不是编译期常量")
         }
         let arrlen int = table.ms().types[operand.type_id].len
@@ -538,14 +538,14 @@ fn sem_cast(operand *support.Res, tid int) int {
         operand.type_id = tid
         operand.is_lit = 0
         operand.is_const = 0
-        support.fc().c_res_is_addr = 1
+        support.fc_at(psession()).c_res_is_addr = 1
         return 0
     }
     if (scalar_to_scalar == 0) {
         return token.err_tok("该转换不支持（标量之间或指针/整数）")
     }
     // 编译期常量转换：浮点参与的转换写位模式，整数转换按目标宽度归一。
-    if (support.fc().c_fold != 0 && operand.is_const != 0) {
+    if (support.fc_at(psession()).c_fold != 0 && operand.is_const != 0) {
         if (table.ty_is_float(operand.type_id) != 0 || table.ty_is_float(tid) != 0) {
             let value i64 = table.sem_fold_float_convert(operand.type_id, tid, operand.ival)
             operand.ival = value
@@ -554,10 +554,10 @@ fn sem_cast(operand *support.Res, tid int) int {
             operand.ival = table.sem_fold_norm(tid, operand.ival)
         }
         operand.type_id = tid
-        support.fc().c_res_is_addr = 0
+        support.fc_at(psession()).c_res_is_addr = 0
         return 0
     }
-    if (support.fc().c_fold == 0 && support.fc().c_res_is_addr == 0) {
+    if (support.fc_at(psession()).c_fold == 0 && support.fc_at(psession()).c_res_is_addr == 0) {
         // 运行时转换
         let from_fp int = table.ty_is_float(operand.type_id)
         let to_fp int = table.ty_is_float(tid)
@@ -582,15 +582,15 @@ fn sem_cast(operand *support.Res, tid int) int {
     }
     operand.type_id = tid
     operand.is_lit = 0
-    support.fc().c_res_is_addr = 0
+    support.fc_at(psession()).c_res_is_addr = 0
     return 0
 }
 
 fn sem_assign(op int, lres *support.Res, rres *support.Res) int {
-    if (support.session().compile == 0) {
+    if (support.session_at(psession()).compile == 0) {
         return 0
     }
-    if (support.fc().c_fold != 0) {
+    if (support.fc_at(psession()).c_fold != 0) {
         return token.err_tok("赋值不是编译期常量")
     }
     if (table.ty_is_float(lres.type_id) != 0) {
@@ -605,8 +605,8 @@ fn sem_assign(op int, lres *support.Res, rres *support.Res) int {
         // 弹回；压/弹必须成对，此前弹空栈导致 d1 从垃圾地址装入）。
         let fs2 *char = "d"
         if (table.ms().types[lres.type_id].size == 4) { fs2 = "s" }
-        if (support.fc().c_fp_tmp_off == 0) {
-            support.fc().c_fp_tmp_off = 0
+        if (support.fc_at(psession()).c_fp_tmp_off == 0) {
+            support.fc_at(psession()).c_fp_tmp_off = 0
         }
         let fb int = op
         if (op == token.TK_PLUSEQ) { fb = token.TK_PLUS }

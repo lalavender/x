@@ -732,7 +732,7 @@ cli.destroy(&parser);      // 再释放声明树（递归释放子命令 parser�
   `print_usage`、`print_help`、`render`、`exit_code`。
 - **结果字段**：`Result.values`、`Result.unparsed`、`Result.warnings`、
   `Result.command_path`；`Argument.version_text` 是 version action 的输出模板。
-- **测试专用**：`test_alloc_count`、`test_fail_alloc_after`（分配失败注入，
+- **测试专用（模块内私有，非公开 API）**：`test_alloc_count`、`test_fail_alloc_after`（分配失败注入，
   不作为产品配置项）。
 
 ## 契约要点

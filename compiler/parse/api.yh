@@ -41,6 +41,19 @@ pub fn ctx() *ParseCtx {
     return &state().ctx
 }
 
+// bind_session：main/build 把显式 Session 根交给解析器。
+pub fn bind_session(root *errors.SessionRoot) void {
+    state().session = root
+}
+
+// psession：解析器使用的 Session 根；独立测试进程未绑定时回退当前根。
+fn psession() *errors.SessionRoot {
+    if (state().session == 0) {
+        state().session = psession()
+    }
+    return state().session
+}
+
 // eval_token_range：在给定 token 区间内求值一个表达式，返回 0 成功并写出 *out。
 //
 // 供「解析之外但仍需重入解析器」的调用方使用（当前是布局长度表达式与
@@ -54,25 +67,25 @@ fn eval_token_range(first int, after int, out *support.Res) int {
         return errors.fail("内部错误：表达式 token 范围无效")
     }
     let saved_pos int = token.ctx().pos
-    let saved_capture int = support.session().ast_capture
-    support.session().ast_capture = 0
+    let saved_capture int = support.session_at(psession()).ast_capture
+    support.session_at(psession()).ast_capture = 0
     token.ctx().pos = first
-    support.fc().c_fold += 1
+    support.fc_at(psession()).c_fold += 1
     let status int = parse_expr(out)
-    support.fc().c_fold -= 1
+    support.fc_at(psession()).c_fold -= 1
     let landed int = token.ctx().pos
-    support.session().ast_capture = saved_capture
+    support.session_at(psession()).ast_capture = saved_capture
     token.ctx().pos = saved_pos
     if (status != 0) { return -1 }
     if (landed != after) {
-        return errors.err_lc(token.ctx().tokens[first].line,
+        return errors.err_lc_at(psession(), token.ctx().tokens[first].line,
             token.ctx().tokens[first].col, "表达式 token 范围不匹配")
     }
     return 0
 }
 
 pub fn iface_load(path *char, bind_off int, bind_len int) int {
-    if (support.read_source(path) != 0) {
+    if (support.read_source_at(psession(), path) != 0) {
         return -1
     }
     let sfx_off int = -1
@@ -112,38 +125,38 @@ pub fn iface_load(path *char, bind_off int, bind_len int) int {
     // 正文按 yh 源码登记：pass1 + pass2a（折叠常量；c_iface_load 抑制发射）
     token.ctx().count = 0
     token.ctx().pos = 0
-    support.session().compile = 1
-    support.session().pass = 1
-    support.session().iface_load = 1
+    support.session_at(psession()).compile = 1
+    support.session_at(psession()).pass = 1
+    support.session_at(psession()).iface_load = 1
     let sym_base int = table.ms().sym_n
     let tname_base int = table.ms().name_n
-    if (lex.lex_all() != 0) {
-        support.session().iface_load = 0
+    if (lex.lex_all_at(psession()) != 0) {
+        support.session_at(psession()).iface_load = 0
         return -1
     }
     if (mod_parse_head() != 0) {
-        support.session().iface_load = 0
+        support.session_at(psession()).iface_load = 0
         return -1
     }
     if (parse_source() != 0) {
-        support.session().iface_load = 0
+        support.session_at(psession()).iface_load = 0
         return -1
     }
-    if (errors.diag().errors > 0) {
-        support.session().iface_load = 0
+    if (errors.diag_at(psession()).errors > 0) {
+        support.session_at(psession()).iface_load = 0
         return -1
     }
     token.ctx().pos = 0
-    support.session().pass = 2
+    support.session_at(psession()).pass = 2
     if (parse_source_globals() != 0) {
-        support.session().iface_load = 0
+        support.session_at(psession()).iface_load = 0
         return -1
     }
-    if (errors.diag().errors > 0) {
-        support.session().iface_load = 0
+    if (errors.diag_at(psession()).errors > 0) {
+        support.session_at(psession()).iface_load = 0
         return -1
     }
-    support.session().iface_load = 0
+    support.session_at(psession()).iface_load = 0
     // ns 登记 + 名字改写（短名 → 短名+后缀；类型名同样改写避免冲突）
     let si int = sym_base
     for si < table.ms().sym_n {
@@ -198,48 +211,48 @@ pub fn iface_ct_load(path *char, mi int) int {
     }
     path_buf[path_n] = 0
     let stable_path *char = support.arr_cstr(&path_buf[0])
-    let old_compile int = support.session().compile
-    let old_pass int = support.session().pass
-    let old_iface int = support.session().iface_load
+    let old_compile int = support.session_at(psession()).compile
+    let old_pass int = support.session_at(psession()).pass
+    let old_iface int = support.session_at(psession()).iface_load
     let old_indexed int = ast.store().file_indexed
-    let old_file int = support.session().active_file
+    let old_file int = support.session_at(psession()).active_file
     let old_decl int = ast.store().file_decl_i
-    let old_ct_iface int = support.session().ct_iface_mode
-    let old_data_count int = support.data_label()
-    if (mi < 0 || mi >= proj.fs().mod_n || support.read_source(stable_path) != 0
+    let old_ct_iface int = support.session_at(psession()).ct_iface_mode
+    let old_data_count int = support.data_label_at(psession())
+    if (mi < 0 || mi >= proj.fs().mod_n || support.read_source_at(psession(), stable_path) != 0
         || iface_ct_header_valid(stable_path, mi) != 0) { return -1 }
     token.ctx().count = 0
     token.ctx().pos = 0
-    support.session().compile = 1
-    support.session().pass = 1
-    support.session().iface_load = 0
+    support.session_at(psession()).compile = 1
+    support.session_at(psession()).pass = 1
+    support.session_at(psession()).iface_load = 0
     ast.store().file_indexed = 0
-    support.session().active_file = 0
+    support.session_at(psession()).active_file = 0
     ast.store().file_decl_i = 0
-    support.session().ct_iface_mode = 1
-    if (lex.lex_all() != 0 || parse_source() != 0
-        || errors.diag().errors > 0) {
-        support.session().ct_iface_mode = old_ct_iface
+    support.session_at(psession()).ct_iface_mode = 1
+    if (lex.lex_all_at(psession()) != 0 || parse_source() != 0
+        || errors.diag_at(psession()).errors > 0) {
+        support.session_at(psession()).ct_iface_mode = old_ct_iface
         return -1
     }
-    support.session().pass = 2
+    support.session_at(psession()).pass = 2
     token.ctx().pos = 0
     // .s.ct 中的隐藏常量先折叠并就绪；c_iface_load 仅抑制数据段发射，
     // 随后恢复为普通前端状态以捕获 CT 函数正文。
-    support.session().iface_load = 1
-    if (parse_source_globals() != 0 || errors.diag().errors > 0) {
-        support.session().iface_load = old_iface
-        support.session().ct_iface_mode = old_ct_iface
-        support.data_label_set(old_data_count)
+    support.session_at(psession()).iface_load = 1
+    if (parse_source_globals() != 0 || errors.diag_at(psession()).errors > 0) {
+        support.session_at(psession()).iface_load = old_iface
+        support.session_at(psession()).ct_iface_mode = old_ct_iface
+        support.data_label_set_at(psession(), old_data_count)
         return -1
     }
-    support.session().iface_load = old_iface
+    support.session_at(psession()).iface_load = old_iface
     // 闭包常量只供 typed 正文解析；字符串字面量不属于消费者运行期数据。
-    support.data_label_set(old_data_count)
+    support.data_label_set_at(psession(), old_data_count)
     // 全局 pass 已扫描至 EOF；函数 pass 必须从文件头重新遍历。
     token.ctx().pos = 0
-    if (parse_source_ct_fns() != 0 || errors.diag().errors > 0) {
-        support.session().ct_iface_mode = old_ct_iface
+    if (parse_source_ct_fns() != 0 || errors.diag_at(psession()).errors > 0) {
+        support.session_at(psession()).ct_iface_mode = old_ct_iface
         return -1
     }
     let ns int = 0
@@ -250,13 +263,13 @@ pub fn iface_ct_load(path *char, mi int) int {
             let hidden_off int = -1
             let hidden_len int = 0
             if (iface_ct_export_name(mi, ns, &hidden_off, &hidden_len) != 0) {
-                support.session().ct_iface_mode = old_ct_iface
+                support.session_at(psession()).ct_iface_mode = old_ct_iface
                 return -1
             }
             let body_sym int = table.sym_lookup_off(hidden_off, hidden_len)
             if (check.sem_ct_body_ready(body_sym,
                     table.ms().syms[public_sym].type_id) != 0) {
-                support.session().ct_iface_mode = old_ct_iface
+                support.session_at(psession()).ct_iface_mode = old_ct_iface
                 return errors.fail_path("公开 CT 函数与 .s.ct 正文签名不匹配: ",
                     stable_path)
             }
@@ -270,20 +283,20 @@ pub fn iface_ct_load(path *char, mi int) int {
     ast.ast_type_reset()
     ast.ast_decl_reset()
     ast.ast_function_reset()
-    support.session().compile = old_compile
-    support.session().pass = old_pass
-    support.session().iface_load = old_iface
+    support.session_at(psession()).compile = old_compile
+    support.session_at(psession()).pass = old_pass
+    support.session_at(psession()).iface_load = old_iface
     ast.store().file_indexed = old_indexed
-    support.session().active_file = old_file
+    support.session_at(psession()).active_file = old_file
     ast.store().file_decl_i = old_decl
-    support.session().ct_iface_mode = old_ct_iface
+    support.session_at(psession()).ct_iface_mode = old_ct_iface
     return 0
 }
 
 // parse_source_ct_layout_register：先登记当前文件全部请求，使跨文件依赖边有稳定目标。
 pub fn parse_source_ct_layout_register() int {
     if (check.ct_layout_request_count() == 0) { return 0 }
-    if (check.ct_layout_register_rows(support.session().active_file) != 0) { return -1 }
+    if (check.ct_layout_register_rows(support.session_at(psession()).active_file) != 0) { return -1 }
     if (ast.store().file_indexed != 0) {
         let i int = 0
         for i < ast.store().file_decl_n {
@@ -314,11 +327,11 @@ pub fn parse_source_ct_layout_register() int {
 pub fn parse_source_ct_layout_consts() int {
     if (check.ct_layout_request_count() == 0) { return 0 }
     let saved_pos int = token.ctx().pos
-    let saved_capture int = support.session().ast_capture
-    support.session().ast_capture = 0
+    let saved_capture int = support.session_at(psession()).ast_capture
+    support.session_at(psession()).ast_capture = 0
     if (ast.store().file_indexed != 0) {
         let status int = parse_indexed_decls(4)
-        support.session().ast_capture = saved_capture
+        support.session_at(psession()).ast_capture = saved_capture
         token.ctx().pos = saved_pos
         return status
     }
@@ -329,17 +342,17 @@ pub fn parse_source_ct_layout_consts() int {
         if (p_top_decl_kind() == token.TK_CONST
             && p_decl_ct_layout_eval_runnable(first) != 0) {
             if (parse_top_decl() != 0) {
-                support.session().ast_capture = saved_capture
+                support.session_at(psession()).ast_capture = saved_capture
                 token.ctx().pos = saved_pos
                 return -1
             }
         } else if (skip_top_decl() != 0) {
-            support.session().ast_capture = saved_capture
+            support.session_at(psession()).ast_capture = saved_capture
             token.ctx().pos = saved_pos
             return -1
         }
     }
-    support.session().ast_capture = saved_capture
+    support.session_at(psession()).ast_capture = saved_capture
     token.ctx().pos = saved_pos
     return 0
 }
@@ -348,19 +361,19 @@ pub fn parse_source_ct_layout_consts() int {
 pub fn parse_source_ct_layout_exprs() int {
     if (check.ct_layout_expr_pending_count() == 0) { return 0 }
     let saved_pos int = token.ctx().pos
-    let saved_capture int = support.session().ast_capture
-    support.session().ast_capture = 0
+    let saved_capture int = support.session_at(psession()).ast_capture
+    support.session_at(psession()).ast_capture = 0
     let row int = 0
     for row < check.ct_layout_request_count() {
         let first int = 0
         let after int = 0
-        if (check.ct_layout_row_span(row, support.session().active_file,
+        if (check.ct_layout_row_span(row, support.session_at(psession()).active_file,
                 &first, &after) == 0) {
             row += 1
             continue
         }
         if (first < 0 || after <= first || after > token.ctx().count) {
-            support.session().ast_capture = saved_capture
+            support.session_at(psession()).ast_capture = saved_capture
             token.ctx().pos = saved_pos
             return errors.fail("内部错误：数组长度表达式 token 范围无效")
         }
@@ -368,25 +381,25 @@ pub fn parse_source_ct_layout_exprs() int {
             let result support.Res
             let status int = eval_token_range(first, after, &result)
             if (status != 0) {
-                support.session().ast_capture = saved_capture
+                support.session_at(psession()).ast_capture = saved_capture
                 token.ctx().pos = saved_pos
                 return -1
             }
             if (result.is_const == 0 || result.layout_type_id >= 0) {
-                support.session().ast_capture = saved_capture
+                support.session_at(psession()).ast_capture = saved_capture
                 token.ctx().pos = saved_pos
-                return errors.err_lc(token.ctx().tokens[first].line,
+                return errors.err_lc_at(psession(), token.ctx().tokens[first].line,
                     token.ctx().tokens[first].col, "数组长度必须是编译期常量")
             }
             if (check.ct_layout_set_length(row, result.ival) != 0) {
-                support.session().ast_capture = saved_capture
+                support.session_at(psession()).ast_capture = saved_capture
                 token.ctx().pos = saved_pos
                 return -1
             }
         }
         row += 1
     }
-    support.session().ast_capture = saved_capture
+    support.session_at(psession()).ast_capture = saved_capture
     token.ctx().pos = saved_pos
     return 0
 }
@@ -396,8 +409,8 @@ pub fn parse_source_ct_layout_exprs() int {
 pub fn ct_enum_pending_run() int {
     if (state().enum_pending.n == 0) { return 0 }
     let saved_pos int = token.ctx().pos
-    let saved_capture int = support.session().ast_capture
-    support.session().ast_capture = 0
+    let saved_capture int = support.session_at(psession()).ast_capture
+    support.session_at(psession()).ast_capture = 0
     let i int = 0
     for i < state().enum_pending.n {
         let sym int = state().enum_pending.sym[i]
@@ -412,21 +425,21 @@ pub fn ct_enum_pending_run() int {
             let first int = state().enum_pending.first[i]
             let after int = state().enum_pending.after[i]
             if (after <= first || after > token.ctx().count) {
-                support.session().ast_capture = saved_capture
+                support.session_at(psession()).ast_capture = saved_capture
                 token.ctx().pos = saved_pos
                 return errors.fail("内部错误：延迟枚举判别值 token 范围无效")
             }
             let result support.Res
             let status int = eval_token_range(first, after, &result)
             if (status != 0) {
-                support.session().ast_capture = saved_capture
+                support.session_at(psession()).ast_capture = saved_capture
                 token.ctx().pos = saved_pos
                 return -1
             }
             if (result.is_const == 0) {
-                support.session().ast_capture = saved_capture
+                support.session_at(psession()).ast_capture = saved_capture
                 token.ctx().pos = saved_pos
-                return errors.err_lc(token.ctx().tokens[first].line, token.ctx().tokens[first].col,
+                return errors.err_lc_at(psession(), token.ctx().tokens[first].line, token.ctx().tokens[first].col,
                     "枚举判别值必须是编译期常量")
             }
             val = result.ival
@@ -437,7 +450,7 @@ pub fn ct_enum_pending_run() int {
         table.em_update_value(table.ms().syms[sym].name_off, val)
         i += 1
     }
-    support.session().ast_capture = saved_capture
+    support.session_at(psession()).ast_capture = saved_capture
     token.ctx().pos = saved_pos
     return 0
 }
@@ -457,7 +470,7 @@ pub fn parse_source() int {
         let kind int = p_top_decl_kind()
         let mapped int = 0
         if (kind == token.TK_FN && p_decl_is_comptime(first) != 0
-            && support.session().ct_iface_mode != 0) {
+            && support.session_at(psession()).ct_iface_mode != 0) {
             if (check.iface_ct_origin_begin(first) != 0) { return -1 }
             mapped = 1
         }
@@ -560,7 +573,7 @@ pub fn parse_indexed_decls(mode int) int {
             if (mode == 2 && node.kind == token.TK_FN
                 && p_decl_is_comptime(node.start) == 0
                 && check.checked_check_cache_active() != 0) {
-                let decl_row int = check.checked_pdecl_decl_row(support.session().active_file, i)
+                let decl_row int = check.checked_pdecl_decl_row(support.session_at(psession()).active_file, i)
                 let key [ir.IR_FUNCTION_CACHE_KEY_SIZE]u8
                 if (decl_row >= 0
                     && check.checked_gen_function_key(decl_row, &key[0]) == 0) {
@@ -584,15 +597,15 @@ pub fn parse_indexed_decls(mode int) int {
                 }
             }
             if (mode == 3) {
-                support.fc().c_ct_prepare_active = 1
-                support.fc().c_ct_prepare_first = node.start
+                support.fc_at(psession()).c_ct_prepare_active = 1
+                support.fc_at(psession()).c_ct_prepare_first = node.start
             }
             if (parse_top_decl() != 0) {
-                support.fc().c_ct_prepare_active = 0
+                support.fc_at(psession()).c_ct_prepare_active = 0
                 ast.store().file_decl_i = -1
                 return -1
             }
-            support.fc().c_ct_prepare_active = 0
+            support.fc_at(psession()).c_ct_prepare_active = 0
             if (token.ctx().pos > node.end) {
                 // test 的 parse_block 会消费块后的隐式终结符，而 PDecl.end
                 // 停在该终结符上；只允许这一格的隐式终结符，显式分号仍报错。
@@ -605,7 +618,7 @@ pub fn parse_indexed_decls(mode int) int {
                     token.ctx().pos = node.end
                 } else {
                     ast.store().file_decl_i = -1
-                    return errors.err_lc(node.line, node.col, "内部错误：解析越过顶层声明范围")
+                    return errors.err_lc_at(psession(), node.line, node.col, "内部错误：解析越过顶层声明范围")
                 }
             }
         }
@@ -613,7 +626,7 @@ pub fn parse_indexed_decls(mode int) int {
         i += 1
     }
     ast.store().file_decl_i = -1
-    support.fc().c_decl_pub = 0
+    support.fc_at(psession()).c_decl_pub = 0
     token.ctx().pos = token.ctx().count - 1
     return 0
 }
@@ -676,93 +689,93 @@ pub fn parse_source_fns() int {
 
 // parse_source_ct_fns：pass2a 前只解析、类型检查并捕获编译期函数正文。
 pub fn parse_source_ct_fns() int {
-    let saved_flags int = support.fc().c_fn_flags
+    let saved_flags int = support.fc_at(psession()).c_fn_flags
     if (ast.store().file_indexed != 0) {
         let indexed_status int = parse_indexed_decls(3)
-        support.fc().c_fn_flags = saved_flags
+        support.fc_at(psession()).c_fn_flags = saved_flags
         return indexed_status
     }
-    let saved_file int = support.session().active_file
+    let saved_file int = support.session_at(psession()).active_file
     let saved_decl int = ast.store().file_decl_i
-    support.session().active_file = 0
+    support.session_at(psession()).active_file = 0
     ast.store().file_decl_i = 0
     mod_skip_head()
     for p_cur() != token.TOK_EOF {
         let first int = token.ctx().pos
         let kind int = p_top_decl_kind()
         if (kind == token.TK_FN && p_decl_is_comptime(first) != 0) {
-            if (support.session().ct_iface_mode != 0
+            if (support.session_at(psession()).ct_iface_mode != 0
                 && check.iface_ct_origin_begin(first) != 0) {
-                support.session().active_file = saved_file
+                support.session_at(psession()).active_file = saved_file
                 ast.store().file_decl_i = saved_decl
-                support.fc().c_fn_flags = saved_flags
+                support.fc_at(psession()).c_fn_flags = saved_flags
                 return -1
             }
-            support.fc().c_ct_prepare_active = 1
-            support.fc().c_ct_prepare_first = first
+            support.fc_at(psession()).c_ct_prepare_active = 1
+            support.fc_at(psession()).c_ct_prepare_first = first
             if (parse_top_decl() != 0) {
-                support.fc().c_ct_prepare_active = 0
-                if (support.session().ct_iface_mode != 0) { check.iface_ct_origin_end() }
-                support.session().active_file = saved_file
+                support.fc_at(psession()).c_ct_prepare_active = 0
+                if (support.session_at(psession()).ct_iface_mode != 0) { check.iface_ct_origin_end() }
+                support.session_at(psession()).active_file = saved_file
                 ast.store().file_decl_i = saved_decl
-                support.fc().c_fn_flags = saved_flags
+                support.fc_at(psession()).c_fn_flags = saved_flags
                 return -1
             }
-            support.fc().c_ct_prepare_active = 0
-            if (support.session().ct_iface_mode != 0) { check.iface_ct_origin_end() }
+            support.fc_at(psession()).c_ct_prepare_active = 0
+            if (support.session_at(psession()).ct_iface_mode != 0) { check.iface_ct_origin_end() }
         } else if (skip_top_decl() != 0) {
-            support.session().active_file = saved_file
+            support.session_at(psession()).active_file = saved_file
             ast.store().file_decl_i = saved_decl
-            support.fc().c_fn_flags = saved_flags
+            support.fc_at(psession()).c_fn_flags = saved_flags
             return -1
         }
     }
-    support.session().active_file = saved_file
+    support.session_at(psession()).active_file = saved_file
     ast.store().file_decl_i = saved_decl
-    support.fc().c_fn_flags = saved_flags
+    support.fc_at(psession()).c_fn_flags = saved_flags
     return 0
 }
 
 // parse_top_decl：消费可选的单组属性、pub 与一条顶层声明，并清理属性状态。
 fn parse_top_decl() int {
     let attr_pos int = token.ctx().pos
-    support.fc().c_decl_pub = 0
-    support.fc().c_decl_attrs = 0
-    if (p_cur() == token.TK_AT && parse_attr_list(&support.fc().c_decl_attrs) != 0) {
-        support.fc().c_decl_attrs = 0
+    support.fc_at(psession()).c_decl_pub = 0
+    support.fc_at(psession()).c_decl_attrs = 0
+    if (p_cur() == token.TK_AT && parse_attr_list(&support.fc_at(psession()).c_decl_attrs) != 0) {
+        support.fc_at(psession()).c_decl_attrs = 0
         return -1
     }
     if (p_cur() == token.TK_PUB) {
-        support.fc().c_decl_pub = 1
+        support.fc_at(psession()).c_decl_pub = 1
         p_adv()
     }
     let kind int = p_cur()
-    if ((support.fc().c_decl_attrs & token.ATTR_COMPTIME) != 0
-        && (kind != token.TK_FN || support.fc().c_decl_attrs != token.ATTR_COMPTIME)) {
+    if ((support.fc_at(psession()).c_decl_attrs & token.ATTR_COMPTIME) != 0
+        && (kind != token.TK_FN || support.fc_at(psession()).c_decl_attrs != token.ATTR_COMPTIME)) {
         token.ctx().pos = attr_pos
-        support.fc().c_decl_pub = 0
-        support.fc().c_decl_attrs = 0
+        support.fc_at(psession()).c_decl_pub = 0
+        support.fc_at(psession()).c_decl_attrs = 0
         return token.err_tok("comptime 仅支持单独修饰 fn")
     }
-    if (support.fc().c_decl_attrs != 0) {
+    if (support.fc_at(psession()).c_decl_attrs != 0) {
         if (kind == token.TK_STRUCT || kind == token.TK_UNION || kind == token.TK_ENUM) {
-            if ((support.fc().c_decl_attrs & (token.ATTR_INLINE | token.ATTR_NORETURN)) != 0) {
+            if ((support.fc_at(psession()).c_decl_attrs & (token.ATTR_INLINE | token.ATTR_NORETURN)) != 0) {
                 token.ctx().pos = attr_pos
-                support.fc().c_decl_pub = 0
-                support.fc().c_decl_attrs = 0
+                support.fc_at(psession()).c_decl_pub = 0
+                support.fc_at(psession()).c_decl_attrs = 0
                 return token.err_tok("inline/noreturn 只能修饰函数")
             }
         } else if (kind != token.TK_FN) {
             token.ctx().pos = attr_pos
-            support.fc().c_decl_pub = 0
-            support.fc().c_decl_attrs = 0
+            support.fc_at(psession()).c_decl_pub = 0
+            support.fc_at(psession()).c_decl_attrs = 0
             return token.err_tok("属性只适用于 fn/struct/union/enum，不适用于此声明")
         }
     }
     let result int = parse_top_decl_body()
     if (result == 0) { p_take_block_end() }
-    support.fc().c_decl_pub = 0
-    support.fc().c_decl_attrs = 0
+    support.fc_at(psession()).c_decl_pub = 0
+    support.fc_at(psession()).c_decl_attrs = 0
     return result
 }
 
@@ -772,34 +785,34 @@ fn parse_top_decl() int {
 // 与提供方 parse_global_comptime_aggregate 同一路径）。
 pub fn pub_agg_deferred_run() int {
     let i int = 0
-    for i < support.fc().c_pub_agg_dep_n {
-        let item support.PubAggDeferred = support.fc().c_pub_agg_dep[i]
+    for i < support.fc_at(psession()).c_pub_agg_dep_n {
+        let item support.PubAggDeferred = support.fc_at(psession()).c_pub_agg_dep[i]
         if (item.sym < 0) { i += 1; continue }
         if (item.first < 0 || item.sym >= table.ms().sym_n
             || item.path_off <= 0 || item.path_len <= 0) {
             return errors.fail("内部错误：pub 聚合常量延迟项无效")
         }
-        let path *char = (support.pool_ctx().data + item.path_off).to_type(*char)
-        if (support.read_source(path) != 0) { return -1 }
+        let path *char = (support.pool_ctx_at(psession()).data + item.path_off).to_type(*char)
+        if (support.read_source_at(psession(), path) != 0) { return -1 }
         token.ctx().count = 0
         token.ctx().pos = 0
-        support.session().iface_load = 1
+        support.session_at(psession()).iface_load = 1
         // 延迟解析只求值、不参与 AST 收集（此刻没有有效的前端文件身份）。
-        let saved_capture int = support.session().ast_capture
-        support.session().ast_capture = 0
-        if (lex.lex_all() != 0) {
-            support.session().ast_capture = saved_capture
-            support.session().iface_load = 0
+        let saved_capture int = support.session_at(psession()).ast_capture
+        support.session_at(psession()).ast_capture = 0
+        if (lex.lex_all_at(psession()) != 0) {
+            support.session_at(psession()).ast_capture = saved_capture
+            support.session_at(psession()).iface_load = 0
             return -1
         }
         token.ctx().pos = item.first
         let tid int = table.ms().syms[item.sym].type_id
         let status int = parse_global_comptime_aggregate(item.sym, tid)
-        support.session().ast_capture = saved_capture
-        support.session().iface_load = 0
+        support.session_at(psession()).ast_capture = saved_capture
+        support.session_at(psession()).iface_load = 0
         if (status != 0) { return -1 }
         table.ms().syms[item.sym].const_ready = 1
-        support.fc().c_pub_agg_dep[i].sym = -1
+        support.fc_at(psession()).c_pub_agg_dep[i].sym = -1
         i += 1
     }
     return 0
@@ -838,7 +851,7 @@ pub fn mod_parse_head() int {
     if (p_expect(token.TK_SEMI, "期望 module 声明结尾 ';'") != 0) {
         return -1
     }
-    let off int = support.name_intern(nstart, nlen)
+    let off int = support.name_intern_at(psession(), nstart, nlen)
     if (off < 0) {
         return -1
     }
@@ -887,7 +900,7 @@ pub fn mod_parse_head() int {
         }
         // 同绑定名重复检查（不同查找名的同别名也冲突）
         if (mod_import_find(astart, alen) >= 0) {
-            return errors.err_lc(iline, icol, "重复的导入绑定名（同模块不同来源请用 as 区分）")
+            return errors.err_lc_at(psession(), iline, icol, "重复的导入绑定名（同模块不同来源请用 as 区分）")
         }
         if (mod_import_push(tstart, tlen, astart, alen, kstart, klen,
             pstart, plen, iline, icol) != 0) {

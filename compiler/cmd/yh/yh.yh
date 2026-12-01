@@ -3,6 +3,8 @@ import errors
 import support
 import build
 import proj
+import parse
+import check
 
 
 fn init(){
@@ -14,15 +16,23 @@ fn init(){
 
 fn main(argc int, argv **char, envp **char) int {
 
+    // S1：显式 Session 根由 main 栈持有；support/errors 兼容期从根指针取。
+    let session errors.SessionRoot
+    errors.session_bind(&session)
+    build.mb_bind_session(&session)
+    proj.bind_session(&session)
+    parse.bind_session(&session)
+    check.bind_session(&session)
+
     // 初始化
     init()
     
     let rargc int = argc
     let rargv **char = argv
-    argv_utf8_rebuild(&rargc, &rargv)
+    argv_utf8_rebuild(&rargc, &rargv, &session)
     // 编译会话前奏：恢复 GenState、初始化项目模型、绑定目标/配置、
     // 记录自身路径与操作系统环境向量（见 common.yh cmd_session_init）。
-    cmd_session_init(rargv[0], envp)
+    cmd_session_init(rargv[0], envp, &session)
 
     // 内部子进程协议：`--emit-module <mod> <prov> <root> -o <dir> [...]`（豁免 cli）。
     // 上界 23（= 去掉程序名后的 22 项）：可选参数最多 --iface-suffix、--ir-key、
@@ -30,7 +40,7 @@ fn main(argc int, argv **char, envp **char) int {
     // 5 个开关）；Windows 无 fork 的模块子进程会把这些全带上，旧的 13 会误判。
     if (rargc >= 7 && rargc <= 23 && support.cstr_eq(rargv[1], "--emit-module") != 0
         && support.cstr_eq(rargv[5], "-o") != 0) {
-        return api_emit_module(rargv + 1, rargc - 1)
+        return api_emit_module(rargv + 1, rargc - 1, &session)
     }
     // 内部子进程协议：`--lld-link <响应文件>`（Windows 无 fork 的 COFF 链接
     // worker；响应文件每行一个 argv，由 link/windows_link.yh 写出）。
@@ -100,26 +110,26 @@ fn main(argc int, argv **char, envp **char) int {
         proj.cfg().emit_asm = 1
     }
     if (req.legacy_system != 0) {
-            support.session().legacy_system = 1
+            support.session_at(&session).legacy_system = 1
     }
 
     // —— 按命令分派（一命令一文件；req 生命周期归 driver，统一释放）——
     let rc int = 0
     if (req.command == CLI_FILE) {
-        rc = api_single_file_request(&req)
+        rc = api_single_file_request(&req, &session)
     } else if (req.command == CLI_CHECK && req.has_src != 0
         && is_yh_source(req.src) != 0) {
         // yh check <file.yh>：源文件形态，走单文件检查。
-        rc = api_check_source(req.src)
+        rc = api_check_source(req.src, &session)
     } else if (req.command == CLI_CHECK) {
         // yh check [module]：项目态检查。
-        rc = api_check_project(&req)
+        rc = api_check_project(&req, &session)
     } else if (req.command == CLI_BUILD) {
-        rc = api_build(&req)
+        rc = api_build(&req, &session)
     } else if (req.command == CLI_RUN) {
         rc = api_run(&req)
     } else if (req.command == CLI_TEST) {
-        rc = api_test(&req)
+        rc = api_test(&req, &session)
     } else if (req.command == CLI_CACHE) {
         rc = api_cache(&req)
     } else if (req.command == CLI_INIT) {

@@ -45,11 +45,11 @@ fn tc_buf_path(buf **u8, n *int, cap *int, s *char) int {
 }
 
 // tc_buf_np：向缓冲追加名字池区间。
-fn tc_buf_np(buf **u8, n *int, cap *int, off int, olen int) int {
+fn tc_buf_np(tc *TcState, buf **u8, n *int, cap *int, off int, olen int) int {
     if (support.out_grow(buf, n[0], cap, n[0] + olen) != 0) { return -1 }
     let i int = 0
     for i < olen {
-        buf[0][n[0]] = support.pool_ctx().data[off + i]
+        buf[0][n[0]] = support.pool_ctx_at(tc.session).data[off + i]
         n[0] += 1
         i += 1
     }
@@ -104,15 +104,15 @@ fn tc_out(s *char) void {
 
 // tc_utf8_trim：把长度收缩到最后一个完整 UTF-8 序列之前，避免截断提示里
 // 出现半个多字节字符（消息按字节截断到 59 字节）。
-fn tc_utf8_trim(off int, olen int) int {
+fn tc_utf8_trim(tc *TcState, off int, olen int) int {
     let n int = olen
     for n > 0 {
         let i int = n - 1
-        for i >= 0 && (support.pool_ctx().data[off + i] & 0xC0) == 0x80 {
+        for i >= 0 && (support.pool_ctx_at(tc.session).data[off + i] & 0xC0) == 0x80 {
             i -= 1
         }
         if (i < 0) { return 0 }
-        let lead u8 = support.pool_ctx().data[off + i]
+        let lead u8 = support.pool_ctx_at(tc.session).data[off + i]
         let need int = lead < 0x80 ? 1 : (lead >= 0xF0 ? 4 : (lead >= 0xE0 ? 3 : 2))
         if (i + need <= n) { return n }
         n = i
@@ -183,15 +183,15 @@ fn tc_gen_runner(tc *TcState, pj int, target int, order *int, first int, limit i
     let name [256]u8
     let nn int = tc_runner_mod_name(target, &name[0])
     if (nn <= 0) { return -1 }
-    let noff int = support.tml_intern_str(&name[0], 0, nn)
+    let noff int = support.tml_intern_str_at(tc.session,  &name[0], 0, nn)
     if (noff < 0) { return -1 }
     if (tc_buf_puts(&text, &tn, &cap, "module ") != 0) { return -1 }
-    if (tc_buf_np(&text, &tn, &cap, noff, nn) != 0) { return -1 }
+    if (tc_buf_np(tc, &text, &tn, &cap, noff, nn) != 0) { return -1 }
     // 入口只在被测项目提供 proj 模块时把宿主环境向量交给它（编译器自测）；
     // 普通项目没有 proj，无条件 import 会让生成的入口报「模块不存在」。
     let pjbuf [8]u8
     let pjn int = support.append_str(pjbuf, 0, "proj")
-    let pjoff int = support.tml_intern_str(pjbuf, 0, pjn)
+    let pjoff int = support.tml_intern_str_at(tc.session,  pjbuf, 0, pjn)
     if (pjoff < 0) { return -1 }
     let has_proj int = 0
     if (pj >= 0 && proj.module_in_project(pj, pjoff, pjn) >= 0) {
@@ -200,7 +200,7 @@ fn tc_gen_runner(tc *TcState, pj int, target int, order *int, first int, limit i
     // 被测模块就是 proj 时不能再额外 import 一次（绑定名重复）。
     let target_is_proj int = 0
     if (proj.mod_at(target).name_len == pjn
-        && tc_name_eq(proj.mod_at(target).name_off, pjn, pjoff, pjn) != 0) {
+        && tc_name_eq(tc, proj.mod_at(target).name_off, pjn, pjoff, pjn) != 0) {
         target_is_proj = 1
     }
     if (has_proj != 0 && target_is_proj == 0) {
@@ -208,7 +208,7 @@ fn tc_gen_runner(tc *TcState, pj int, target int, order *int, first int, limit i
     } else {
         if (tc_buf_puts(&text, &tn, &cap, ";\n\nimport ") != 0) { return -1 }
     }
-    if (tc_buf_np(&text, &tn, &cap, proj.mod_at(target).name_off,
+    if (tc_buf_np(tc, &text, &tn, &cap, proj.mod_at(target).name_off,
             proj.mod_at(target).name_len) != 0) { return -1 }
     if (tc_buf_puts(&text, &tn, &cap,
             ";\n\nfn __yh_test_pass() void {\n    let rec [4]u8 = [89, 72, 84, 80]\n    write(3, (&rec[0]).to_type(*void), 4)\n}\n\n") != 0) { return -1 }
@@ -227,7 +227,7 @@ fn tc_gen_runner(tc *TcState, pj int, target int, order *int, first int, limit i
         if (tc_buf_puts(&text, &tn, &cap, "    if (id == ") != 0) { return -1 }
         if (tc_buf_int(&text, &tn, &cap, i) != 0) { return -1 }
         if (tc_buf_puts(&text, &tn, &cap, ") { ") != 0) { return -1 }
-        if (tc_buf_np(&text, &tn, &cap, proj.mod_at(target).name_off,
+        if (tc_buf_np(tc, &text, &tn, &cap, proj.mod_at(target).name_off,
                 proj.mod_at(target).name_len) != 0) { return -1 }
         if (tc_buf_puts(&text, &tn, &cap, ".__yh_test_") != 0) { return -1 }
         if (tc_buf_int(&text, &tn, &cap, tc_file_ordinal(target, c.file)) != 0) { return -1 }
@@ -309,7 +309,7 @@ fn tc_case_start(binary *char, rec_path *char, log_path *char, letter int) int {
 // tc_case_result：读取一个用例的结果记录并判定。
 // code 是退出码；timed_out 非零表示父进程已按超时终止。返回 0 通过、1 失败、
 // 2 跳过、3 崩溃/记录损坏、4 超时。
-fn tc_case_result(rec_path *char, code int, timed_out int,
+fn tc_case_result(tc *TcState, rec_path *char, code int, timed_out int,
     rec_line *int, rec_col *int, rec_msg_off *int, rec_msg_len *int,
     truncated *int) int {
     rec_line[0] = -1
@@ -347,7 +347,7 @@ fn tc_case_result(rec_path *char, code int, timed_out int,
                 k += 1
             }
             if (mlen > 0) {
-                let moff int = support.tml_intern_str(&rec[0], 12, mlen)
+                let moff int = support.tml_intern_str_at(tc.session,  &rec[0], 12, mlen)
                 if (moff >= 0) {
                     rec_msg_off[0] = moff
                     rec_msg_len[0] = mlen
@@ -390,7 +390,7 @@ fn tc_test_key(tc *TcState, count int) u64 {
 }
 
 // tc_jobs：并行度（YH_TEST_JOBS，缺省 4，限制 1..8）。
-fn tc_jobs() int {
+fn tc_jobs(tc *TcState) int {
     let off int = -1
     let olen int = 0
     if (proj.env_fetch("YH_TEST_JOBS", &off, &olen) != 0 || olen <= 0) {
@@ -399,7 +399,7 @@ fn tc_jobs() int {
     let value int = 0
     let i int = 0
     for i < olen {
-        let b u8 = support.pool_ctx().data[off + i]
+        let b u8 = support.pool_ctx_at(tc.session).data[off + i]
         if (b < '0' || b > '9') { return 4 }
         value = value * 10 + (b.to_type(int) - 48)
         if (value > 8) { return 8 }
@@ -467,8 +467,8 @@ fn tc_report_case(tc *TcState, c TCase, outcome int, rec_line int, rec_col int,
         if (rec_msg_len > 0) {
             tc_out("\n  断言消息: ")
             let show int = truncated != 0 ?
-                tc_utf8_trim(rec_msg_off, rec_msg_len) : rec_msg_len
-            support.write_all(1, support.pool_ctx().data + rec_msg_off, show)
+                tc_utf8_trim(tc, rec_msg_off, rec_msg_len) : rec_msg_len
+            support.write_all(1, support.pool_ctx_at(tc.session).data + rec_msg_off, show)
             if (truncated != 0) { tc_out("…（消息已截断）") }
         } else if (truncated != 0) {
             tc_out("\n  断言消息: …（消息已截断）")
@@ -502,7 +502,7 @@ fn tc_build_and_run(tc *TcState, pj int, target int, order *int, first int, limi
     let build_len int = 0
     let build_off int = proj.build_dir(root_off, root_len, &build_len)
     if (build_off < 0) { return -1 }
-    if (build.mb_build_modules(proj.pool_str(build_off), count,
+    if (build.mb_test_build_modules(proj.pool_str(build_off), count,
         root_off, root_len, build_off, build_len) != 0) {
         return -1
     }
@@ -536,7 +536,7 @@ fn tc_build_and_run(tc *TcState, pj int, target int, order *int, first int, limi
     }
     // 并行执行：每批最多 jobs 个用例同时运行，逐例独立记录/日志/超时；
     // 批内结果仍按原顺序打印，因此输出顺序与 `--list` 一致。
-    let jobs int = tc_jobs()
+    let jobs int = tc_jobs(tc)
     let pids *int = support.alloc((jobs * sizeof(int)).to_type(u64)).to_type(*int)
     let starts *u64 = support.alloc((jobs * 8).to_type(u64)).to_type(*u64)
     let codes *int = support.alloc((jobs * sizeof(int)).to_type(u64)).to_type(*int)
@@ -604,7 +604,7 @@ fn tc_build_and_run(tc *TcState, pj int, target int, order *int, first int, limi
             tc_case_paths(tc, support.arr_cstr(&bin[0]), support.arr_cstr(&log_dir[0]),
                 proj.mod_at(target).name_off, proj.mod_at(target).name_len, idx,
                 &recb[0], &logb[0])
-            let outcome int = tc_case_result(support.arr_cstr(&recb[0]),
+            let outcome int = tc_case_result(tc, support.arr_cstr(&recb[0]),
                 codes[j], timeouts[j], &rlines[j], &rcols[j], &moffs[j],
                 &mlens[j], &truncs[j])
             tc_report_case(tc, tc.cases[order[first + idx]], outcome, rlines[j],

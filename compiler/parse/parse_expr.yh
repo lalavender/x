@@ -62,7 +62,7 @@ fn parse_expr(res *support.Res) int {
 // 位置取诊断调用登记的 token（parse_comptime_diag_call 写 fc().c_ct_diag_first），
 // 未登记才退回游标——绝不落在调用的右括号上。
 fn p_err_ct_diag_stmt() int {
-    let first int = support.fc().c_ct_diag_first
+    let first int = support.fc_at(psession()).c_ct_diag_first
     if (first >= 0 && first < token.ctx().count) {
         return token.err_at(first, "编译期诊断只能作为独立语句")
     }
@@ -73,14 +73,14 @@ fn parse_expr_inner(res *support.Res) int {
     if (p_cur() == token.TK_DOLLAR && p_peek(1) == token.TK_IF) {
         // 与三元同等的 capture 语义：子表达式以 depth>0 解析（不会误挂语句
         // 表达式边），CTIF 节点本身在最外层 depth==0 时挂载。
-        if (support.session().ast_capture == 0) {
+        if (support.session_at(psession()).ast_capture == 0) {
             return parse_ct_if_expr(res)
         }
         ast.ast_expr_depth_add(1)
         let r int = parse_ct_if_expr(res)
         ast.ast_expr_depth_add(-1)
-        if (r == 0 && support.session().compile != 0 && res.ct_diag != 0
-            && support.fc().c_ct_diag_stmt == 0) {
+        if (r == 0 && support.session_at(psession()).compile != 0 && res.ct_diag != 0
+            && support.fc_at(psession()).c_ct_diag_stmt == 0) {
             return p_err_ct_diag_stmt()
         }
         if (r == 0 && res.ct_diag == 0 && ast.ast_expr_depth_now() == 0
@@ -89,10 +89,10 @@ fn parse_expr_inner(res *support.Res) int {
         }
         return r
     }
-    if (support.session().ast_capture == 0) {
+    if (support.session_at(psession()).ast_capture == 0) {
         let r int = parse_ternary(res)
-        if (r == 0 && support.session().compile != 0 && res.ct_diag != 0
-            && support.fc().c_ct_diag_stmt == 0) {
+        if (r == 0 && support.session_at(psession()).compile != 0 && res.ct_diag != 0
+            && support.fc_at(psession()).c_ct_diag_stmt == 0) {
             return p_err_ct_diag_stmt()
         }
         return r
@@ -100,8 +100,8 @@ fn parse_expr_inner(res *support.Res) int {
     ast.ast_expr_depth_add(1)
     let r int = parse_ternary(res)
     ast.ast_expr_depth_add(-1)
-    if (r == 0 && support.session().compile != 0 && res.ct_diag != 0
-        && support.fc().c_ct_diag_stmt == 0) {
+    if (r == 0 && support.session_at(psession()).compile != 0 && res.ct_diag != 0
+        && support.fc_at(psession()).c_ct_diag_stmt == 0) {
         return p_err_ct_diag_stmt()
     }
     // S4-4 eval 驱动：parse 在每个表达式边界（顶层与嵌套子表达式）建完节点后就地
@@ -109,20 +109,20 @@ fn parse_expr_inner(res *support.Res) int {
     // 因此每节点只算一次），把结果回填 `Res` 与节点注解；-2/-1 保留 parse 现场值
     //（切换期回退）。折叠上下文/CT 捕获/CT 目标上下文仍由 parse 现场算。
     if (r == 0 && res.ct_diag == 0
-        && support.session().compile != 0 && res.ast_id >= 0
-        && support.fc().c_fold == 0 && support.fc().c_ct_prepare_active == 0
-        && support.fc().c_ct_target_ctx == 0) {
+        && support.session_at(psession()).compile != 0 && res.ast_id >= 0
+        && support.fc_at(psession()).c_fold == 0 && support.fc_at(psession()).c_ct_prepare_active == 0
+        && support.fc_at(psession()).c_ct_target_ctx == 0) {
         let keep_id int = res.ast_id
         // 切换期：eval 只接管 `Res`，不接管 `fc` 现场（`c_res_is_addr` 是语句层
         // 刚用到的可寻址性事实，parse 内联路径已写好，回填后必须保留）。
-        let keep_addr int = support.fc().c_res_is_addr
+        let keep_addr int = support.fc_at(psession()).c_res_is_addr
         let evr support.Res
-        let ev int = check.sem_eval_local(keep_id, support.fc().c_expect_tid, &evr)
+        let ev int = check.sem_eval_local(keep_id, support.fc_at(psession()).c_expect_tid, &evr)
         if (ev < 0) { ev = -2 }   // 切换期回退：eval 报错/未判定时保留 parse 现场算出的 Res
         if (ev == 0) {
             support.res_copy(res, &evr)
             res.ast_id = keep_id
-            support.fc().c_res_is_addr = keep_addr
+            support.fc_at(psession()).c_res_is_addr = keep_addr
         }
     }
     if (r == 0 && res.ct_diag == 0 && ast.ast_expr_depth_now() == 0
@@ -141,7 +141,7 @@ fn parse_expr_inner(res *support.Res) int {
 // 字面量分支可向另一分支类型窄化/加宽（复用 sem_can_assign 的 is_lit
 // 路径，与 `?:` 的赋值语义一致）。
 fn parse_ct_if_expr(res *support.Res) int {
-    let typed int = (support.fc().c_ct_prepare_active != 0 && support.session().ast_capture != 0).to_type(int)
+    let typed int = (support.fc_at(psession()).c_ct_prepare_active != 0 && support.session_at(psession()).ast_capture != 0).to_type(int)
     let first int = token.ctx().pos
     let cond_ast int = -1
     let then_ast int = -1
@@ -150,20 +150,20 @@ fn parse_ct_if_expr(res *support.Res) int {
     p_adv() // 消费 `$` 与 `if`
     if (p_expect(token.TK_LPAREN, "$if 条件必须带括号") != 0) { return -1 }
     let cond support.Res
-    let saved_fold int = support.fc().c_fold
-    let saved_target_ctx int = support.fc().c_ct_target_ctx
-    if (support.session().compile != 0 && typed == 0) {
-        support.fc().c_fold += 1
-        support.fc().c_ct_target_ctx = 1
+    let saved_fold int = support.fc_at(psession()).c_fold
+    let saved_target_ctx int = support.fc_at(psession()).c_ct_target_ctx
+    if (support.session_at(psession()).compile != 0 && typed == 0) {
+        support.fc_at(psession()).c_fold += 1
+        support.fc_at(psession()).c_ct_target_ctx = 1
     }
     let cr int = parse_expr_iso(&cond)
-    if (support.session().compile != 0 && typed == 0) {
-        support.fc().c_fold = saved_fold
-        support.fc().c_ct_target_ctx = saved_target_ctx
+    if (support.session_at(psession()).compile != 0 && typed == 0) {
+        support.fc_at(psession()).c_fold = saved_fold
+        support.fc_at(psession()).c_ct_target_ctx = saved_target_ctx
     }
     if (cr != 0 || p_expect(token.TK_RPAREN, "期望 ')' ") != 0) { return -1 }
     let selected int = -1
-    if (support.session().compile != 0) {
+    if (support.session_at(psession()).compile != 0) {
         if (sem_check_cond(&cond) != 0) { return -1 }
         if (typed == 0) {
             if (cond.is_const == 0) {
@@ -172,19 +172,19 @@ fn parse_ct_if_expr(res *support.Res) int {
             selected = (cond.ival != 0).to_type(int)
         }
     }
-    if (support.session().ast_capture != 0) { cond_ast = cond.ast_id }
+    if (support.session_at(psession()).ast_capture != 0) { cond_ast = cond.ast_id }
     // then 分支：普通路径未选时静默发射但保留语义检查，不捕获 AST。
-    let saved_capture int = support.session().ast_capture
+    let saved_capture int = support.session_at(psession()).ast_capture
     let then support.Res
-    if (typed == 0 && support.session().compile != 0 && selected == 0) {
-        support.session().ast_capture = 0
+    if (typed == 0 && support.session_at(psession()).compile != 0 && selected == 0) {
+        support.session_at(psession()).ast_capture = 0
     }
     if (parse_expr(&then) != 0) {
-        support.session().ast_capture = saved_capture
+        support.session_at(psession()).ast_capture = saved_capture
         return -1
     }
-    support.session().ast_capture = saved_capture
-    if (support.session().ast_capture != 0) { then_ast = then.ast_id }
+    support.session_at(psession()).ast_capture = saved_capture
+    if (support.session_at(psession()).ast_capture != 0) { then_ast = then.ast_id }
     if (p_cur() != token.TK_DOLLAR || p_peek(1) != token.TK_ELSE) {
         return token.err_at(first, "$if 表达式必须写 $else")
     }
@@ -192,20 +192,20 @@ fn parse_ct_if_expr(res *support.Res) int {
     p_adv()
     // else 分支：普通路径选中 then 时静默发射，仍做完整语义检查。
     let els support.Res
-    if (typed == 0 && support.session().compile != 0 && selected == 1) {
-        support.session().ast_capture = 0
+    if (typed == 0 && support.session_at(psession()).compile != 0 && selected == 1) {
+        support.session_at(psession()).ast_capture = 0
     }
     if (parse_expr(&els) != 0) {
-        support.session().ast_capture = saved_capture
+        support.session_at(psession()).ast_capture = saved_capture
         return -1
     }
-    support.session().ast_capture = saved_capture
-    if (support.session().ast_capture != 0) { else_ast = els.ast_id }
+    support.session_at(psession()).ast_capture = saved_capture
+    if (support.session_at(psession()).ast_capture != 0) { else_ast = els.ast_id }
     let merged int = -1
-    if (support.session().compile != 0 && ct_if_merge_type(first, &then, &els, &merged) != 0) {
+    if (support.session_at(psession()).compile != 0 && ct_if_merge_type(first, &then, &els, &merged) != 0) {
         return -1
     }
-    if (support.session().compile != 0) {
+    if (support.session_at(psession()).compile != 0) {
         if (typed == 0) {
             // 普通路径：结果取选中分支的值语义，类型用合流类型。
             let src support.Res
@@ -223,7 +223,7 @@ fn parse_ct_if_expr(res *support.Res) int {
             support.res_reset(res, merged)
         }
     }
-    if (support.session().ast_capture != 0
+    if (support.session_at(psession()).ast_capture != 0
         && ast.ast_expr_finish(res, ast.AST_EXPR_CTIF, token.TK_IF, first,
             cond_ast, then_ast, else_ast) != 0) { return -1 }
     return 0
@@ -257,9 +257,9 @@ fn ct_if_merge_type(first int, then *support.Res, els *support.Res, merged *int)
 // 干净拒绝。数组要求元素个数与长度一致；切片按元素个数建 {len, data}
 // 视图。元素先逐个求值压栈，再逆序弹入临时数组（与类型化变参打包同法）。
 fn parse_array_literal(res *support.Res, first int) int {
-    let tid int = support.fc().c_expect_tid
-    support.fc().c_expect_tid = -1
-    if (support.session().compile == 0) {
+    let tid int = support.fc_at(psession()).c_expect_tid
+    support.fc_at(psession()).c_expect_tid = -1
+    if (support.session_at(psession()).compile == 0) {
         // 语法模式：消费元素；纯语法 AST 模式同时挂 ARRAY 节点（类型未知）。
         let list int = -1
         if (p_cur() != token.TK_RBRACKET) {
@@ -268,7 +268,7 @@ fn parse_array_literal(res *support.Res, first int) int {
                 if (parse_expr_iso(&d) != 0) {
                     return -1
                 }
-                if (support.session().ast_capture != 0
+                if (support.session_at(psession()).ast_capture != 0
                     && ast.ast_expr_args_append(&list, d.ast_id) != 0) {
                     return -1
                 }
@@ -283,7 +283,7 @@ fn parse_array_literal(res *support.Res, first int) int {
         if (p_expect(token.TK_RBRACKET, "期望 ']'") != 0) {
             return -1
         }
-        if (support.session().ast_capture != 0 && support.session().syntax_ast != 0) {
+        if (support.session_at(psession()).ast_capture != 0 && support.session_at(psession()).syntax_ast != 0) {
             let id int = ast.ast_expr_add(ast.AST_EXPR_ARRAY, token.TK_LBRACKET,
                 first, token.ctx().pos, 0, list, -1, -1)
             if (id < 0) { return -1 }
@@ -308,20 +308,20 @@ fn parse_array_literal(res *support.Res, first int) int {
     if (p_cur() != token.TK_RBRACKET) {
         for 1 {
             let e support.Res
-            let save_lv int = support.fc().c_lvalue
-            let save_expect int = support.fc().c_expect_tid
-            support.fc().c_lvalue = 0
-            support.fc().c_expect_tid = elem
+            let save_lv int = support.fc_at(psession()).c_lvalue
+            let save_expect int = support.fc_at(psession()).c_expect_tid
+            support.fc_at(psession()).c_lvalue = 0
+            support.fc_at(psession()).c_expect_tid = elem
             let er int = parse_expr_iso(&e)
-            support.fc().c_lvalue = save_lv
-            support.fc().c_expect_tid = save_expect
+            support.fc_at(psession()).c_lvalue = save_lv
+            support.fc_at(psession()).c_expect_tid = save_expect
             if (er != 0) {
                 return -1
             }
             if (check.sem_can_assign(elem, e.type_id, e.is_lit, e.ival, e.lit_big) != 0) {
                 return -1
             }
-            if (support.session().ast_capture != 0 && ast.ast_expr_args_append(&list, e.ast_id) != 0) {
+            if (support.session_at(psession()).ast_capture != 0 && ast.ast_expr_args_append(&list, e.ast_id) != 0) {
                 return -1
             }
             count += 1
@@ -339,18 +339,18 @@ fn parse_array_literal(res *support.Res, first int) int {
     if (fk == types.TY_ARRAY && count != table.ms().types[tid].len) {
         return token.err_tok("数组字面量元素个数与数组长度不一致")
     }
-    if (support.fc().c_fold != 0) {
+    if (support.fc_at(psession()).c_fold != 0) {
         return token.err_tok("数组/切片字面量不是编译期常量")
     }
     support.res_reset(res, tid)
     res.is_lit = 0
     res.is_const = 0
-    support.fc().c_res_is_addr = 1
-    if (support.session().ast_capture != 0
+    support.fc_at(psession()).c_res_is_addr = 1
+    if (support.session_at(psession()).ast_capture != 0
         && ast.ast_expr_finish(res, ast.AST_EXPR_ARRAY, token.TK_LBRACKET, first, list, -1, -1) != 0) {
         return -1
     }
-    if (support.session().ast_capture != 0
+    if (support.session_at(psession()).ast_capture != 0
         && ast.ast_expr_set_expect(res.ast_id, tid) != 0) { return -1 }
     return 0
 }
@@ -360,7 +360,7 @@ fn parse_expr_iso(res *support.Res) int {
     let save int = ctx().ctx_block
     ctx().ctx_block = 0
     // 记下本表达式的起点：值内核诊断在游标越过表达式后仍可指回构造起点
-    support.fc().c_expr_first = token.ctx().pos
+    support.fc_at(psession()).c_expr_first = token.ctx().pos
     let r int = parse_expr(res)
     ctx().ctx_block = save
     return r
@@ -383,20 +383,20 @@ fn parse_ternary(res *support.Res) int {
     if (p_cur() == token.TK_QUEST) {
         let first int = token.ctx().pos
         let cond_ast int = -1
-        if (support.session().ast_capture != 0) {
+        if (support.session_at(psession()).ast_capture != 0) {
             cond_ast = res.ast_id
             first = ast.ast_expr_start(cond_ast)
         }
         p_adv()
         // 结果语义取自中支（下面 res_copy），跳转标签随旧发射器删除，闸口只剩
         // 两条诊断：折叠上下文不接受三元、嵌套深度上限防止解析递归失控。
-        if (support.fc().c_fold != 0) {
+        if (support.fc_at(psession()).c_fold != 0) {
             return token.err_tok("三元不支持编译期折叠")
         }
-        if (support.fc().tn_depth >= 64) {
+        if (support.fc_at(psession()).tn_depth >= 64) {
             return token.err_tok("三元表达式嵌套超过 64 层")
         }
-        support.fc().tn_depth += 1
+        support.fc_at(psession()).tn_depth += 1
         let mid support.Res
         if (parse_expr(&mid) != 0) {
             return -1
@@ -409,10 +409,10 @@ fn parse_ternary(res *support.Res) int {
             return -1
         }
         let else_ast int = res.ast_id
-        support.fc().tn_depth -= 1
+        support.fc_at(psession()).tn_depth -= 1
         support.res_copy(res, &mid)
-        support.fc().c_res_is_addr = 0
-        if (support.session().ast_capture != 0
+        support.fc_at(psession()).c_res_is_addr = 0
+        if (support.session_at(psession()).ast_capture != 0
             && ast.ast_expr_finish(res, ast.AST_EXPR_TERNARY, token.TK_QUEST,
                 first, cond_ast, mid_ast, else_ast) != 0) {
             return -1

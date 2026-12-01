@@ -17,17 +17,17 @@ import types
 // try_struct_init：试探「IDENT { structInitBody }」成立且其后紧跟 '{'。
 fn try_struct_init() int {
     let save int = token.ctx().pos
-    let save_fold int = support.fc().c_fold
-    let save_fp int = support.fc().c_fp_off
-    let save_capture int = support.session().ast_capture
-    if (support.session().syntax_ast != 0) {
+    let save_fold int = support.fc_at(psession()).c_fold
+    let save_fp int = support.fc_at(psession()).c_fp_off
+    let save_capture int = support.session_at(psession()).ast_capture
+    if (support.session_at(psession()).syntax_ast != 0) {
         // 试探分支不污染纯语法 AST；成功后再完整解析一次。
-        support.session().ast_capture = 0
+        support.session_at(psession()).ast_capture = 0
     }
-    errors.diag().spec += 1
+    errors.diag_at(psession()).spec += 1
     // 试探期只做语法判定：禁发码、禁分配槽（c_fold>0 让语义钩子短路）
-    if (support.session().compile != 0) {
-        support.fc().c_fold += 1
+    if (support.session_at(psession()).compile != 0) {
+        support.fc_at(psession()).c_fold += 1
     }
     let dummy support.Res
     let r int = parse_struct_init_forced(&dummy)
@@ -35,14 +35,14 @@ fn try_struct_init() int {
     if (r == 0 && p_cur() == token.TK_LBRACE) {
         ok = 1
     }
-    if (support.session().compile != 0) {
-        support.fc().c_fold -= 1
+    if (support.session_at(psession()).compile != 0) {
+        support.fc_at(psession()).c_fold -= 1
     }
-    errors.diag().spec -= 1
+    errors.diag_at(psession()).spec -= 1
     token.ctx().pos = save
-    support.fc().c_fold = save_fold
-    support.fc().c_fp_off = save_fp
-    support.session().ast_capture = save_capture
+    support.fc_at(psession()).c_fold = save_fold
+    support.fc_at(psession()).c_fp_off = save_fp
+    support.session_at(psession()).ast_capture = save_capture
     if (ok == 1) {
         return 0
     }
@@ -58,8 +58,8 @@ fn parse_struct_init_forced(res *support.Res) int {
     let nlen int = token.ctx().tokens[token.ctx().pos].len
     p_adv()
     let tid int = 0
-    if (support.session().compile != 0) {
-        if (support.fc().c_fold != 0) {
+    if (support.session_at(psession()).compile != 0) {
+        if (support.fc_at(psession()).c_fold != 0) {
             return token.err_tok("结构体字面量不是编译期常量")
         }
         tid = table.ty_lookup_name(start, nlen)
@@ -81,17 +81,17 @@ fn parse_struct_init_tid(tid int, res *support.Res) int {
     if (p_expect(token.TK_LBRACE, "期望 '{'") != 0) {
         return -1
     }
-    if (support.session().compile != 0) {
+    if (support.session_at(psession()).compile != 0) {
         // 目标类型作为参数在第一层就已知，不再存解析上下文；这里只剩两条诊断：
         // 不透明类型拒绝与嵌套深度上限（探测模式 c_fold>0 时短路，与旧语义一致）。
-        if (support.fc().c_fold == 0) {
+        if (support.fc_at(psession()).c_fold == 0) {
             if (table.ty_is_opaque(tid) != 0) {
                 return token.err_tok("不透明 C 类型不能构造实例")
             }
-            if (support.fc().c_lit_depth >= 32) {
+            if (support.fc_at(psession()).c_lit_depth >= 32) {
                 return token.err_tok("结构体字面量嵌套过深")
             }
-            support.fc().c_lit_depth += 1
+            support.fc_at(psession()).c_lit_depth += 1
         }
     }
     let fields int = -1
@@ -101,12 +101,12 @@ fn parse_struct_init_tid(tid int, res *support.Res) int {
     if (p_expect(token.TK_RBRACE, "期望 '}'") != 0) {
         return -1
     }
-    if (support.session().compile != 0) {
-        if (support.fc().c_fold == 0) { support.fc().c_lit_depth -= 1 }
+    if (support.session_at(psession()).compile != 0) {
+        if (support.fc_at(psession()).c_fold == 0) { support.fc_at(psession()).c_lit_depth -= 1 }
         support.res_reset(res, tid)
     }
-    if (support.session().ast_capture != 0) {
-        if (support.session().syntax_ast != 0) {
+    if (support.session_at(psession()).ast_capture != 0) {
+        if (support.session_at(psession()).syntax_ast != 0) {
             support.res_reset(res, 0)
         }
         let id int = ast.ast_expr_add(ast.AST_EXPR_STRUCT_INIT, token.TK_LBRACE,
@@ -137,14 +137,14 @@ fn parse_struct_init_body(tid int, fields *int) int {
             if (is_member_name(p_cur()) == 0) {
                 return token.err_tok("命名式字面量需要字段名")
             }
-            if (support.session().compile != 0 && support.fc().c_fold == 0) {
+            if (support.session_at(psession()).compile != 0 && support.fc_at(psession()).c_fold == 0) {
                 let fs int = token.ctx().tokens[token.ctx().pos].start
                 let fl int = token.ctx().tokens[token.ctx().pos].len
                 fidx = table.ty_field_lookup(tid, fs, fl)
                 if (fidx < 0) {
                     return token.err_at(token.index_at_offset(fs), "结构体没有该字段")
                 }
-            } else if (support.session().syntax_ast != 0) {
+            } else if (support.session_at(psession()).syntax_ast != 0) {
                 // 纯语法模式：字段名 token 下标编码为负值，check 后置遍历解析。
                 fidx = -2 - token.ctx().pos
             }
@@ -152,46 +152,46 @@ fn parse_struct_init_body(tid int, fields *int) int {
             if (p_expect(token.TK_COLON, "期望 ':'") != 0) {
                 return -1
             }
-            let saved_expect int = support.fc().c_expect_tid
-            if (support.session().compile != 0 && support.fc().c_fold == 0 && fidx >= 0) {
-                support.fc().c_expect_tid = table.ms().fields[fidx].type_id
+            let saved_expect int = support.fc_at(psession()).c_expect_tid
+            if (support.session_at(psession()).compile != 0 && support.fc_at(psession()).c_fold == 0 && fidx >= 0) {
+                support.fc_at(psession()).c_expect_tid = table.ms().fields[fidx].type_id
             }
             if (parse_expr_iso(&fv) != 0) {
-                support.fc().c_expect_tid = saved_expect
+                support.fc_at(psession()).c_expect_tid = saved_expect
                 return -1
             }
-            support.fc().c_expect_tid = saved_expect
+            support.fc_at(psession()).c_expect_tid = saved_expect
         } else {
-            if (support.session().compile != 0 && support.fc().c_fold == 0) {
+            if (support.session_at(psession()).compile != 0 && support.fc_at(psession()).c_fold == 0) {
                 if (fpos >= table.ms().types[tid].len) {
                     return token.err_tok("位置式字面量字段过多")
                 }
                 fidx = table.ms().types[tid].sub + fpos
                 fpos += 1
-            } else if (support.session().syntax_ast != 0) {
+            } else if (support.session_at(psession()).syntax_ast != 0) {
                 fidx = fpos
                 fpos += 1
             }
-            let saved_expect2 int = support.fc().c_expect_tid
-            if (support.session().compile != 0 && support.fc().c_fold == 0 && fidx >= 0) {
-                support.fc().c_expect_tid = table.ms().fields[fidx].type_id
+            let saved_expect2 int = support.fc_at(psession()).c_expect_tid
+            if (support.session_at(psession()).compile != 0 && support.fc_at(psession()).c_fold == 0 && fidx >= 0) {
+                support.fc_at(psession()).c_expect_tid = table.ms().fields[fidx].type_id
             }
             if (parse_expr_iso(&fv) != 0) {
-                support.fc().c_expect_tid = saved_expect2
+                support.fc_at(psession()).c_expect_tid = saved_expect2
                 return -1
             }
-            support.fc().c_expect_tid = saved_expect2
+            support.fc_at(psession()).c_expect_tid = saved_expect2
         }
-        if (support.session().compile != 0 && support.fc().c_fold == 0) {
-            support.fc().c_lit_last_type = fv.type_id
-            support.fc().c_lit_last_lit = fv.is_lit
-            support.fc().c_lit_last_ival = fv.ival
+        if (support.session_at(psession()).compile != 0 && support.fc_at(psession()).c_fold == 0) {
+            support.fc_at(psession()).c_lit_last_type = fv.type_id
+            support.fc_at(psession()).c_lit_last_lit = fv.is_lit
+            support.fc_at(psession()).c_lit_last_ival = fv.ival
             if (check.sem_eval_struct_field(tid, fidx) != 0) {
                 return -1
             }
         }
-        if (support.session().ast_capture != 0) {
-            if ((fidx < 0 && support.session().syntax_ast == 0) || fv.ast_id < 0) {
+        if (support.session_at(psession()).ast_capture != 0) {
+            if ((fidx < 0 && support.session_at(psession()).syntax_ast == 0) || fv.ast_id < 0) {
                 return errors.fail("内部错误：结构体初始化 AST 缺少字段或值")
             }
             let node_first int = field_first

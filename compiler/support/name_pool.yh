@@ -4,113 +4,121 @@ import errors
 // ============================================================================
 // name_pool.yh —— support 模块的 name_pool 实现
 //
-// 2026-11-29 从 support/api.yh 按主题拆出；上下文结构、全局状态与公开面
-// 仍在 api.yh，本文件只放实现函数。
+// 2026-11-30 S2：所有入口提供显式 Session 根版本；无根版本仅作兼容包装。
 // ============================================================================
 
-// np_cstr：名字池内偏移转 NUL 结尾 C 字符串（池内字节本就带 NUL）。
-pub fn np_cstr(off int) *char {
-    return (pool_ctx().data + off).to_type(*char)
+// np_at：显式根的名字池视图。
+fn np_at(root *errors.SessionRoot) *PoolCtx {
+    return pool_ctx_at(root)
 }
 
-// name_intern：把源码 [start,len) 复制进名字池，返回池内偏移。
-// 池里字节带 NUL 结尾；分配失败输出诊断并返回 -1。
+// np_cstr_at：名字池内偏移转 NUL 结尾 C 字符串。
+pub fn np_cstr_at(root *errors.SessionRoot, off int) *char {
+    return (np_at(root).data + off).to_type(*char)
+}
+
+// name_intern_at：把源码 [start,len) 复制进显式根的名字池。
+pub fn name_intern_at(root *errors.SessionRoot, start int, n int) int {
+    let p *PoolCtx = np_at(root)
+    let need int = p.length + n + 1
+    if (need > p.cap) {
+        let ncap int = p.cap * 2
+        if (ncap < need) { ncap = need }
+        let nd *u8 = malloc(ncap.to_type(u64)).to_type(*u8)
+        if (nd == 0) {
+            errors.fail("内存分配失败")
+            return -1
+        }
+        if (p.length > 0) {
+            memcpy(nd, p.data, p.length.to_type(u64))
+        }
+        free(p.data)
+        p.data = nd
+        p.cap = ncap
+    }
+    let off int = p.length
+    let src *u8 = src_ctx_at(root).data
+    let i int = 0
+    for i < n {
+        p.data[p.length] = src[start + i]
+        p.length += 1
+        i += 1
+    }
+    p.data[p.length] = 0
+    p.length += 1
+    return off
+}
+
+// name_intern：兼容入口。
 pub fn name_intern(start int, n int) int {
-    let need int = pool_ctx().length + n + 1
-    if (need > pool_ctx().cap) {
-        let ncap int = pool_ctx().cap * 2
-        if (ncap < need) {
-            ncap = need
-        }
-        let nd *u8 = malloc(ncap.to_type(u64)).to_type(*u8)
-        if (nd == 0) {
-            errors.fail("内存分配失败")
-            return -1
-        }
-        if (pool_ctx().length > 0) {
-            memcpy(nd, pool_ctx().data, pool_ctx().length.to_type(u64))
-        }
-        free(pool_ctx().data)
-        pool_ctx().data = nd
-        pool_ctx().cap = ncap
-    }
-    let off int = pool_ctx().length
-    let i int = 0
-    for i < n {
-        pool_ctx().data[pool_ctx().length] = src_ctx().data[start + i]
-        pool_ctx().length += 1
-        i += 1
-    }
-    pool_ctx().data[pool_ctx().length] = 0
-    pool_ctx().length += 1
-    return off
+    return name_intern_at(errors.current_root(), start, n)
 }
 
-// name_intern_lit：登记编译器内置名字（如 prelude 符号名），返回池偏移。
-// 与 name_intern 共用同一池；分配失败返回 -1。
-pub fn name_intern_lit(s *char) int {
+// name_intern_lit_at：登记编译器内置名字到显式根的名字池。
+pub fn name_intern_lit_at(root *errors.SessionRoot, s *char) int {
+    let p *PoolCtx = np_at(root)
     let n int = 0
-    for s[n] != 0 {
-        n += 1
-    }
-    let need int = pool_ctx().length + n + 1
-    if (need > pool_ctx().cap) {
-        let ncap int = pool_ctx().cap * 2
-        if (ncap < need) {
-            ncap = need
-        }
+    for s[n] != 0 { n += 1 }
+    let need int = p.length + n + 1
+    if (need > p.cap) {
+        let ncap int = p.cap * 2
+        if (ncap < need) { ncap = need }
         let nd *u8 = malloc(ncap.to_type(u64)).to_type(*u8)
         if (nd == 0) {
             errors.fail("内存分配失败")
             return -1
         }
-        if (pool_ctx().length > 0) {
-            memcpy(nd, pool_ctx().data, pool_ctx().length.to_type(u64))
+        if (p.length > 0) {
+            memcpy(nd, p.data, p.length.to_type(u64))
         }
-        free(pool_ctx().data)
-        pool_ctx().data = nd
-        pool_ctx().cap = ncap
+        free(p.data)
+        p.data = nd
+        p.cap = ncap
     }
-    let off2 int = pool_ctx().length
+    let off int = p.length
     let i int = 0
     for i < n {
-        pool_ctx().data[pool_ctx().length] = s[i].to_type(u8)
-        pool_ctx().length += 1
+        p.data[p.length] = s[i].to_type(u8)
+        p.length += 1
         i += 1
     }
-    pool_ctx().data[pool_ctx().length] = 0
-    pool_ctx().length += 1
-    return off2
+    p.data[p.length] = 0
+    p.length += 1
+    return off
 }
 
-// tml_intern_str：把任意缓冲字节 intern 进名字池（路径/模块名/诊断消息）。
-pub fn tml_intern_str(buf *u8, start int, n int) int {
-    let need int = pool_ctx().length + n + 1
-    if (need > pool_ctx().cap) {
-        let ncap int = pool_ctx().cap * 2
-        if (ncap < need) {
-            ncap = need
-        }
+// tml_intern_str_at：把任意缓冲字节 intern 进显式根的名字池。
+pub fn tml_intern_str_at(root *errors.SessionRoot, buf *u8, start int, n int) int {
+    let p *PoolCtx = np_at(root)
+    let need int = p.length + n + 1
+    if (need > p.cap) {
+        let ncap int = p.cap * 2
+        if (ncap < need) { ncap = need }
         let nd *u8 = malloc(ncap.to_type(u64)).to_type(*u8)
         if (nd == 0) {
             errors.fail("内存分配失败")
             return -1
         }
-        if (pool_ctx().length > 0) {
-            memcpy(nd, pool_ctx().data, pool_ctx().length.to_type(u64))
+        if (p.length > 0) {
+            memcpy(nd, p.data, p.length.to_type(u64))
         }
-        free(pool_ctx().data)
-        pool_ctx().data = nd
-        pool_ctx().cap = ncap
+        free(p.data)
+        p.data = nd
+        p.cap = ncap
     }
-    let off int = pool_ctx().length
+    let off int = p.length
     let i int = 0
     for i < n {
-        pool_ctx().data[pool_ctx().length] = buf[start + i]
-        pool_ctx().length += 1
+        p.data[p.length] = buf[start + i]
+        p.length += 1
         i += 1
     }
-    pool_ctx().data[pool_ctx().length] = 0
-    pool_ctx().length += 1
+    p.data[p.length] = 0
+    p.length += 1
     return off
+}
+
+// tml_intern_str：兼容入口。
+pub fn tml_intern_str(buf *u8, start int, n int) int {
+    return tml_intern_str_at(errors.current_root(), buf, start, n)
 }

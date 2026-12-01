@@ -12,6 +12,7 @@ import lex
 import parse
 import ast
 import check
+import comptime
 import builtin
 import libs.list
 // ============================================================================
@@ -74,6 +75,7 @@ struct BuildCtx {
     dep list.List           // 依赖接口记录（元素类型 BDep）
     dep_base int            // 本模块接口加载前 c_mod_n 基线
     worker_parent int       // fork worker 记录的父 pid；0 = 单进程/未设置
+    session *errors.SessionRoot // 显式 Session 根；main 绑定，测试进程惰性回退
 }
 
 struct LLVMEmitResult {
@@ -83,16 +85,36 @@ struct LLVMEmitResult {
 
 // bc：构建会话上下文的唯一入口。
 fn bc() *BuildCtx {
-    if (support.session().build_ctx == 0) {
+    // 兼容期：BuildCtx 本身挂在当前根上；session 字段绑定后供后续显式传递。
+    let root *errors.SessionRoot = errors.current_root()
+    if (support.session_at(root).build_ctx == 0) {
         let p *BuildCtx = support.alloc_zero(sizeof(BuildCtx).to_type(u64)).to_type(*BuildCtx)
-        support.session().build_ctx = p.to_type(*void)
+        support.session_at(root).build_ctx = p.to_type(*void)
     }
-    return support.session().build_ctx.to_type(*BuildCtx)
+    return support.session_at(root).build_ctx.to_type(*BuildCtx)
 }
 
 // link_state：本构建命令的链接状态；testkit 链接测试二进制时复用。
 pub fn link_state() *link.LiState {
     return &bc().li
+}
+
+// mb_bind_session：main 在入口把显式 Session 根交给 build 会话。
+pub fn mb_bind_session(root *errors.SessionRoot) void {
+    bc().session = root
+    table.bind_session(root)
+    ast.bind_session(root)
+    comptime.bind_session(root)
+    link.bind_session(root)
+    token.bind_session(root)
+}
+
+// bsession：build 模块使用的 Session 根；独立测试进程未绑定时回退当前根。
+fn bsession() *errors.SessionRoot {
+    if (bc().session == 0) {
+        bc().session = errors.current_root()
+    }
+    return bc().session
 }
 
 // bdep_count：当前模块的依赖接口记录数。
@@ -149,7 +171,7 @@ fn mb_resolve_self_path() int {
     let windows int = support.tg_host_windows()
     let separator u8 = windows != 0 ? ';' : ':'
     for end <= path_len {
-        if (end == path_len || support.pool_ctx().data[path_off + end] == separator) {
+        if (end == path_len || support.pool_ctx_at(bsession()).data[path_off + end] == separator) {
             let candidate [1200]u8
             let n int = 0
             if (end == start) {
@@ -157,7 +179,7 @@ fn mb_resolve_self_path() int {
             } else {
                 let k int = start
                 for k < end {
-                    candidate[n] = support.pool_ctx().data[path_off + k]
+                    candidate[n] = support.pool_ctx_at(bsession()).data[path_off + k]
                     n += 1
                     k += 1
                 }
@@ -189,7 +211,7 @@ fn mb_resolve_self_path() int {
 // 锁只串行化同一项目；不同项目仍可并行。锁不可用时按原流程继续。
 fn mb_schedule_modules(count int, root_off int, root_len int,
     build_off int, build_len int) int {
-    if (count <= 0 || support.session().check_only != 0) {
+    if (count <= 0 || support.session_at(bsession()).check_only != 0) {
         return mb_schedule_modules_locked(count, root_off, root_len,
             build_off, build_len)
     }
@@ -210,9 +232,9 @@ pub fn llvm_check_single_file(source_path *char, require_main int,
     out *check.CheckedModule) int {
     if (out == 0) { return -1 }
     if (check.front_checked_begin() != 0) { return 1 }
-    if (lex.lex_all() != 0) { return 1 }
+    if (lex.lex_all_at(bsession()) != 0) { return 1 }
     if (mb_llvm_file_begin(source_path) != 0) { return 1 }
-    support.session().compile = 1
+    support.session_at(bsession()).compile = 1
     if (builtin.front_prepare() != 0) { return 1 }
     if (mb_llvm_semantics(require_main) != 0) { return 1 }
     if (check.front_checked_verify() != 0) { return 1 }
@@ -410,7 +432,7 @@ pub fn mb_intern_arg(s *char, olen *int) int {
         sl += 1
     }
     olen[0] = sl
-    return support.tml_intern_str(s.to_type(*u8), 0, sl)
+    return support.tml_intern_str_at(bsession(), s.to_type(*u8), 0, sl)
 }
 
 // mb_select_links：把 cli 解析出的 --link 组名登记进链接选择表。
@@ -421,7 +443,7 @@ fn mb_select_links(links []*char) int {
         let link_arg *char = links[i]
         let ll int = 0
         for link_arg[ll] != 0 { ll += 1 }
-        let lo int = support.tml_intern_str(link_arg.to_type(*u8), 0, ll)
+        let lo int = support.tml_intern_str_at(bsession(), link_arg.to_type(*u8), 0, ll)
         if (lo < 0) { return -1 }
         if (proj.pl_group_name_ok(lo, ll) == 0) {
             errors.fail("--link 组名只能包含字母、数字、_、-")
@@ -452,19 +474,19 @@ pub fn cmd_build(out_path *char, module_arg *char, has_module int, links []*char
     if (has_module != 0 && module_arg != 0) {
         let sl int = 0
         for module_arg[sl] != 0 { sl += 1 }
-        let mo int = support.tml_intern_str(module_arg.to_type(*u8), 0, sl)
+        let mo int = support.tml_intern_str_at(bsession(), module_arg.to_type(*u8), 0, sl)
         if (mo < 0) { return -1 }
         mod_arg_off = mo
         mod_arg_len = sl
         mod_arg_n = 1
     }
-    if (support.session().check_only != 0 && link.li_select_count(&bc().li) > 0) {
+    if (support.session_at(bsession()).check_only != 0 && link.li_select_count(&bc().li) > 0) {
         errors.fail("yh check 不支持 --link")
         return 2
     }
-    support.src_ctx().path = "yh"
+    support.src_ctx_at(bsession()).path = "yh"
     // 父进程建立可继承的只读前端快照，fork worker 不再重扫项目源码。
-    support.ctl().front_cache = 1
+    support.ctl_at(bsession()).front_cache = 1
     if (load_stdlib() != 0) {
         return 1
     }
@@ -491,11 +513,11 @@ pub fn cmd_build(out_path *char, module_arg *char, has_module int, links []*char
             let n int = 0
             n = support.append_str(buf, n, "本项目没有模块: ")
             n = support.append_np(buf, n, mod_arg_off, mod_arg_len)
-            let mo4 int = support.tml_intern_str(buf, 0, n)
+            let mo4 int = support.tml_intern_str_at(bsession(), buf, 0, n)
             if (mo4 < 0) {
                 return -1
             }
-            return errors.fail(support.np_cstr(mo4))
+            return errors.fail(support.np_cstr_at(bsession(), mo4))
         }
     } else {
         rootmod = pj_entry_mod(pj)
@@ -527,15 +549,15 @@ pub fn cmd_build(out_path *char, module_arg *char, has_module int, links []*char
         return 1
     }
     if (mb_schedule_modules(count, root_off, root_len, build_off, build_len) != 0) {
-        if (support.session().check_only != 0) {
+        if (support.session_at(bsession()).check_only != 0) {
             mb_check_clear_ifaces(build_off, build_len, count)
         }
         return 1
     }
-    if (support.session().check_only != 0) {
+    if (support.session_at(bsession()).check_only != 0) {
         mb_check_clear_ifaces(build_off, build_len, count)
         support.out_s("检查通过: ")
-        support.out_np(proj.proj_at(pj).name_off, proj.proj_at(pj).name_len)
+        support.out_np_at(bsession(), proj.proj_at(pj).name_off, proj.proj_at(pj).name_len)
         support.out_s("\n")
         return 0
     }
@@ -563,7 +585,7 @@ pub fn cmd_build(out_path *char, module_arg *char, has_module int, links []*char
         return 0
     }
     support.out_s("库构建完成（模块对象与接口在 ")
-    support.out_np(build_off, build_len)
+    support.out_np_at(bsession(), build_off, build_len)
     support.out_s("）\n")
     return 0
 }
@@ -579,8 +601,8 @@ pub fn cmd_run(links []*char) int {
     if (link_rc != 0) {
         return link_rc
     }
-    support.src_ctx().path = "yh"
-    support.ctl().front_cache = 1
+    support.src_ctx_at(bsession()).path = "yh"
+    support.ctl_at(bsession()).front_cache = 1
     if (load_stdlib() != 0) {
         return 1
     }
@@ -683,10 +705,10 @@ pub fn mb_print_version(quiet int) int {
     if (pj < 0) {
         return 1
     }
-    support.out_np(proj.proj_at(pj).name_off, proj.proj_at(pj).name_len)
+    support.out_np_at(bsession(), proj.proj_at(pj).name_off, proj.proj_at(pj).name_len)
     if (proj.proj_at(pj).ver_off >= 0) {
         support.out_s(" ")
-        support.out_np(proj.proj_at(pj).ver_off, proj.proj_at(pj).ver_len)
+        support.out_np_at(bsession(), proj.proj_at(pj).ver_off, proj.proj_at(pj).ver_len)
     } else {
         support.out_s(" (未声明 version)")
     }
@@ -757,7 +779,7 @@ fn mb_mkdir(dir *char) int {
 
 // mb_build_modules：测试/库构建共用的「建目录 + 调度模块」一步入口。
 // 0 = 全部模块成功；-1 = 建目录或调度失败（诊断已输出）。
-pub fn mb_build_modules(dir *char, count int, root_off int, root_len int,
+fn mb_build_modules(dir *char, count int, root_off int, root_len int,
     build_off int, build_len int) int {
     if (mb_mkdir(dir) != 0) { return -1 }
     return mb_schedule_modules(count, root_off, root_len, build_off, build_len)
@@ -765,12 +787,12 @@ pub fn mb_build_modules(dir *char, count int, root_off int, root_len int,
 
 // mb_restore_front_file：将当前解析器切换到项目索引时保存的只读快照。
 fn mb_restore_front_file(path *char, fi int) int {
-    if (support.ctl().front_cache == 0 || proj.file(fi).source == 0
+    if (support.ctl_at(bsession()).front_cache == 0 || proj.file(fi).source == 0
         || proj.file(fi).tokens == 0) {
         return errors.fail("内部错误：模块 worker 缺少前端文件快照")
     }
-    support.src_ctx().data = proj.file(fi).source
-    support.src_ctx().length = proj.file(fi).source_len
+    support.src_ctx_at(bsession()).data = proj.file(fi).source
+    support.src_ctx_at(bsession()).length = proj.file(fi).source_len
     token.ctx().tokens = proj.file(fi).tokens
     token.ctx().count = proj.file(fi).token_n
     token.ctx().cap = proj.file(fi).token_n
@@ -778,14 +800,14 @@ fn mb_restore_front_file(path *char, fi int) int {
     ast.store().file_decl_n = proj.file(fi).decl_n
     ast.store().file_decl_i = -1
     ast.store().file_indexed = 1
-    support.session().active_file = fi
+    support.session_at(bsession()).active_file = fi
     token.ctx().pos = 0
-    if (support.set_source_path(path) != 0) {
+    if (support.set_source_path(bsession(), path) != 0) {
         return -1
     }
     // 源码与路径成对登记：片段渲染前核对路径槽是否仍是同一条路径
-    errors.bind_source_path(path)
-    errors.diag().spec = 0
+    errors.bind_source_path_at(bsession(), path)
+    errors.diag_at(bsession()).spec = 0
     parse.ctx().ctx_block = 0
     return 0
 }
@@ -798,9 +820,9 @@ fn mb_restore_front_file(path *char, fi int) int {
 pub fn mb_emit_module(mod_off int, mod_len int, prov_off int, prov_len int,
     main_off int, main_len int, out_dir *char, ir_cache_salt u64,
     extra *char) int {
-    support.ctl().front_cache = 1
-    support.session().ast_capture = 0
-    support.ctl().ir_cache_salt = ir_cache_salt
+    support.ctl_at(bsession()).front_cache = 1
+    support.session_at(bsession()).ast_capture = 0
+    support.ctl_at(bsession()).ir_cache_salt = ir_cache_salt
     if (load_stdlib() != 0) {
         return -1
     }
@@ -815,7 +837,7 @@ pub fn mb_emit_module(mod_off int, mod_len int, prov_off int, prov_len int,
     if (main_proj < 0) {
         return -1
     }
-    if (support.session().test_mode != 0) {
+    if (support.session_at(bsession()).test_mode != 0) {
         // 测试模式：测试项目就是主项目；父进程已清掉入口标记，子进程同样要清，
         // 否则 runner 的 main 会被加模块后缀。
         let ctx *proj.ProjectCtx = proj.ctx()
@@ -845,7 +867,7 @@ pub fn mb_emit_module(mod_off int, mod_len int, prov_off int, prov_len int,
     }
     // 测试 runner 是入口模块：testkit 在父进程里置 is_entry=1，独立子进程重新
     // 装载索引后必须做同样标记，否则零 CRT 入口桩不发射。
-    if (extra != 0 && support.session().test_mode != 0) {
+    if (extra != 0 && support.session_at(bsession()).test_mode != 0) {
         proj.mod_at(m).is_entry = 1
     }
     let build_len int = 0
@@ -902,8 +924,8 @@ fn unused_function_report(files *int, file_n int, sym_base int) int {
         let ri int = 0
         for ri < cand_n {
             if (used[ri] == 0) {
-                support.set_source_path(proj.pool_str(proj.file(cands[ri].file_id).path_off))
-                errors.err_lc(cands[ri].line, cands[ri].col,
+                support.set_source_path(bsession(), proj.pool_str(proj.file(cands[ri].file_id).path_off))
+                errors.err_lc_at(bsession(), cands[ri].line, cands[ri].col,
                     "函数未使用（本模块没有任何引用；请删除或改为 pub）")
             }
             ri += 1

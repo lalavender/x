@@ -109,17 +109,17 @@ fn ts() *TomlState {
 
 // tml_err：project.toml 诊断（带行号，无列——TOML 错误按行报告足够定位）。
 fn tml_err(line int, msg *char) int {
-    return errors.err_path_pos(ts().file, line, 0, msg)
+    return errors.err_path_pos_at(psession(), ts().file, line, 0, msg)
 }
 
 // tml_intern：把 [start,start+n) 字节 intern 进名字池并带 NUL（调试用）。
 fn tml_intern(start int, n int) int {
-    let off int = support.pool_ctx().length
+    let off int = support.pool_ctx_at(psession()).length
     let i int = 0
     // name_intern 从 c_src 取字节；project.toml 不在 c_src，手工入池
-    let need int = support.pool_ctx().length + n + 1
-    if (need > support.pool_ctx().cap) {
-        let ncap int = support.pool_ctx().cap * 2
+    let need int = support.pool_ctx_at(psession()).length + n + 1
+    if (need > support.pool_ctx_at(psession()).cap) {
+        let ncap int = support.pool_ctx_at(psession()).cap * 2
         if (ncap < need) {
             ncap = need
         }
@@ -128,20 +128,20 @@ fn tml_intern(start int, n int) int {
             errors.fail("内存分配失败")
             return -1
         }
-        if (support.pool_ctx().length > 0) {
-            memcpy(nd, support.pool_ctx().data, support.pool_ctx().length.to_type(u64))
+        if (support.pool_ctx_at(psession()).length > 0) {
+            memcpy(nd, support.pool_ctx_at(psession()).data, support.pool_ctx_at(psession()).length.to_type(u64))
         }
-        free(support.pool_ctx().data)
-        support.pool_ctx().data = nd
-        support.pool_ctx().cap = ncap
+        free(support.pool_ctx_at(psession()).data)
+        support.pool_ctx_at(psession()).data = nd
+        support.pool_ctx_at(psession()).cap = ncap
     }
     for i < n {
-        support.pool_ctx().data[support.pool_ctx().length] = ts().src[start + i]
-        support.pool_ctx().length += 1
+        support.pool_ctx_at(psession()).data[support.pool_ctx_at(psession()).length] = ts().src[start + i]
+        support.pool_ctx_at(psession()).length += 1
         i += 1
     }
-    support.pool_ctx().data[support.pool_ctx().length] = 0
-    support.pool_ctx().length += 1
+    support.pool_ctx_at(psession()).data[support.pool_ctx_at(psession()).length] = 0
+    support.pool_ctx_at(psession()).length += 1
     return off
 }
 
@@ -184,12 +184,12 @@ fn tml_sec_find(name_off int, name_len int) int {
     for i < total {
         let s *TomlSec = tml_sec_at(i)
         if (s.name_len == name_len
-            && support.pool_ctx().data[s.name_off] == support.pool_ctx().data[name_off]) {
+            && support.pool_ctx_at(psession()).data[s.name_off] == support.pool_ctx_at(psession()).data[name_off]) {
             // 节名较短，逐字节比较
             let match int = 1
             let j int = 1
             for j < name_len {
-                if (support.pool_ctx().data[s.name_off + j] != support.pool_ctx().data[name_off + j]) {
+                if (support.pool_ctx_at(psession()).data[s.name_off + j] != support.pool_ctx_at(psession()).data[name_off + j]) {
                     match = 0
                     break
                 }
@@ -251,7 +251,7 @@ fn tml_string(v *TomlVal) int {
             return tml_err(v.line, "字符串未终结")
         }
         v.kind = 1
-        v.sval_off = support.tml_intern_str(ts().src, start, ts().pos - start)
+        v.sval_off = support.tml_intern_str_at(psession(), ts().src, start, ts().pos - start)
         v.sval_len = ts().pos - start
         ts().pos += 1
         return 0
@@ -263,7 +263,7 @@ fn tml_string(v *TomlVal) int {
         let b u8 = ts().src[ts().pos]
         if (b == '"') {
             v.kind = 1
-            v.sval_off = support.tml_intern_str(tmp, 0, n)
+            v.sval_off = support.tml_intern_str_at(psession(), tmp, 0, n)
             v.sval_len = n
             ts().pos += 1
             return 0
@@ -441,9 +441,9 @@ fn tml_value(v *TomlVal) int {
 // 统一封装 ts().src/ts().len/ts().pos/ts().line/ts().file 的绑定，避免调用方直接依赖
 // TOML 解析器的进程级私有状态。
 pub fn toml_parse_path(path *char) int {
-    if (support.read_source(path) != 0) { return -1 }
-    ts().src = support.src_ctx().data
-    ts().len = support.src_ctx().length
+    if (support.read_source_at(psession(), path) != 0) { return -1 }
+    ts().src = support.src_ctx_at(psession()).data
+    ts().len = support.src_ctx_at(psession()).length
     ts().pos = 0
     ts().line = 1
     ts().file = path
@@ -547,7 +547,7 @@ pub fn toml_find_sec(name *char) int {
             let match int = 1
             let j int = 0
             for j < n {
-                if (support.pool_ctx().data[s.name_off + j] != name[j].to_type(u8)) {
+                if (support.pool_ctx_at(psession()).data[s.name_off + j] != name[j].to_type(u8)) {
                     match = 0
                     break
                 }
@@ -580,7 +580,7 @@ pub fn toml_sec_str(sec int, key *char, off *int, olen *int) int {
             let match int = 1
             let j int = 0
             for j < n {
-                if (support.pool_ctx().data[v.key_off + j] != key[j].to_type(u8)) {
+                if (support.pool_ctx_at(psession()).data[v.key_off + j] != key[j].to_type(u8)) {
                     match = 0
                     break
                 }
@@ -592,11 +592,11 @@ pub fn toml_sec_str(sec int, key *char, off *int, olen *int) int {
                     let m int = 0
                     m = support.append_str(buf, m, "字段必须是字符串: ")
                     m = support.append_str(buf, m, key)
-                    let mo int = support.tml_intern_str(buf, 0, m)
+                    let mo int = support.tml_intern_str_at(psession(), buf, 0, m)
                     if (mo < 0) {
                         return -1
                     }
-                    return tml_err(v.line, support.np_cstr(mo))
+                    return tml_err(v.line, support.np_cstr_at(psession(), mo))
                 }
                 off[0] = v.sval_off
                 olen[0] = v.sval_len

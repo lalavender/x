@@ -22,7 +22,7 @@ fn parse_primary(res *support.Res) int {
     if (parse_primary_impl(res, first) != 0) {
         return -1
     }
-    if (support.session().ast_capture == 0) {
+    if (support.session_at(psession()).ast_capture == 0) {
         return 0
     }
     let child int = res.ast_id
@@ -40,11 +40,11 @@ fn parse_primary(res *support.Res) int {
 
 // parse_primary_impl：解析基本表达式；外层统一记录源范围和类型。
 fn parse_primary_impl(res *support.Res, first int) int {
-    if (support.session().syntax_ast != 0) {
+    if (support.session_at(psession()).syntax_ast != 0) {
         // 纯语法模式的分支不保证写 Res；清掉上层复用的 ast_id。
         support.res_reset(res, 0)
     }
-    support.fc().c_res_is_addr = 0
+    support.fc_at(psession()).c_res_is_addr = 0
     let k int = p_cur()
     // 当前 token 的源区间（各字面量分支共用；stage0 同级块禁同名局部）
     let start int = token.ctx().tokens[token.ctx().pos].start
@@ -143,25 +143,25 @@ fn parse_primary_impl(res *support.Res, first int) int {
         let len_child int = res.ast_id
         // len 的语义只依赖操作数类型：数组折成长度常量，切片是运行期 TY_I32。
         // 纯语法模式（compile==0）下类型尚未解析，与 sem_len 一样直接返回。
-        if (support.session().compile == 0) {
+        if (support.session_at(psession()).compile == 0) {
             res.type_id = 0
         } else {
             let lk int = table.ms().types[res.type_id].kind
             if (lk == types.TY_ARRAY) {
                 support.sem_res_const(res, types.TY_I32,
                     table.ms().types[res.type_id].len.to_type(i64))
-                support.fc().c_res_is_addr = 0
+                support.fc_at(psession()).c_res_is_addr = 0
             } else if (lk == types.TY_SLICE) {
-                if (support.fc().c_fold != 0) {
+                if (support.fc_at(psession()).c_fold != 0) {
                     return token.err_at(first, "切片长度不是编译期常量")
                 }
                 support.res_reset(res, types.TY_I32)
-                support.fc().c_res_is_addr = 0
+                support.fc_at(psession()).c_res_is_addr = 0
             } else {
                 return token.err_at(first, "len 需要一个数组或切片")
             }
         }
-        if (support.session().ast_capture != 0
+        if (support.session_at(psession()).ast_capture != 0
             && ast.ast_expr_finish(res, ast.AST_EXPR_UNARY, token.TK_LEN, first,
                 len_child, -1, -1) != 0) { return -1 }
         return 0
@@ -183,14 +183,14 @@ fn parse_ident_primary(res *support.Res) int {
     // 注意：stage0 中 if/while 体不开新词法作用域，同名局部必须提升到函数级
     let istart int = token.ctx().tokens[token.ctx().pos].start
     let ilen int = token.ctx().tokens[token.ctx().pos].len
-    if (support.session().compile != 0 && support.fc().c_ct_target_ctx != 0) {
+    if (support.session_at(psession()).compile != 0 && support.fc_at(psession()).c_ct_target_ctx != 0) {
         let target_name int = check.ct_target_symbol(istart, ilen, res)
         if (target_name != 0) {
             p_adv()
             return 0
         }
     }
-    if (support.session().compile != 0 && p_peek(1) != token.TK_LPAREN) {
+    if (support.session_at(psession()).compile != 0 && p_peek(1) != token.TK_LPAREN) {
         let direct_sym int = table.sym_lookup(istart, ilen)
         if (direct_sym >= 0 && table.ms().syms[direct_sym].kind == table.SYM_FN
             && (table.ms().syms[direct_sym].flags & table.F_COMPTIME) != 0) {
@@ -199,7 +199,7 @@ fn parse_ident_primary(res *support.Res) int {
     }
     // 枚举成员限定引用 `EnumName.member`：枚举类型名不是值，直接解析到成员常量。
     // 基名被局部/全局符号占用时保持原路径（词法作用域优先）。
-    if (support.session().compile != 0 && p_peek(1) == token.TK_DOT && p_peek(2) == token.TOK_IDENT
+    if (support.session_at(psession()).compile != 0 && p_peek(1) == token.TK_DOT && p_peek(2) == token.TOK_IDENT
         && table.sym_lookup(istart, ilen) < 0) {
         let etid int = table.ty_lookup_name(istart, ilen)
         if (etid >= 0 && table.ms().types[etid].kind == types.TY_ENUM) {
@@ -211,7 +211,7 @@ fn parse_ident_primary(res *support.Res) int {
             // 此时按名字在符号表里反查属于该枚举的成员符号（`.` 右侧总是成员名）。
             if (direct < 0
                 || (table.ms().syms[direct].flags & table.F_ENUM_MEMBER) == 0) {
-                msym = table.sym_find_enum_member(etid, support.src_ctx().data, mstart, mlen2)
+                msym = table.sym_find_enum_member(etid, support.src_ctx_at(psession()).data, mstart, mlen2)
             }
             // 不检查 const_ready：延迟求值的枚举成员被引用时可能还没回填，
             // 交给 sem_ident_val 给出「常量尚未就绪」这类准确诊断。
@@ -226,7 +226,7 @@ fn parse_ident_primary(res *support.Res) int {
     }
     // 模块限定名（编译模式）：名字解析失败且是当前文件的导入绑定
     //（局部声明按词法作用域遮蔽导入）。语法模式不解析（U1 行为）。
-    if (support.session().compile != 0 && support.module_mode() != 0 && p_peek(1) == token.TK_DOT && p_peek(2) == token.TOK_IDENT) {
+    if (support.session_at(psession()).compile != 0 && support.module_mode() != 0 && p_peek(1) == token.TK_DOT && p_peek(2) == token.TOK_IDENT) {
         if (table.sym_lookup(istart, ilen) < 0) {
             let b int = proj.mod_file_binding(istart, ilen)
             if (b >= 0) {
@@ -266,7 +266,7 @@ fn parse_module_qualified(res *support.Res, mi int, unused int) int {
     p_adv()
     let e int = proj.mod_ns_lookup(mi, mstart, mlen, 0)
     if (e < 0) {
-        return errors.err_lc(mline, mcol, "模块没有导出该名字（或它是类型名不能作值）")
+        return errors.err_lc_at(psession(), mline, mcol, "模块没有导出该名字（或它是类型名不能作值）")
     }
     // 标记导入已使用（未使用导入检查在文件编译完后做）
     let i int = 0
@@ -292,7 +292,7 @@ fn parse_module_struct_lit(res *support.Res, mi int) int {
     p_adv()
     let e int = proj.mod_ns_lookup(mi, tstart, tlen, 1)
     if (e < 0) {
-        return errors.err_lc(tline, tcol, "模块没有导出该类型")
+        return errors.err_lc_at(psession(), tline, tcol, "模块没有导出该类型")
     }
     let tid int = proj.fs().mods[mi].ns[e].tid
     let i int = 0
