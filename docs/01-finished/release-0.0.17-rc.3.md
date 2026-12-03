@@ -3,6 +3,13 @@
 rc 候选（prerelease）。种子链：0.0.16 → 0.0.17-rc.3（由 0.0.16 正式版种子
 构建；rc.1、rc.2 均未发布，无可取资产）。
 
+> **未发布**：`windows-x64` 门红：编译器引导与模块编译已通过，`just test` 的
+> `compiler-tests` 链接测试二进制时 `lld-link: undefined symbol: calloc`，引用来自
+> `yh-errors.o` 的 `session_bind`/`current_root`。SessionRoot S1 在 errors 里用
+> `calloc` 分配根/诊断状态，而 Windows 测试二进制走零 CRT/最小链接，没有 libc
+> `calloc`。`publish` 跳过、未产生 Release。修复后以
+> [0.0.17-rc.4](release-0.0.17-rc.4.md) 重新发布。
+
 本 rc 的内容与 rc.1/rc.2 相同，另修掉 rc.2 暴露的 Windows 引导失败：
 0.0.16 种子不认识 `.posix` 源标签，在 Windows 上把 `argv.posix.yh` 也编入，
 与 `argv.windows.yh` 的 `argv_utf8_rebuild_impl` 顶层符号重定义。编译器自身的
@@ -132,11 +139,16 @@ windows-x64）由 `release.yml` 在 tag 推送后构建，结果以 Actions 与 
 
 ## 发布验收（用发布出去的二进制）
 
-待本 tag 的四端构建与 publish 完成后回填：
+本 tag **未发布**（`publish` 跳过，未产生 Release，资产未上传）：
 
-- 四端结果、资产清单（`yh-0.0.17-rc.3-<平台>.tar.gz` + `.sha256`）；
-- 本机 darwin-arm64 取种后 `just` / `just test` / `just selfhost-native` /
-  `just test-modules-build` 验收结果。
+- `windows-x64`：门禁红。`just dev` 已通过（RC.1/RC.2 的 Windows 引导问题已
+  消除），`just test` 的 `compiler-tests` 在链接测试二进制时失败：
+  `lld-link: error: undefined symbol: calloc`（`yh-errors.o` 的
+  `session_bind`/`current_root`）。零 CRT/最小链接没有 libc `calloc`。
+- `linux-arm64`：success；`linux-x64`/`darwin-arm64` 结果见 Actions，不改变本
+  tag 未发布的结论。
+- 本机 `just full` 与“0.0.16 种子跨目标编译全部模块”均通过；本机没有零 CRT
+  Windows 测试链接环境，未提前暴露该错误。
 
 ## 已知限制
 
@@ -144,6 +156,8 @@ windows-x64）由 `release.yml` 在 tag 推送后构建，结果以 Actions 与 
   开发机仅做 `--syntax-check`。
 - 新源标签（如 `.posix`）必须等含该支持的种子发布后才能用于**编译器自身**的
   源码；rc.3 种子发布后，后续版本可把 `argv`/`console` 改回 `.posix`。
+- 最底层模块新增 libc 调用必须走内建 prelude/运行时（如 `malloc`），不能直接
+  依赖 `calloc` 等零 CRT 测试二进制没有的符号。
 - 语义检查阶段仍首错即停（多错误目前只覆盖索引/装载阶段）。
 - Session 根仍保留兼容指针；线程池/常驻编译前需要继续 S2+。
 - 本机完整 Windows 链接需要 `YH_WINDOWS_SDK`；打 tag 前只做模块级自检。
