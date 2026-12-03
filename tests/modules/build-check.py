@@ -244,6 +244,8 @@ WINDOWS_SKIP = {
                                   "（rc.2 记录）；2026-11-17 CI 复核仍失败（期望退出码 30，实得 1）",
     "u8-dep-same-dir-two-spellings": "fixture 用符号链接表达「同一目录的两种拼写」；"
                                     "Windows 检出默认不物化 symlink（需开发者模式/管理员）",
+    "r3-posix-source-selection": "Windows 不选入 .posix（probe 模块整体不存在）；"
+                                 "由 r3-posix-source-excluded 断言编译失败",
 }
 WINDOWS_SKIP_PREFIX = {
     "u3-c-": "C 源/对象互操作依赖宿主 libc/libm（W1-2b-2）",
@@ -375,6 +377,9 @@ case("r3-capture-uses-host-file-flags", "host-capture", "systemless", ".")
 case("r3-envp-main", "envp-run", "envp-api", ".")
 case("r3-target-specific-sources", "platform-source", "platformsource", ".")
 case("r3-posix-source-selection", "run", "posixsource", ".", 7)
+if sys.platform.startswith("win"):
+    # Windows 不选入 .posix：probe 模块没有任何源文件，构建必须报「模块不存在」。
+    case("r3-posix-source-excluded", "fail", "posixsource", ".", msg="模块不存在")
 case("r3-linux-syscall-intrinsic", "linux-syscall-asm", "linuxsyscall", ".")
 case("r3-darwin-getattrlistbulk-api", "darwin-dir-api", "darwindirapi", ".")
 case("r3-os-directory-enumeration", "directory-scan", "directoryscan", ".")
