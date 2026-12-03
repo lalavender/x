@@ -3,6 +3,12 @@
 rc 候选（prerelease）。种子链：0.0.16 → 0.0.17-rc.4（由 0.0.16 正式版种子
 构建；rc.1～rc.3 均未发布，无可取资产）。
 
+> **未发布**：`windows-x64` 门红：`just test` 的 project build-check 中
+> `r3-posix-source-selection` 期望退出 7，但 Windows 不选入 `.posix`，`probe`
+> 模块整体不存在，构建退出 1（`project cases 133/134`）。编译器行为正确，
+> 用例缺少 Windows 分支。`publish` 跳过、未产生 Release。修复后以
+> [0.0.17-rc.5](release-0.0.17-rc.5.md) 重新发布。
+
 本 rc 的内容与 rc.1～rc.3 相同，另修掉 rc.3 暴露的 Windows 测试链接失败：
 SessionRoot S1 在 `errors` 里用 `calloc` 分配根/诊断状态，而 Windows 测试二进制
 走零 CRT/最小链接，没有 libc `calloc`。改为内建 prelude `malloc` + 显式清零，
@@ -139,11 +145,16 @@ windows-x64）由 `release.yml` 在 tag 推送后构建，结果以 Actions 与 
 
 ## 发布验收（用发布出去的二进制）
 
-待本 tag 的四端构建与 publish 完成后回填：
+本 tag **未发布**（`publish` 跳过，未产生 Release，资产未上传）：
 
-- 四端结果、资产清单（`yh-0.0.17-rc.4-<平台>.tar.gz` + `.sha256`）；
-- 本机 darwin-arm64 取种后 `just` / `just test` / `just selfhost-native` /
-  `just test-modules-build` 验收结果。
+- `windows-x64`：`just test` 的 project build-check 红：
+  `r3-posix-source-selection: 退出码 1 期望 7`，stderr 为
+  `模块不存在: probe`。Windows 正确排除了 `.posix` 源文件，是用例预期
+  没有 Windows 分支；`project cases 133/134`。
+- `linux-x64` / `linux-arm64`：success；`darwin-arm64` 结果见 Actions，不改变
+  本 tag 未发布的结论。
+- 本机 `just full`、Windows 目标模块自检与 0.0.16 种子跨目标构建均通过；
+  本机不运行 Windows 宿主的 project build-check，未提前暴露该用例问题。
 
 ## 已知限制
 
@@ -151,6 +162,8 @@ windows-x64）由 `release.yml` 在 tag 推送后构建，结果以 Actions 与 
   开发机仅做 `--syntax-check`。
 - 新源标签（如 `.posix`）必须等含该支持的种子发布后才能用于**编译器自身**的
   源码；rc.4 种子发布后，后续版本可把 `argv`/`console` 改回 `.posix`。
+- 新增平台标签用例必须同时覆盖宿主的排除分支（`run` 与 `fail`），否则
+  Windows 等排除平台会拿错预期。
 - 最底层模块新增 libc 调用必须走内建 prelude/运行时（如 `malloc`），不能直接
   依赖 `calloc` 等零 CRT 测试二进制没有的符号。
 - 语义检查阶段仍首错即停（多错误目前只覆盖索引/装载阶段）。
