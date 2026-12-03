@@ -2,6 +2,12 @@
 
 rc 候选（prerelease）。种子链：0.0.16 → 0.0.17-rc.1（由 0.0.16 正式版种子构建）。
 
+> **未发布**：`windows-x64` 门在 `just dev` 编译 `proj/project_dir.windows.x64.yh`
+> 时红：`FindFirstFileA` 未声明。P3a 把 `project_dir` 从 `build` 迁到 `proj` 后，
+> Win32 extern 仍留在 `build/api.yh` 的模块作用域，`proj` 不可见；该文件只在
+> Windows 目标上编译，本机 Darwin 门没有覆盖。`publish` 跳过、未产生 Release。
+> 修复后以 [0.0.17-rc.2](release-0.0.17-rc.2.md) 重新发布。
+
 本版在 0.0.16 基础上完成架构降熵 P0–P5、Session 参数化 S1–S4 与 SessionRoot S1，
 并把 `yh test` 从“每个测试二进制重链完整 LLVM 闭包”收敛为“按输出缓存链接 +
 最小测试链接”。无新增用户语言特性；可见变化见「从 0.0.16 升级的可见变化」。
@@ -121,15 +127,21 @@ windows-x64）由 `release.yml` 在 tag 推送后构建，结果以 Actions 与 
 
 ## 发布验收（用发布出去的二进制）
 
-待本 tag 的四端构建与 publish 完成后回填：
+本 tag **未发布**（`publish` 跳过，未产生 Release，资产未上传）：
 
-- 四端结果、资产清单（`yh-0.0.17-rc.1-<平台>.tar.gz` + `.sha256`）；
-- 本机 darwin-arm64 取种后 `just` / `just test` / `just selfhost-native` /
-  `just test-modules-build` 验收结果。
+- `windows-x64`：门禁红。`proj/project_dir.windows.x64.yh` 引用 `FindFirstFileA`
+  时「引用了未声明的名字」；根因是 Win32 extern 声明仍留在 `build/api.yh`，
+  而 `project_dir` 已迁入 `proj`（P3a），`proj` 不能依赖 `build`。
+- `linux-x64` / `linux-arm64`：success（闭包与门禁通过）。
+- `darwin-arm64`：构建中/结果见 Actions；不改变本 tag 未发布的结论。
+- 本机 darwin-arm64 的 `just build` / `YH_ANTLR=0 just full` 已通过，但本地门
+  不编译 Windows 平台源，未能提前暴露该错误。
 
 ## 已知限制
 
 - Linux `project_dir` 合并后的 syscall 分支只在 CI 的 Linux runner 真实执行；
   开发机仅做 `--syntax-check`。
+- 本地 Darwin 门不覆盖 Windows 平台源；rc.2 起把
+  `--emit-module proj --target x86_64-pc-windows-msvc` 加入打 tag 前自检。
 - 语义检查阶段仍首错即停（多错误目前只覆盖索引/装载阶段）。
 - Session 根仍保留兼容指针；线程池/常驻编译前需要继续 S2+。
