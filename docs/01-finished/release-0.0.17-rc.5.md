@@ -146,11 +146,16 @@ windows-x64）由 `release.yml` 在 tag 推送后构建，结果以 Actions 与 
 
 ## 发布验收（用发布出去的二进制）
 
-待本 tag 的四端构建与 publish 完成后回填：
-
-- 四端结果、资产清单（`yh-0.0.17-rc.5-<平台>.tar.gz` + `.sha256`）；
-- 本机 darwin-arm64 取种后 `just` / `just test` / `just selfhost-native` /
-  `just test-modules-build` 验收结果。
+- **四端**（`release.yml` run `47057223288`）：`linux-x64` / `linux-arm64` /
+  `darwin-arm64` / `windows-x64` 全部 success，`publish` 成功；Release 为
+  prerelease，8 个资产（四端 `yh-0.0.17-rc.5-<平台>.tar.gz` 与对应 `.sha256`）。
+  rc.1–rc.4 的 Windows 引导/链接/用例问题已全部消除。
+- **发布二进制验收**（本机 darwin-arm64）：`rm -rf bin && just fetch-seed` 取到
+  `0.0.17-rc.5`（sha256 `ab8f4320…`，`--version` = `yh 0.0.17-rc.5`）；
+  `just`（dev）构建出同版本编译器；`YH_ANTLR=0 just test`、
+  `just selfhost-native`（并行专项门 14/14）、`just test-modules-build`
+  （project cases 128/128）全绿。ANTLR 参考层因本机缺 `antlr4_tool_runner`
+  按 CI 口径跳过。
 
 ## 已知限制
 
