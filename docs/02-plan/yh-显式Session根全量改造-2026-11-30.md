@@ -92,6 +92,9 @@ main / build
   `just test`/`selfhost-native` 绿；
 - 阻塞点：`support` 与 `errors` 的根参数化；
 - S1 完成：main 栈持有 SessionRoot；support 改为从 `errors.current_root()` 直接读写根。
+- 0.0.17 发布前修：SessionRoot 的 ErrState 分配从 `calloc` 改为内建 prelude
+  `malloc` + 显式清零——Windows 测试二进制走零 CRT/最小链接，没有 libc
+  `calloc`；`errors` 模块自身发射 weak `__yh_runtime_malloc`。
 - S2 已启动：support 内部入口具备显式根指针；`session_reset(root)`、`set_source_path(root, path)`、
   `bind_cfg(root, ...)` 与 `cfg_at(root)` 已迁移，main/build/test fixture 已适配；
   下一步迁移 source/buffer/name_pool 的其余访问器与 api。
