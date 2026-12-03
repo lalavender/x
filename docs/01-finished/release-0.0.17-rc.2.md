@@ -3,6 +3,12 @@
 rc 候选（prerelease）。种子链：0.0.16 → 0.0.17-rc.2（由 0.0.16 正式版种子
 构建；rc.1 未发布，无资产可取种）。
 
+> **未发布**：`windows-x64` 门红：`argv.windows.yh` 与 `argv.posix.yh` 同时被
+> 选入，`argv_utf8_rebuild_impl` 顶层符号重定义。根因是 0.0.16 种子不认识
+> `.posix` 源标签，在 Windows 上把 `.posix.yh` 也当普通文件编入；`.posix` 由
+> rc.2 自身引入，尚无可用的新种子。`publish` 跳过、未产生 Release。修复后以
+> [0.0.17-rc.3](release-0.0.17-rc.3.md) 重新发布。
+
 本 rc 的内容与 rc.1 相同，另修掉 rc.1 暴露的 Windows 编译失败：
 `proj/project_dir.windows.x64.yh` 的 `FindFirstFileA`/`FindNextFileA`/`FindClose`
 Win32 extern 声明随 `project_dir` 迁入 `proj`（原声明留在 `build/api.yh` 的模块
@@ -128,16 +134,23 @@ windows-x64）由 `release.yml` 在 tag 推送后构建，结果以 Actions 与 
 
 ## 发布验收（用发布出去的二进制）
 
-待本 tag 的四端构建与 publish 完成后回填：
+本 tag **未发布**（`publish` 跳过，未产生 Release，资产未上传）：
 
-- 四端结果、资产清单（`yh-0.0.17-rc.2-<平台>.tar.gz` + `.sha256`）；
-- 本机 darwin-arm64 取种后 `just` / `just test` / `just selfhost-native` /
-  `just test-modules-build` 验收结果。
+- `windows-x64`：门禁红。`compiler/cmd/yh/argv.windows.yh:49` 与
+  `argv.posix.yh:7` 同时声明 `argv_utf8_rebuild_impl`（顶层符号重定义）。
+  0.0.16 种子不认识 `.posix` 标签，Windows 上把 `.posix.yh` 也编入，
+  与 `.windows.yh` 重复。
+- `linux-x64` / `linux-arm64` / `darwin-arm64`：结果见 Actions；不改变本 tag
+  未发布的结论。
+- 本机 `just full` 与 Windows 目标模块自检均通过；但自检用的是新编译器，
+  它能识别 `.posix`，未模拟“旧种子编入所有新标签文件”的引导路径。
 
 ## 已知限制
 
 - Linux `project_dir` 合并后的 syscall 分支只在 CI 的 Linux runner 真实执行；
   开发机仅做 `--syntax-check`。
+- 新源标签（如 `.posix`）必须等含该支持的种子发布后才能用于**编译器自身**的
+  源码；否则旧种子会把新标签当普通文件名。
 - 语义检查阶段仍首错即停（多错误目前只覆盖索引/装载阶段）。
 - Session 根仍保留兼容指针；线程池/常驻编译前需要继续 S2+。
 - 本机完整 Windows 链接需要 `YH_WINDOWS_SDK`；打 tag 前只做模块级自检。
