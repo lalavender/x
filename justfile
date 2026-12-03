@@ -13,8 +13,9 @@
 #   just test            三层回归（ANTLR + 编译器语法 + 运行语义）
 #   just quick           日常迭代门（ANTLR + 编译器语法语料，约 20s）
 #   just test-libs       全部标准库测试（test 块 + 外部 runner + 专项/安装）
+#   just test-modules-build 项目级验收（build-check；约 30–40s，按需运行）
 #   just selfhost-native 本机全套门（候选两代固定点 + 全量语料，无需容器）
-#   just full            滚种子前的全量门（= test + selfhost-native）
+#   just full            滚种子前的全量门（= test + test-modules-build + selfhost-native）
 #   just ci-gate         分支门与 tag 发布共用的唯一四端门禁（CI 调这一条）
 #   just release-asset   把 ci-gate KEEP=1 留下的 cc4 冒烟并打包成发布资产
 #   just install         安装到 PREFIX（默认 /usr/local；DESTDIR 用作打包根）
@@ -159,6 +160,11 @@ keep := if KEEP == "" { "0" } else { KEEP }
 SKIP_CORPUS := env("SKIP_CORPUS", "0")
 skip_corpus := if SKIP_CORPUS == "" { "0" } else { SKIP_CORPUS }
 corpus_flag := if skip_corpus == "1" { "--skip-corpus" } else { "" }
+
+# 自举专项门并行数：默认 4。各门内部还有自己的并发（模块 worker / 用例），
+# 过高会增加 CPU 与内存争用；SELFHOST_GATES_JOBS=1 可恢复串行。
+SELFHOST_GATES_JOBS := env("SELFHOST_GATES_JOBS", "4")
+selfhost_gates_jobs := if SELFHOST_GATES_JOBS == "" { "4" } else { SELFHOST_GATES_JOBS }
 
 # LL10：x86_64 LLVM 语料与原生连续自举门。只在 Linux/x86_64 启动；
 # A 由 ARM64 种子经 qemu 交叉生成，B/C/D 均直接原生运行。
@@ -509,40 +515,51 @@ test-stdlib-unix: test-libs-core test-libs-extras test-sync-stress
 [windows]
 test-stdlib-windows: test-libs-core test-sync-stress
 
+# test-modules-build：项目级验收（tests/modules/build-check.py，128 项）。
+# 每个用例复制 fixture 后真实 build/run，覆盖模块解析、接口、链接与缓存；
+# 约 30–40s。已从 selfhost-native 默认门移出，改动项目/模块/链接/缓存时
+# 单独运行；full 与 ci-gate 仍会执行它。
+test-modules-build: stage-yh
+    YH_CACHE=off {{ py }} "{{ root }}/tests/modules/build-check.py" --compiler-path "{{ yh_run }}" {{ modcheck_flags }} {{ modcheck_work_flag }}
+
 # selfhost-native：本机全套门（无需容器、无 stage0）。
-# 旧种子迁移代 + 候选两代固定点 + 自解析/语法/运行语料 + 项目验收。
+# 旧种子迁移代 + 候选两代固定点 + 自解析/语法/运行语料 + 模块/test 门。
+# 项目级 build-check 已移出，按需运行 `just test-modules-build`。
 # link-cache 探针需要观测编译器调用的外部汇编/链接工具，因此它继续用
 # 仓库根 yh，不能用暂存副本。
 selfhost-native: stage-yh
-    YH_CACHE=off {{ py }} "{{ root }}/tests/selfhost/bootstrap/native-selfhost.py" --seed "{{ seed_abs }}" {{ selfhost_work_flag }} {{ corpus_flag }} {{ selfhost_keep_flag }}
-    YH_CACHE=off {{ py }} "{{ root }}/tests/selfhost/bootstrap/scratch-isolation.py" --compiler-path "{{ yh_run }}" --jobs 4
-    YH_CACHE=off {{ runtime_test }}
-    YH_CACHE=off {{ selfhost_flags_test }}
-    YH_CACHE=off {{ dead_strip_test }}
-    YH_CACHE=off {{ py }} "{{ root }}/tests/selfhost/gates/check-command.py" --compiler-path "{{ yh_run }}"
-    YH_CACHE=off {{ py }} "{{ root }}/tests/selfhost/gates/llvm-architecture.py" --compiler-path "{{ yh_run }}"
-    {{ py }} "{{ root }}/tests/selfhost/cache/llvm-global-cache.py" --compiler-path "{{ yh_run }}"
-    YH_CACHE=off {{ py }} "{{ root }}/tests/selfhost/gates/foreign-fs-build.py" --compiler-path "{{ yh_run }}"
-    YH_CACHE=off {{ cache_test }}
-    YH_CACHE=off {{ py }} "{{ root }}/tests/modules/check.py" --compiler-path "{{ yh_run }}"
-    YH_CACHE=off {{ py }} "{{ root }}/tests/modules/test-check.py" --compiler-path "{{ yh_run }}"
-    @cd "{{ root }}/libs" && YH_CACHE=off "{{ yh_run }}" test --timeout 60
-    YH_CACHE=off {{ py }} "{{ root }}/tools/compiler-tests.py" --compiler-path "{{ yh_run }}"
-    YH_CACHE=off {{ py }} "{{ root }}/tests/modules/build-check.py" --compiler-path "{{ yh_run }}" {{ modcheck_flags }} {{ modcheck_work_flag }}
+    {{ py }} "{{ root }}/tests/selfhost/gates/parallel-gates.py" --jobs {{ selfhost_gates_jobs }} \
+        --workdir "{{ fast_dir }}/gates" \
+        --gate native --env YH_CACHE=off -- {{ py }} "{{ root }}/tests/selfhost/bootstrap/native-selfhost.py" --seed "{{ seed_abs }}" {{ selfhost_work_flag }} {{ corpus_flag }} {{ selfhost_keep_flag }} \
+        --gate scratch --env YH_CACHE=off -- {{ py }} "{{ root }}/tests/selfhost/bootstrap/scratch-isolation.py" --compiler-path "{{ yh_run }}" --jobs 4 \
+        --gate runtime --env YH_CACHE=off -- {{ runtime_test }} \
+        --gate flags --env YH_CACHE=off -- {{ selfhost_flags_test }} \
+        --gate dead-strip --env YH_CACHE=off -- {{ dead_strip_test }} \
+        --gate check-command --env YH_CACHE=off -- {{ py }} "{{ root }}/tests/selfhost/gates/check-command.py" --compiler-path "{{ yh_run }}" \
+        --gate llvm-architecture --env YH_CACHE=off -- {{ py }} "{{ root }}/tests/selfhost/gates/llvm-architecture.py" --compiler-path "{{ yh_run }}" \
+        --gate global-cache -- {{ py }} "{{ root }}/tests/selfhost/cache/llvm-global-cache.py" --compiler-path "{{ yh_run }}" \
+        --gate foreign-fs --env YH_CACHE=off -- {{ py }} "{{ root }}/tests/selfhost/gates/foreign-fs-build.py" --compiler-path "{{ yh_run }}" \
+        --gate cache --env YH_CACHE=off -- {{ cache_test }} \
+        --gate modules-check --env YH_CACHE=off -- {{ py }} "{{ root }}/tests/modules/check.py" --compiler-path "{{ yh_run }}" \
+        --gate test-check --env YH_CACHE=off -- {{ py }} "{{ root }}/tests/modules/test-check.py" --compiler-path "{{ yh_run }}" \
+        --gate libs-test --env YH_CACHE=off --cwd "{{ root }}/libs" -- "{{ yh_run }}" test --timeout 60 \
+        --gate compiler-tests --env YH_CACHE=off -- {{ py }} "{{ root }}/tools/compiler-tests.py" --compiler-path "{{ yh_run }}"
 
-# full：滚种子前的全量门（test + selfhost-native）。test 已用等价编译器跑过
-# 一遍语料，selfhost-native 里重复的那遍用 SKIP_CORPUS=1 省掉（约 1 分钟）。
-full: test
+# full：滚种子前的全量门（test + test-modules-build + selfhost-native）。
+# test 已用等价编译器跑过一遍语料，selfhost-native 里重复的那遍用
+# SKIP_CORPUS=1 省掉（约 1 分钟）。
+full: test test-modules-build
     @SKIP_CORPUS=1 SEED="{{ seed_abs }}" SEED_DEST="{{ seed_dest_abs }}" just selfhost-native
 
 # ci-gate：分支门（ci.yml）与 tag 发布（release.yml）共用的唯一门禁定义。
-# 顺序：三层回归 test（含 libs 与工具门）→ 平台专项门 → 自举两代固定点。
+# 顺序：三层回归 test（含 libs 与工具门）→ 项目级 build-check → 平台专项门
+# → 自举两代固定点。
 # 语料只留 test 那一遍（自举门的用 SKIP_CORPUS=1 关掉），与 just full 口径一致。
 # CI 里必须配 YH_ANTLR=0（参考语法层要 Java + antlr venv，runner 没有）；
 # 本机直接跑则按缺省执行 ANTLR 层，比 CI 更严。
 # KEEP=1 保留 tmp/selfhost-dist 里的 cc4，供 release-asset 打包。
 # 新增测试或改门禁只改这里——两个 workflow 都只调这一条。
-ci-gate: test
+ci-gate: test test-modules-build
     @if [ -n "{{ platform_gate }}" ]; then just -d "{{ root }}" {{ platform_gate }}; fi
     @just -d "{{ root }}" SEED="{{ seed_abs }}" SKIP_CORPUS=1 SELFHOST_KEEP="{{ keep }}" SELFHOST_WORKDIR="{{ selfhost_dist }}" selfhost-native
 

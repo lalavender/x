@@ -1,6 +1,6 @@
 # yh 缓存设计
 
-修改时间：2026-11-06
+修改时间：2026-12-03（链接 manifest 按输出拆分）
 
 状态：**当前实现设计（C0–C4 已落地）**，记录 `yh build` 的四层缓存、全局
 content store 与接口就绪机制；链接驱动分离等剩余目标见
@@ -94,7 +94,8 @@ InterfaceReady
       index.check
       <key>.fir
       <key>.fchk
-    manifest/link.manifest
+    manifest/link.<out-hash>.manifest  # 每个输出一份链接缓存
+    manifest/link.manifest             # 完成过链接的固定哨兵
   check/...                         # yh check
   tmp/yh-test/check/...             # yh test
 ```
@@ -354,9 +355,11 @@ prepare → objects → key → args → libs → exec
 
 - `prepare`：选链接器、检查自举闭包、装配 C 项目输入；
 - `objects`：LLVM 模式下对象已由 worker 发布，这里只登记/校验；
-- `key`：计算链接键，查 `manifest/link.manifest`；
+- `key`：计算链接键，查该输出对应的 `manifest/link.<out-hash>.manifest`；
 - `args`：装配 argv；
 - `libs`：`[link]` / `[link-<os>-<arch>]` / `[c].libs` / 运行时；
+  `mb_link_opts(..., minimal)` 在没有显式 `--link` 选择时跳过项目 `[link]` 组，
+  供不需要项目静态闭包的测试二进制使用；
 - `exec`：lld/COFF/Mach-O worker，产物原子发布。
 
 ### 7.2 键
@@ -375,7 +378,9 @@ prepare → objects → key → args → libs → exec
 
 ### 7.3 manifest
 
-`manifest/link.manifest` 是 **32 字节**：
+链接缓存按输出路径拆分：`manifest/link.<out-hash>.manifest` 是 **32 字节**
+（`out-hash` 为输出路径的 64 位 FNV）。同一构建目录下的多个产物（例如
+`yh test` 的每个测试二进制）互不覆盖。
 
 ```text
 [0..16)   链接键
@@ -385,10 +390,11 @@ prepare → objects → key → args → libs → exec
 命中条件：
 
 - 输出文件存在；
-- link manifest 存在且内容匹配；
+- 该输出的 link manifest 存在且内容匹配；
 - 最终产物摘要匹配。
 
-命中直接返回，不执行 lld。
+命中直接返回，不执行 lld。固定文件 `manifest/link.manifest` 仍由每次成功
+链接写回，只作为“本构建目录完成过链接”的哨兵（见 §10.1），不参与命中判断。
 
 ### 7.4 发布
 
@@ -399,7 +405,7 @@ prepare → objects → key → args → libs → exec
 3. Darwin 额外校验版本/签名；
 4. `rename` 原子发布；
 5. 重新哈希最终产物；
-6. 写 link manifest。
+6. 写 `link.<out-hash>.manifest`，再写固定哨兵 `link.manifest`。
 
 失败不发布输出，也不写成功 manifest。
 
@@ -459,7 +465,8 @@ prepare → objects → key → args → libs → exec
   - worker 不写 `.fchk` / `.fir`；
   - 原因：capture 占冷编约四成时间，写下的记录在下一轮清空后不会被读。
 
-`manifest/link.manifest` 存在后才允许写函数缓存。
+`manifest/link.manifest` 作为“完成过链接”的哨兵存在后才允许写函数缓存；
+真正的链接命中记录在 `link.<out-hash>.manifest`。
 
 ### 10.2 `yh check`
 

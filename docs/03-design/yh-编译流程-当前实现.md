@@ -1,6 +1,6 @@
 # yh 当前编译流程（`yh build` 参考）
 
-修改时间：2026-11-29（同步模块数、架构守卫与目录归一）
+修改时间：2026-12-03（同步 build-check 门禁移出；链接 manifest 按输出拆分）
 
 状态：**当前实现参考**，不是目标架构。
 基线：`llvm` 分支 0.0.16 之后，20 个模块 / 219 个 `.yh` / 110 条 import 边
@@ -61,7 +61,7 @@ yh build
 | lower | `build/llvm_pipeline.yh::llvm_prepare_module_cached` | `ir.IRModule` |
 | 后端 | `backend.llvm_emit_module` | LLVM 文本 |
 | 桥 | `llvm_emit_publish` | `obj/<tag>.o` |
-| 链接 | `link/api.yh::mb_link` → `link/link_plan.yh` 六阶段 | 可执行文件 + `link.manifest` |
+| 链接 | `link/api.yh::mb_link` → `link/link_plan.yh` 六阶段 | 可执行文件 + `link.<out-hash>.manifest` |
 
 ---
 
@@ -473,14 +473,15 @@ worker 成功后父进程：
 3. **key**
    - 链接键：链接器/工具身份、target/ABI、优化级别、输出路径、对象内容、
      `--link` 库、lld/COFF 身份等；
-   - 命中 `manifest/link.manifest` 且输出摘要一致 → 跳过链接。
+   - 命中该输出对应的 `manifest/link.<out-hash>.manifest` 且输出摘要一致
+     → 跳过链接。
 4. **args**：统计对象行数，装配 argv。
 5. **libs**：`[link]` / `[link-<os>-<arch>]` / `[c].libs` / 运行时/系统库。
 6. **exec**
    - 内嵌 lld worker / COFF worker / Mach-O worker；
    - 校验产物架构/Darwin 签名；
    - `rename()` 原子发布；
-   - 写 `manifest/link.manifest`。
+   - 写 `manifest/link.<out-hash>.manifest`；再写固定哨兵 `manifest/link.manifest`。
 
 ### 6.4 库项目
 
@@ -511,9 +512,10 @@ worker 成功后父进程：
     asm/<project>-<module>.s             # build --emit-asm / 审阅
     manifest/<project>-<module>.manifest
     firc/<project>-<module>/...          # 函数 check/IR 缓存
-    manifest/link.manifest               # 链接缓存键/摘要
+    manifest/link.<out-hash>.manifest    # 每个输出的链接缓存键/摘要
+    manifest/link.manifest               # 完成过链接的固定哨兵
   check/...                              # yh check
-  tmp/yh-test/check/...                  # yh test
+  tmp/yh-test/check/...                  # yh test（目标模块用 .test 产物标签）
 ```
 
 `YH_BUILD_CACHE=<dir>` 迁移中间缓存树；默认可执行文件仍在 `.build`。
@@ -529,7 +531,7 @@ C4 起 `YH_CACHE` 指向全局 content store（默认平台缓存目录，`off` 
 | 模块接口/对象 | `iface/`、`obj/`、`manifest/` | 源文件 + 依赖接口 + target/ABI/opt + 编译器指纹 + 桥版本 | 跳过 worker |
 | 函数 check 切片 | `firc/...` `.fchk` + `index.check` | 函数 token 流 + 布局/签名事实 | 跳过函数重解析/重检查 |
 | 函数 IR | `firc/...` `.fir` + `index` | 上述 + 环境键 | 跳过 lowering |
-| 链接 | `manifest/link.manifest` | 工具/lld 身份 + target + 对象 + 输出 + 库 | 跳过 lld |
+| 链接 | `manifest/link.<out-hash>.manifest` | 工具/lld 身份 + target + 对象 + 输出 + 库 | 跳过 lld |
 | 全局 store | `$YH_CACHE/v1/{actions,outputs}` | ActionID + OutputID（SHA-256） | 跨目录复用中间产物 |
 | 测试 | `tmp/yh-test` | 模块键 + 测试选择摘要 | 仅测试构建 |
 
@@ -618,8 +620,16 @@ cc3 build compiler/ → cc4
 门：cc3/cc4 全部模块 .s/.s.i 逐字节相同
     + cc4 自解析全部 compiler/ 源文件
     + 全量语法/运行语料
-    + modules/项目验收
+    + modules/check + modules/test-check
 ```
+
+项目级 build-check 已从默认 selfhost-native 移出，按需运行
+`just test-modules-build`；`just full` 与 `ci-gate` 仍会执行它。
+整个后置门集合（native-selfhost、scratch、runtime、flags、dead-strip、
+check-command、llvm-architecture、global-cache、foreign-fs、cache、
+modules-check、test-check、libs-test、compiler-tests）经
+`tests/selfhost/gates/parallel-gates.py` 统一并行调度；
+`SELFHOST_GATES_JOBS=1` 可恢复串行。
 
 种子不入库；`just fetch-seed` 从 Release 下载。LLVM/lld 闭包由
 `just bootstrap`/`just llvm-host` 准备。

@@ -1,6 +1,6 @@
 # yh test 测试布局与运行约定
 
-修改时间：2026-11-06
+修改时间：2026-12-03
 
 本文把 `yh test` 的落盘布局、文件命名、平台选择、并发与门禁职责固定下来，
 供新增标准库/新增测试时直接照做。迁移背景与阶段见
@@ -56,7 +56,7 @@
 ## 5. 文件类测试的资源约定
 
 - 照 `libs/io/tests.test.yh`：`/tmp` 下按用例名区分的固定路径，逐例自建自清。
-- 逐例是独立进程（`YH_TEST_JOBS` 默认 4，最大 8），并行时路径不能撞。
+- 逐例是独立进程（`YH_TEST_JOBS` 默认 8，最大 8），并行时路径不能撞。
 - 沙箱可能拦截建目录/批量删除；失败时给出可操作提示，不静默跳过。
 - 宿主没有可写 `/tmp` 时退回项目 `tmp/` 下的用例目录。
 
@@ -65,6 +65,12 @@
 - 测试构建目录：`<项目根>/tmp/yh-test/check`；入口源码
   `tmp/yh-test/gen/<入口模块>/entry.yh`；测试二进制 `tmp/yh-test/bin/`；
   逐例日志 `tmp/yh-test/log/`。
+- 测试目标模块的产物标签追加 `.test`（对象/接口/manifest），依赖模块使用
+  测试中性标签；同一模块的两种变体互不覆盖。测试选择摘要只混入真正解析
+  测试体的模块，切换目标/文件不会让整条依赖链失效。
+- 每个测试二进制写独立的 `manifest/link.<out-hash>.manifest`；固定
+  `manifest/link.manifest` 只作完成哨兵。被测闭包不含 `backend`（LLVM 桥）
+  时不加载项目 `[link]` 组，只链对象、C 输入与系统库。
 - 同一项目的两个 `yh test` 会共享上述路径。自 2026-10-25（YT2d-3）起，
   `yh test` 在 `tmp/yh-test/.lock` 上用 `O_CREAT|O_EXCL` 建锁并写入 pid，
   **同项目运行串行化**；持有者已退出时按 pid + `kill(pid, 0)` 清理陈旧锁，
@@ -79,7 +85,11 @@
 | 门 | 内容 | 平台 |
 | --- | --- | --- |
 | `just test` | 语法/运行语料 + 模块 test-check + **无选择器** `yh test`（O0）+ 编译器测试 + TOML/JSON/fmt 外部门 | 本平台 |
-| `just selfhost-native` | 两代固定点 + 自解析 + 语料 + 项目验收 + 无选择器 `yh test`（O0） | 本平台 |
+| `just selfhost-native` | 两代固定点 + 自解析 + 语料 + 无选择器 `yh test`（O0）；项目级 build-check 已移出 | 本平台 |
+| `just test-modules-build` | 项目级 build-check（按需；`just full` / `ci-gate` 会执行） | 本平台 |
+
+`tests/modules/test-check.py` 的 38 项按 18 个互不共享 workdir 的组并行；
+`--jobs` 缺省 `min(8, CPU)`，`--jobs 1` 串行排查；PASS/FAIL 仍按固定组序输出。
 | `just test-libs` | 全部标准库：缺测试提示 + `yh test`（O0/O2）+ cli/os/libc runner + TOML/string/num/fmt 专项与安装后导入 | Linux/Darwin CI 同一目标 |
 
 - `just test-libs` 是标准库测试唯一入口；旧 `libs-test`/`libs-test-o2`/`test-lib-tests` 已删除。

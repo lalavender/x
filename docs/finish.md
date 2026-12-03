@@ -1,9 +1,51 @@
 # finish
 
-滚动日志：只保留最近条目（当前为 2026-11-17 ～ 2026-11-30），靠前条目为最新状态。
+滚动日志：只保留最近条目（当前为 2026-11-17 ～ 2026-12-03），靠前条目为最新状态。
 更早条目按批次归档在
 [finish 历史归档](01-finished/archive/2026-09/finish-历史归档-2026-09-27至2026-10-21.md)
 （文件名区间是首档范围，内容已含 2026-10-22 ～ 2026-11-03 的两批迁入条目）；新增条目写在最前。
+
+## 2026-12-03：yh test 性能优化（独立链接 manifest / 最小测试链 / .test 变体）
+
+**结果**：`yh test` 全部热跑 6.30 s → **1.14 s**（0 编译 / 0 次 lld）；
+`yh test errors` 冷 1.99 s → **1.08 s**、热 0.62 s → **0.53 s**，测试二进制
+6.4 MB → **90 KB**；`compiler-tests.py` 热跑 15–17 s → **6.38 s**。
+
+- 链接缓存改为 `manifest/link.<out-hash>.manifest`，固定 `link.manifest`
+  只作完成哨兵；测试闭包不含 `backend` 时 `mb_link_opts(..., minimal)`
+  跳过项目 `[link]` 组。
+- 测试目标模块使用 `.test` 产物标签，依赖用测试中性标签；worker 新增
+  `--test-filter`，模块键只对实际解析测试体的模块混入选择摘要。
+- `YH_TEST_JOBS` 缺省 8；新增 `link_plan.test.yh` 与 `ytestmulti` 集成用例。
+- 验证：`just dev`/`just build`、`just test`（本机 `YH_ANTLR=0`，antlr4
+  环境缺包）、`just test-modules-build` 128/128。
+- 记录：[yh-test性能优化-2026-12-03.md](01-finished/yh-test性能优化-2026-12-03.md)。
+
+## 2026-12-03：项目级 build-check 移出 selfhost-native
+
+**结果**：`just selfhost-native` 不再默认执行
+`tests/modules/build-check.py`（128 项、约 30–40s）；新增按需目标
+`just test-modules-build`。`just full` 与 `just ci-gate` 显式依赖该目标，
+滚种子/CI 的四端项目验收不变。同步更新 README、compiler/README、AGENTS
+与编译流程/test 布局文档。
+
+- `tests/modules/test-check.py` 的 42 项按 19 个互不共享 workdir 的组并行；
+  默认 `--jobs min(8, CPU)`，实测 12.36s → 2.04s（jobs=8），PASS/FAIL 行
+  与串行逐行一致；`--jobs 1` 保留串行排查路径。
+- `selfhost-native` 的 14 个门（含 native-selfhost 与 9 个缓存/平台专项门、
+  modules/test-check、libs test、compiler-tests）统一经新增
+  `tests/selfhost/gates/parallel-gates.py` 并行执行（`SELFHOST_GATES_JOBS`
+  缺省 4）；门内仍保持自身并发，输出按门顺序汇总，失败返回非零。
+  实测 `SKIP_CORPUS=1 just selfhost-native` 88s → **27.6s**；完整
+  `just selfhost-native`（含语料）140s → **32.3s**，14/14 通过（native
+  31.0s 时其余门已全部隐藏）。
+- `yh test` 同步优化（链接 manifest 按输出路径拆分、测试二进制最小链接、
+  测试选择键作用域）见上方同日「yh test 性能优化」条目。
+- 校验：`YH_ANTLR=0 just test` 44.7s 通过；`just test-modules-build` 128/128
+  （39.8s）；`SKIP_CORPUS=1 just selfhost-native` 27.6s、完整
+  `just selfhost-native` 32.3s 均通过且日志不再出现 project cases；
+  `just arch-check`、`just dev`、`just docs-check` 通过。
+- 未滚种子。
 
 ## 2026-11-30：CI 发布去重（tag 提交让位分支门）
 

@@ -4,25 +4,32 @@
 覆盖测试发现、doctest 目标绑定、模块/文件选择、--list/--no-run、
 测试专用导入不进入生产构建，以及测试体错误只在测试模式报错。
 
+用例按互不共享工作目录的组并行执行；断言结果按固定顺序统一打印，
+输出与串行运行时逐行一致（便于比对回归）。
+
 用法：
     python3 tests/modules/test-check.py [--compiler-path ./yh]
                                         [--workdir ../tmp/test-check]
+                                        [--jobs N]
 
 退出码：全部通过 0；有失败 1。
 """
 
 import argparse
+import concurrent.futures
 import os
 import platform
 import shutil
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
 PROJ = HERE / "projects"
 DEFAULT_WORK = ROOT / "tmp" / "test-check"
+DEFAULT_JOBS = max(1, min(8, os.cpu_count() or 1))
 
 
 def remove_tree(path: Path) -> None:
@@ -34,13 +41,16 @@ def remove_tree(path: Path) -> None:
 
 
 class Checker:
-    def __init__(self, compiler: Path, work: Path):
+    def __init__(self, compiler: Path, work: Path, jobs: int = 1):
         self.compiler = compiler
         self.work = work
-        self.failed = 0
+        self.jobs = max(1, jobs)
         self.darwin_arm64 = (
             sys.platform == "darwin" and platform.machine() in ("arm64", "aarch64"))
         self.expected_tests = 8 if self.darwin_arm64 else 7
+        # 每个并行组独占一个 thread-local 结果列表；check 不直接打印，
+        # 由 run_all 按组顺序统一输出，避免并发时 PASS/FAIL 行交错。
+        self._local = threading.local()
 
     def prepare(self, fixture: str, case: str) -> Path:
         """复制 fixture 到独立工作目录，返回项目根。"""
@@ -64,11 +74,11 @@ class Checker:
         return proc
 
     def check(self, case: str, ok: bool, detail: str = ""):
-        if ok:
-            print(f"PASS {case}")
-            return
-        self.failed += 1
-        print(f"FAIL {case}" + (f": {detail}" if detail else ""))
+        results = getattr(self._local, "results", None)
+        if results is None:
+            results = []
+            self._local.results = results
+        results.append((case, ok, detail))
 
     def expect_ok(self, case: str, proc, *needles: str):
         ok = proc.returncode == 0
@@ -81,11 +91,13 @@ class Checker:
         self.check(case, proc.returncode != 0 and needle in text,
                    f"退出码 {proc.returncode}，诊断缺少 {needle!r}")
 
-    def run_all(self) -> int:
-        self.work.mkdir(parents=True, exist_ok=True)
+    # —— 并行组：每组使用独立 workdir，组内保持原有顺序 ——
+
+    def group_discover(self):
+        """发现/选择/过滤：同一项目的只读 --list 序列。"""
+        p = self.prepare("ytest", "discover")
 
         # 1. 全项目发现：跨文件私有目标、文档目标种类、平台文件筛选。
-        p = self.prepare("ytest", "discover")
         proc = self.run(p, "--list")
         lines = [line for line in proc.stdout.splitlines() if line.strip()]
         text = "\n".join(lines)
@@ -125,6 +137,10 @@ class Checker:
         self.check("list-filter", proc.returncode == 0 and len(lines) == 1,
                    f"退出码 {proc.returncode}，输出 {lines}")
 
+    def group_basic(self):
+        """检查/执行/无 main 模块：同一项目的顺序多次运行（复用测试构建缓存）。"""
+        p = self.prepare("ytest", "basic")
+
         # 5. --no-run 检查全部测试体；默认无 --no-run 也走检查。
         proc = self.run(p, "--no-run")
         self.expect_ok("no-run", proc, "测试构建通过:",
@@ -138,7 +154,8 @@ class Checker:
         self.expect_ok("module-without-main", proc, "测试构建通过:",
                        f"{self.expected_tests} 个用例")
 
-        # 5c. YT2a：测试体降低为模块内函数，$assert 降为 __yh_test_assert 调用。
+    def group_lowered(self):
+        """测试体降低为模块内函数。"""
         lowered = self.prepare("ytest", "lowered")
         proc = self.run(lowered, "--no-run", "--emit-llvm")
         self.expect_ok("emit-llvm", proc, "测试构建通过:")
@@ -156,7 +173,8 @@ class Checker:
                    f"llvm 断言调用 {('__yh_test_assert' in llvm_text)}，"
                    f"nm 输出缺少测试符号")
 
-        # 5d. YT2b：逐例执行、PASS 记录与汇总。
+    def group_execute(self):
+        """逐例执行、PASS 记录与汇总。"""
         run = self.prepare("ytest", "execute")
         proc = self.run(run)
         pass_lines = [line for line in proc.stdout.splitlines()
@@ -168,7 +186,8 @@ class Checker:
                    in proc.stdout,
                    f"退出码 {proc.returncode}，输出 {proc.stdout[-400:]!r}")
 
-        # 5e. 失败路径：断言位置、提前退出、崩溃都算失败，后续用例继续。
+    def group_fail(self):
+        """失败路径：断言位置、提前退出、崩溃都算失败，后续用例继续。"""
         bad = self.prepare("ytestfail", "execute-fail")
         proc = self.run(bad)
         out = proc.stdout
@@ -184,7 +203,9 @@ class Checker:
                    and "FAIL app::src/app/lib.yh::test::崩溃不算通过" in out,
                    "提前退出或崩溃被误判为通过")
 
-        # 5g. --filter 作用于执行；无匹配时报错。
+    def group_filter(self):
+        """--filter 作用于执行；无匹配时报错。"""
+        p = self.prepare("ytest", "execute-filter")
         proc = self.run(p, "--filter", "跨文件")
         pass_lines = [line for line in proc.stdout.splitlines()
                       if line.startswith("PASS ")]
@@ -195,7 +216,8 @@ class Checker:
         proc = self.run(p, "--filter", "不存在的测试名")
         self.expect_fail("execute-filter-no-match", proc, "没有匹配的测试用例")
 
-        # 5h. testing.fail / testing.skip 与断言消息。
+    def group_skip_timeout(self):
+        """testing.fail / testing.skip、逐例日志与超时。"""
         skip = self.prepare("ytestskip", "execute-skip")
         proc = self.run(skip)
         out = proc.stdout
@@ -232,8 +254,8 @@ class Checker:
                    f"退出码 {proc.returncode}，输出 {out[-500:]!r}，"
                    f"stderr {proc.stderr[-300:]!r}")
 
-        # 5j. 先做生产构建再跑测试：测试构建不得复用生产模块缓存
-        # （生产接口没有 __yh_test_* 导出，复用会让测试入口找不到测试函数）。
+    def group_prod_then_test(self):
+        """先生产构建再跑测试：测试构建不得复用生产模块缓存。"""
         both = self.prepare("ytest", "prod-then-test")
         prod = subprocess.run([str(self.compiler), "build"], cwd=both,
                               capture_output=True, text=True, timeout=300)
@@ -245,14 +267,15 @@ class Checker:
                    f"生产 {prod.returncode}，测试 {proc.returncode}，"
                    f"输出 {proc.stdout[-300:]!r}")
 
-        # 5l. 跨目标测试构建：Linux 目标下 printf 运行时走 syscall、不声明
-        # @write，测试断言运行时必须自己补声明（曾出现 use of undefined value）。
+    def group_cross_target(self):
+        """跨目标测试构建：运行时声明必须由测试构建自己补。"""
         cross = self.prepare("ytestskip", "cross-target")
         proc = self.run(cross, "--no-run", "--target", "aarch64-unknown-linux-gnu")
         self.check("cross-target-test-build", proc.returncode == 0,
                    f"退出码 {proc.returncode}，stderr {proc.stderr[-400:]!r}")
 
-        # 5m. 并行执行：默认并行度与串行结果一致，且输出顺序与 --list 相同。
+    def group_parallel(self):
+        """并行执行：默认并行度与串行结果一致，顺序与 --list 相同。"""
         par = self.prepare("ytestparallel", "parallel")
         listed = [line.split("  ")[0] for line in
                   self.run(par, "--list").stdout.splitlines() if line.strip()]
@@ -270,11 +293,12 @@ class Checker:
                    f"并行 {para.returncode} 串行 {seri_proc.returncode}，"
                    f"顺序 {pass_order} vs {listed}")
 
-        # 5n. 测试构建缓存：同一选择第二次命中；选择范围变化必须重新编译
-        # （模块键含本轮选中测试集合的摘要）。
+    def group_cache(self):
+        """测试构建缓存：同选择命中，选择变化必须重编译。"""
         cachep = self.prepare("ytest", "test-cache")
         self.run(cachep)
         warm = self.run(cachep)
+        module_run = self.run(cachep, "app")
         narrow = self.run(cachep, "src/app/more.yh")
         self.check("test-build-cache-hit",
                    warm.returncode == 0 and "[缓存]" in warm.stdout
@@ -285,8 +309,40 @@ class Checker:
                    narrow.returncode == 0 and "[编译] app" in narrow.stdout
                    and "结果: 2 passed; 0 skipped; 0 failed" in narrow.stdout,
                    f"退出码 {narrow.returncode}，输出 {narrow.stdout[:400]!r}")
+        self.check("test-cache-dependency-reused",
+                   module_run.returncode == 0 and narrow.returncode == 0
+                   and "[编译] helper" not in narrow.stdout,
+                   f"module {module_run.returncode}，narrow {narrow.returncode}，"
+                   f"输出 {narrow.stdout[:500]!r}")
 
-        # 5o. 项目外单文件：临时单模块、不装入相邻文件、可导入标准库。
+    def group_multi_link(self):
+        """多模块测试：独立 link manifest，且无 backend 时走最小链接。"""
+        multi = self.prepare("ytestmulti", "multi-link")
+        first = self.run(multi)
+        bins = sorted(p for p in (multi / "tmp/yh-test/bin").glob("ytestmulti-*")
+                      if ".rec." not in p.name)
+        manifests = sorted((multi / "tmp/yh-test/check/manifest").glob(
+            "link.*.manifest"))
+        self.check("multi-link-test-binaries",
+                   first.returncode == 0
+                   and len(bins) == 2
+                   and "结果: 2 passed; 0 skipped; 0 failed" in first.stdout,
+                   f"退出码 {first.returncode}，可执行文件 {bins}，"
+                   f"输出 {first.stdout[-400:]!r}，stderr {first.stderr[-300:]!r}")
+        self.check("multi-link-manifests",
+                   len(manifests) == 2,
+                   f"独立 link manifest 数量 {len(manifests)}：{manifests}")
+        before = {p.name: p.stat().st_mtime_ns for p in bins}
+        second = self.run(multi)
+        after = {p.name: p.stat().st_mtime_ns for p in bins}
+        self.check("multi-link-warm-no-recompile",
+                   second.returncode == 0 and before == after
+                   and "[编译]" not in second.stdout,
+                   f"退出码 {second.returncode}，mtime {before} -> {after}，"
+                   f"输出 {second.stdout[:500]!r}")
+
+    def group_single_file(self):
+        """项目外单文件：临时单模块、不装入相邻文件、可导入标准库。"""
         single = self.work / "single-file"
         remove_tree(single)
         shutil.copytree(HERE / "single", single,
@@ -317,7 +373,8 @@ class Checker:
                    and proc.returncode == 0,
                    "相邻文件被错误装入")
 
-        # 5f. --no-run 只构建，不执行。
+    def group_no_exec(self):
+        """--no-run 只构建，不执行。"""
         noexec = self.prepare("ytest", "no-exec")
         proc = self.run(noexec, "--no-run")
         self.check("no-run-does-not-execute",
@@ -325,7 +382,9 @@ class Checker:
                    and "未执行" in proc.stdout,
                    f"退出码 {proc.returncode}，输出 {proc.stdout[-300:]!r}")
 
-        # 6. 测试专用导入不进入生产构建；生产 build 跳过 helper。
+    def group_production(self):
+        """测试专用导入不进入生产构建；生产 build 跳过 helper。"""
+        p = self.prepare("ytest", "production")
         proc = subprocess.run([str(self.compiler), "build"], cwd=p,
                               capture_output=True, text=True, timeout=300)
         self.check("test-only-import-production",
@@ -338,7 +397,8 @@ class Checker:
                    prod_objects and "__yh_test_" not in prod_nm.stdout,
                    f"对象数 {len(prod_objects)}")
 
-        # 7. 空模块/空项目：--list 成功且为空；--no-run 对零用例报错。
+    def group_empty(self):
+        """空模块/空项目：--list 成功且为空；--no-run 对零用例报错。"""
         empty = self.prepare("ytestempty", "empty")
         proc = self.run(empty, "--list")
         self.check("zero-list", proc.returncode == 0 and not proc.stdout.strip(),
@@ -346,12 +406,15 @@ class Checker:
         proc = self.run(empty, "--no-run")
         self.expect_fail("zero-no-run", proc, "没有找到测试用例")
 
-        # 8. 模块 selector 下零用例。
+    def group_module_zero(self):
+        """模块 selector 下零用例。"""
+        p = self.prepare("ytest", "module-zero")
         proc = self.run(p, "helper", "--list")
         self.check("module-zero-list", proc.returncode == 0 and not proc.stdout.strip(),
                    f"退出码 {proc.returncode}，stdout={proc.stdout!r}")
 
-        # 9. 无效文档目标、重复名称、导入别名目标。
+    def group_bad_targets(self):
+        """无效文档目标、重复名称、导入别名目标。"""
         bad = self.prepare("ytestbad", "bad-target")
         self.expect_fail("bad-target", self.run(bad, "--list"), "文档测试目标")
         dup = self.prepare("ytestdup", "duplicate")
@@ -363,7 +426,8 @@ class Checker:
         self.expect_fail("import-alias-target", self.run(alias, "--list"),
                          "导入模块名")
 
-        # 10. 测试体语义错误只进入 yh test；生产 build 仍然成功。
+    def group_body_error(self):
+        """测试体语义错误只进入 yh test；生产 build 仍然成功。"""
         sem = self.prepare("ytestsem", "body-error")
         build = subprocess.run([str(self.compiler), "build"], cwd=sem,
                                capture_output=True, text=True, timeout=300)
@@ -372,19 +436,66 @@ class Checker:
         self.expect_fail("body-error-test", self.run(sem, "--no-run"),
                          "引用了未声明的名字")
 
-        return 1 if self.failed else 0
+    def _run_group(self, group):
+        """执行一个并行组，返回该组的 (case, ok, detail) 列表。"""
+        self._local.results = []
+        group()
+        return self._local.results
+
+    def run_all(self) -> int:
+        self.work.mkdir(parents=True, exist_ok=True)
+        groups = [
+            self.group_discover,
+            self.group_basic,
+            self.group_lowered,
+            self.group_execute,
+            self.group_fail,
+            self.group_filter,
+            self.group_skip_timeout,
+            self.group_prod_then_test,
+            self.group_cross_target,
+            self.group_parallel,
+            self.group_cache,
+            self.group_multi_link,
+            self.group_single_file,
+            self.group_no_exec,
+            self.group_production,
+            self.group_empty,
+            self.group_module_zero,
+            self.group_bad_targets,
+            self.group_body_error,
+        ]
+        if self.jobs == 1:
+            grouped = [self._run_group(group) for group in groups]
+        else:
+            with concurrent.futures.ThreadPoolExecutor(
+                    max_workers=self.jobs) as pool:
+                grouped = list(pool.map(self._run_group, groups))
+
+        failed = 0
+        for results in grouped:
+            for case, ok, detail in results:
+                if ok:
+                    print(f"PASS {case}")
+                else:
+                    failed += 1
+                    print(f"FAIL {case}" + (f": {detail}" if detail else ""))
+        return 1 if failed else 0
 
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="yh test（YT1）项目验收")
     ap.add_argument("--compiler-path", default=str(ROOT / "yh"))
     ap.add_argument("--workdir", default=str(DEFAULT_WORK))
+    ap.add_argument("--jobs", type=int, default=DEFAULT_JOBS,
+                    help=f"并行组数（缺省 {DEFAULT_JOBS}；1 为串行）")
     args = ap.parse_args()
     compiler = Path(args.compiler_path).resolve()
     if not compiler.exists():
         print(f"编译器不存在: {compiler}")
         return 1
-    return Checker(compiler, Path(args.workdir).resolve()).run_all()
+    return Checker(compiler, Path(args.workdir).resolve(),
+                   max(1, args.jobs)).run_all()
 
 
 if __name__ == "__main__":

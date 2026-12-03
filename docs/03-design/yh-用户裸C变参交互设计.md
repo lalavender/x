@@ -1,6 +1,6 @@
 # yh 用户裸 C 变参交互设计
 
-修改时间：2026-11-06
+修改时间：2026-12-03
 
 状态：分析/设计稿（2026-11-05，未实施；不改变仓库现状）
 目标平台：Linux/x86_64、Linux/AArch64、macOS/ARM64、Windows/x86_64
@@ -477,7 +477,8 @@ C 函数指针；`extern enum` 可按 `i32` 读取（或后续显式允许）。
 ```sh
 just                     # 构建
 just test                # 语法 + 编译器语法 + 运行语义
-just selfhost-native     # 两代固定点 + 自解析 + 全量语料 + 项目验收
+just selfhost-native     # 两代固定点 + 自解析 + 全量语料 + 模块/test 门
+just test-modules-build  # 项目级验收（build-check，按需）
 just test-llvm-linux-arm64   # Linux/AArch64 ABI 专项（容器）
 ```
 

@@ -62,7 +62,8 @@ bin/yh-<平台>-<架构>（Release 种子）──yh build──▶ yh ──自
 just fetch-seed         # 首次：从 Release 下载本平台种子到 bin/
 just                    # 用 bin/yh-<平台>-<架构> 冷编本目录项目，产出仓库根 yh
 just test               # 三层回归：ANTLR 语法 + 编译器语法模式 + 运行语义
-just selfhost-native    # 本机主门：两代固定点 + 自解析 + 全量语料 + 模块/项目验收
+just test-modules-build # 项目级验收（build-check，按需）
+just selfhost-native    # 本机主门：两代固定点 + 自解析 + 全量语料 + 模块/test 门
 just code-stats         # 统计 compiler/ 下 yh 源码规模
 just seed               # 滚种子（仅在 test 与 selfhost-native 全绿后执行）
 ```

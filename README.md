@@ -220,6 +220,7 @@ pub fn main() int {
 ```sh
 just test               # 三层回归
 just test-libs          # 全部标准库测试
+just test-modules-build # 项目级验收（build-check，按需）
 just selfhost-native    # 自举主门
 ```
 
@@ -231,7 +232,7 @@ just selfhost-native    # 自举主门
   （首次运行会下载 `antlr4-<版本>-complete.jar` 到 `~/.m2/repository/org/antlr/antlr4`）
   与 `pip install antlr4-python3-runtime==4.13.2`（装给运行门禁的 `python3`）。
   没有这些前置时用 `YH_ANTLR=0 just test` 跳过该层（CI 即此口径，Windows 宿主默认跳过）。
-- `just selfhost-native` 覆盖两代固定点、自解析、全量语料、模块与项目验收。
+- `just selfhost-native` 覆盖两代固定点、自解析、全量语料、模块与 test 门；项目级 build-check 已移出，按需运行 `just test-modules-build`（`just full` / `ci-gate` 仍会执行）。
 - `just test-libs` 运行全部标准库测试：`libs/` 的 test 块（O0/O2）、cli/os/libc 外部 runner，以及 TOML/string/num/fmt 专项与安装后仓库外导入。
 
 专项门：

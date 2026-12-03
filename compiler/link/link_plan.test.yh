@@ -1,0 +1,62 @@
+module link
+import support
+
+// ============================================================================
+// link_plan.test.yh —— 链接 manifest 路径拆分
+//
+// 只由 `cd compiler && ../yh test link` 执行。同一构建目录下多个产物（测试
+// 二进制）必须各有独立的 link.<out-hash>.manifest，否则会互相覆盖缓存。
+// 固定哨兵 manifest/link.manifest 仍由 mb_link_exec 单独写出。
+// ============================================================================
+
+// lp_copy_path：复制 LinkPlan 里的 manifest 路径到测试缓冲；返回长度。
+fn lp_copy_path(p *LinkPlan, out *u8) int {
+    let i int = 0
+    for p.link_manifest[i] != 0 {
+        out[i] = p.link_manifest[i]
+        i += 1
+    }
+    out[i] = 0
+    return i
+}
+
+// lp_same_path：比较两个 NUL 结尾路径；1 = 相同。
+fn lp_same_path(a *u8, b *u8) int {
+    let i int = 0
+    for a[i] != 0 || b[i] != 0 {
+        if (a[i] != b[i]) { return 0 }
+        i += 1
+    }
+    return 1
+}
+
+test "链接 manifest 按输出路径拆分" {
+    let build [96]u8
+    let bn int = support.append_str(&build[0], 0, "/tmp/yh-link-manifest-test")
+    build[bn] = 0
+    let boff int = support.tml_intern_str_at(lsession(), &build[0], 0, bn)
+    $assert(boff >= 0, "intern 构建目录")
+
+    let p LinkPlan
+    p.build_off = boff
+    p.out_path = "bin/a"
+    $assert(mb_link_manifest_path(&p) == 0, "生成 a 的 manifest 路径")
+    let first [620]u8
+    let first_n int = lp_copy_path(&p, &first[0])
+    $assert(first_n > 20, "manifest 路径不能为空")
+    if (first_n <= 20) { return }
+    $assert(first[first_n - 9] == '.' && first[first_n - 8] == 'm',
+        "路径必须以 .manifest 结尾")
+
+    // 不同输出路径必须落到不同 manifest，避免测试二进制互相覆盖。
+    p.out_path = "bin/b"
+    $assert(mb_link_manifest_path(&p) == 0, "生成 b 的 manifest 路径")
+    $assert(lp_same_path(&first[0], &p.link_manifest[0]) == 0,
+        "不同输出路径必须得到不同 manifest")
+
+    // 同一输出路径必须稳定，命中缓存时才能找到同一份记录。
+    p.out_path = "bin/a"
+    $assert(mb_link_manifest_path(&p) == 0, "重新生成 a 的 manifest 路径")
+    $assert(lp_same_path(&first[0], &p.link_manifest[0]) != 0,
+        "同一输出路径必须得到稳定 manifest")
+}

@@ -71,7 +71,8 @@ just arch-check         # 架构守卫（已接入 just test）：环=0、越界
 just docs-check         # 当前设计文档/README 的相对链接检查（已接入 just test）
 just version-check      # project.toml / YH_VERSION_TEXT / README 版本一致
 just bootstrap          # 首次/换机：准备固定 LLVM 闭包后冷编（一条命令，幂等）
-just selfhost-native    # 主门：两代固定点 + 自解析 + 全量语料 + 模块/项目验收
+just test-modules-build # 项目级验收（按需；full/ci-gate 会跑）
+just selfhost-native    # 主门：两代固定点 + 自解析 + 全量语料 + 模块/test 门
 just ci-gate            # CI 的唯一门禁（test + 平台专项 + 自举；分支门与 tag 发布共用）
 just release-asset      # 打包发布资产（需先 KEEP=1 just ci-gate；参数：tag 资产平台名）
 just llvm-host          # 只准备本机固定 LLVM 闭包（不编编译器）
@@ -86,7 +87,7 @@ just seed               # 滚种子（仅在全绿后；拒绝带构建机路径
 ```
 
 
-## 架构不变量（2026-11-29 起机器校验）
+## 架构不变量
 
 - **目录名 = 模块名**：`compiler/<module>/`；唯一例外是 `main` 在
   `compiler/cmd/yh/`。新增模块必须同步 `tools/arch-audit.py` 的
@@ -133,13 +134,13 @@ C4/C6 专项 `tests/selfhost/cache/llvm-global-cache.py` 使用显式临时目�
 `llvm` 的祖先，不一致直接红。
 
 1. 在 `llvm` 上开发；写 `docs/01-finished/release-<tag>.md`（rc 与正式都要写）；
-   本地 `just test` + `just selfhost-native` 全绿。
+   本地 `just full` 全绿（test + 项目级 build-check + selfhost-native）。
 2. 改两处版本号、提交 `llvm`，再打 `git tag -a <ver>` → `release.yml` 四端并行构建、
    cc4 打包、发布 Release（rc tag 发 prerelease，资产同样含四端种子）。分支与 tag
    放在同一次 push（`git push origin llvm <ver>`）：HEAD 已带版本 tag 时分支门整体
    跳过，由 release 流水线跑同一份四端门禁，不会重复执行。
 3. **用发布出去的二进制验收**：`rm -rf bin && just fetch-seed` → `just` →
-   `just test` → `just selfhost-native`（两代固定点）。
+   `just test` → `just selfhost-native` → `just test-modules-build`（项目级验收）。
 4. 验收不过就在 `llvm` 上修、发下一个 rc（种子自动取上一个 Release）；禁止修改已
    发布 Release 的资产。
 

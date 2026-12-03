@@ -389,23 +389,46 @@ fn tc_test_key(tc *TcState, count int) u64 {
     return h
 }
 
-// tc_jobs：并行度（YH_TEST_JOBS，缺省 4，限制 1..8）。
+// tc_jobs：并行度（YH_TEST_JOBS，缺省 8，限制 1..8）。
 fn tc_jobs(tc *TcState) int {
     let off int = -1
     let olen int = 0
     if (proj.env_fetch("YH_TEST_JOBS", &off, &olen) != 0 || olen <= 0) {
-        return 4
+        return 8
     }
     let value int = 0
     let i int = 0
     for i < olen {
         let b u8 = support.pool_ctx_at(tc.session).data[off + i]
-        if (b < '0' || b > '9') { return 4 }
+        if (b < '0' || b > '9') { return 8 }
         value = value * 10 + (b.to_type(int) - 48)
         if (value > 8) { return 8 }
         i += 1
     }
     return value < 1 ? 1 : value
+}
+
+// tc_closure_has_backend：拓扑闭包是否含 LLVM 桥模块 backend。
+// backend 提供桥 extern；只有它进入测试二进制的闭包时，测试链接才必须继承
+// 项目 [link] 组里的桥/静态 LLVM/lld。模块名按字节比较，不依赖池里预先
+// intern 的常量。
+fn tc_closure_has_backend(tc *TcState, count int) int {
+    let i int = 0
+    for i < count {
+        let m int = proj.order_at(i)
+        if (proj.mod_at(m).name_len == 7) {
+            let off int = proj.mod_at(m).name_off
+            let data *u8 = support.pool_ctx_at(tc.session).data
+            if (data[off] == 'b' && data[off + 1] == 'a'
+                && data[off + 2] == 'c' && data[off + 3] == 'k'
+                && data[off + 4] == 'e' && data[off + 5] == 'n'
+                && data[off + 6] == 'd') {
+                return 1
+            }
+        }
+        i += 1
+    }
+    return 0
 }
 
 // tc_file_ordinal：文件在目标模块里的序号。
@@ -496,6 +519,10 @@ fn tc_build_and_run(tc *TcState, pj int, target int, order *int, first int, limi
     if (runner < 0) { return -1 }
     tc_clear_entry(pj)
     proj.mod_at(runner).is_entry = 1
+    // 使用发现阶段确定的 test_mod_filter：模块选择时只有目标解析测试体，
+    // 依赖按 test-dep 中性对象复用；`yh test` 全部时保持 -1，所有模块在一次
+    // 构建里解析各自测试体，避免每个 target 组把同一模块在 target/dep 两种
+    // 角色间来回切换、导致每轮都重编。
     if (proj.pj_bind_imports() != 0) { return -1 }
     let count int = proj.pj_topo(runner)
     if (count < 0) { return -1 }
@@ -524,7 +551,11 @@ fn tc_build_and_run(tc *TcState, pj int, target int, order *int, first int, limi
     if (link.cmd_mkdirs(support.arr_cstr(&bindir[0])) != 0) {
         return errors.fail("无法创建测试产物目录")
     }
-    if (link.mb_link(support.arr_cstr(&bin[0]), build_off, build_len, count, pj, build.link_state()) != 0) {
+    // 闭包不含 backend 时测试二进制不需要项目 [link] 里的桥/LLVM 闭包，
+    // 走最小链接；只有 link/build/testkit 等闭包确实引用桥时才全量链接。
+    let minimal int = tc_closure_has_backend(tc, count) == 0 ? 1 : 0
+    if (link.mb_link_opts(support.arr_cstr(&bin[0]), build_off, build_len, count,
+            pj, build.link_state(), minimal) != 0) {
         return -1
     }
     let log_dir [900]u8

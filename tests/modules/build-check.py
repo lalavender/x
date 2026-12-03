@@ -11,6 +11,9 @@
     iface   用例+方法  构建成功后破坏依赖接口，再构建必须拒绝
     rebind  用例+方法  构建后新增本地同名模块，必须重绑定并重编译
 
+默认不随 `just selfhost-native` 运行；按需用 `just test-modules-build`，
+`just full` 与 `just ci-gate` 会显式执行本脚本。
+
 usage: python3 tests/modules/build-check.py [--compiler-path ./yh]
                                           [--jobs N]
     用例之间互不依赖（每个用例在自己独占的 tmp/modcheck/<用例> 目录里重新
