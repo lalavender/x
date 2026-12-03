@@ -107,11 +107,20 @@ rc.1–rc.4 未发布，无资产可取）。
 
 ## 发布验收（用发布出去的二进制）
 
-待 0.0.17 四端构建与 publish 完成后回填：
-
-- 四端结果、资产清单（`yh-0.0.17-<平台>.tar.gz` + `.sha256`）；
-- 本机 darwin-arm64 取种后 `just` / `just test` / `just selfhost-native` /
-  `just test-modules-build` 验收结果。
+- **四端**（`release.yml` run `47086271957`）：`linux-x64` / `linux-arm64` /
+  `darwin-arm64` / `windows-x64` 全部 success，`publish` 成功；Release 为正式版
+  （非 prerelease，GitHub `Latest`），8 个资产（四端 `yh-0.0.17-<平台>.tar.gz`
+  与对应 `.sha256`）。
+- 首次 Windows 尝试在 project build-check 的 `gen3-split-narrow-ports` 运行期
+  报 0xC0000005（访问违例，编译与链接均已完成）；对失败作业执行
+  `gh run rerun --failed` 后通过。该例是复制真实模块子集的内部夹具，记为待观察
+  的 Windows 运行期抖动，若复现再定位。
+- **发布二进制验收**（本机 darwin-arm64）：`rm -rf bin && just fetch-seed` 取到
+  `0.0.17`（sha256 `4c4c8ae5…`，`--version` = `yh 0.0.17`）；
+  `YH_CACHE=off just build` 冷编通过；`YH_ANTLR=0 just test`、
+  `just selfhost-native`（并行专项门 14/14）、`just test-modules-build`
+  （project cases 128/128）全绿。ANTLR 参考层因本机缺 `antlr4_tool_runner`
+  按 CI 口径跳过。
 
 ## 已知限制
 

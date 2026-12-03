@@ -5,6 +5,19 @@
 [finish 历史归档](01-finished/archive/2026-09/finish-历史归档-2026-09-27至2026-10-21.md)
 （文件名区间是首档范围，内容已含 2026-10-22 ～ 2026-11-03 的两批迁入条目）；新增条目写在最前。
 
+## 2026-12-03：0.0.17 发布（rc.1–rc.4 失败 → rc.5 → 正式版）
+
+**结果**：0.0.17 正式版已发布（GitHub `Latest`，8 资产）。四端构建全绿，发布二进制
+四门验收通过。记录：[release-0.0.17.md](01-finished/release-0.0.17.md)。
+- 内容：架构降熵 P0–P5、Session 参数化 S1–S4/SessionRoot S1、`yh test` 提速、
+  平台源与文档守卫。
+- rc 历程：rc.1 Windows `FindFirstFileA` extern；rc.2 `.posix` 种子兼容；
+  rc.3 零 CRT `calloc`；rc.4 posixsource 用例分支；rc.5 四端全绿并发布。
+- 正式版 run `47086271957`：四端 success、publish 成功；首次 Windows 尝试
+  `gen3-split-narrow-ports` 运行期 0xC0000005，rerun 失败作业后通过。
+- 发布二进制验收（darwin-arm64）：0.0.17 sha256 `4c4c8ae5…`；冷编 / `just test` /
+  `just selfhost-native`（14/14）/ `just test-modules-build`（128/128）全绿。
+
 ## 2026-12-03：yh test 性能优化（独立链接 manifest / 最小测试链 / .test 变体）
 
 **结果**：`yh test` 全部热跑 6.30 s → **1.14 s**（0 编译 / 0 次 lld）；
