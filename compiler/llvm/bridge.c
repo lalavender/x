@@ -281,7 +281,11 @@ static int llvm_emit(const char *text, uint64_t length, const char *triple,
     }
     LLVMSetTarget(module, target_triple);
     LLVMPassBuilderOptionsRef options = LLVMCreatePassBuilderOptions();
-    LLVMPassBuilderOptionsSetVerifyEach(options, 1);
+    /* 逐遍验证是调试开关：目标机 O2 下它让 pass 段约慢 10×，产物逐字节相同。
+     * 默认关闭；YH_LLVM_VERIFY_EACH=1 恢复。pass 前/后的整模块验证仍然保留。 */
+    const char *verify_each = getenv("YH_LLVM_VERIFY_EACH");
+    LLVMPassBuilderOptionsSetVerifyEach(options,
+        verify_each != NULL && verify_each[0] == '1');
     LLVMErrorRef pass_error = LLVMRunPasses(module,
         opt_level == 0 ? "default<O0>" : "default<O2>", machine, options);
     LLVMDisposePassBuilderOptions(options);
