@@ -442,6 +442,7 @@ test: stage-yh
     YH_CACHE=off {{ py }} "{{ root }}/tests/yh-run/check.py" --compiler "{{ yh_run }}" {{ run_work_flag }}
     YH_CACHE=off {{ py }} "{{ root }}/tests/modules/test-check.py" --compiler-path "{{ yh_run }}"
     YH_CACHE=off {{ py }} "{{ root }}/tests/build-cache/check.py" --compiler-path "{{ yh_run }}"
+    {{ py }} "{{ root }}/tests/build-stamp/check.py" --compiler "{{ yh_run }}"
     YH_CACHE=off {{ py }} "{{ root }}/tests/modules/opt-level.py" --compiler-path "{{ yh_run }}" --workdir "{{ root }}/tmp/dep-opt"
     @cd "{{ root }}/libs" && YH_CACHE=off "{{ yh_run }}" test --timeout 60
     YH_CACHE=off {{ py }} "{{ root }}/tools/compiler-tests.py" --compiler-path "{{ yh_run }}"
@@ -465,6 +466,14 @@ test: stage-yh
 front-shadow: stage-yh
     YH_AST_FULL_CHECK=1 YH_AST_FULL_FILL=1 YH_CACHE=off {{ py }} "{{ root }}/tests/yh-run/check.py" --compiler "{{ yh_run }}" {{ run_work_flag }}
     @cd "{{ root }}/libs" && YH_AST_FULL_CHECK=1 YH_AST_FULL_FILL=1 YH_CACHE=off "{{ yh_run }}" check
+
+# fuzz：确定性变异门（1000 语法 + 20 完整编译）。
+fuzz:
+    {{ py }} "{{ root }}/tests/tools/fuzz/check.py" --compiler-path "{{ yh }}" --cases 1000 --full 20
+
+# fuzz-full：nightly 规模（10k 语法 + 100 完整编译）。
+fuzz-full:
+    {{ py }} "{{ root }}/tests/tools/fuzz/check.py" --compiler-path "{{ yh }}" --cases 10000 --full 100
 
 # quick：日常迭代门。只跑不依赖后端的语法语料（ANTLR + 编译器 --syntax-check），
 # 秒级到十几秒；运行语义与自举门留给 test/full。

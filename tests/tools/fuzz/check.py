@@ -20,7 +20,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
 MAX_SOURCE = 20000
-MAX_CASES = 2000
+MAX_CASES = 20000
 
 
 def corpus_files():
