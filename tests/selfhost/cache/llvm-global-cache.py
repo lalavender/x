@@ -32,6 +32,8 @@ def run(cmd, cwd, cache, env=None):
     complete = dict(os.environ)
     complete["YH_STDLIB"] = str(ROOT / "libs")
     complete["YH_CACHE"] = "off" if cache is None else str(cache)
+    # 本门验证模块级全局缓存，不能被构建级 stamp 短路；stamp 另有独立门。
+    complete["YH_BUILD_STAMP"] = "0"
     if env:
         complete.update(env)
     return subprocess.run([str(item) for item in cmd], cwd=cwd,

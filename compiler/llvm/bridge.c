@@ -13,6 +13,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <errno.h>
+#include <sys/stat.h>
 
 /* 宿主平台适配（W2）：Linux/Darwin 用 pthread_once + unlink；
  * Windows 用 InitOnceExecuteOnce + _unlink。桥只在初始化目标注册表时用一次
@@ -109,6 +110,36 @@ static void copy_diagnostic(char *out, uint64_t capacity, const char *message) {
 
 const char *yh_llvm_version(void) {
     return LLVM_VERSION_STRING;
+}
+
+/* yh_file_stat_ns：缓存 stamp 的 stat 指纹。mtime/ctime 用纳秒；
+ * Windows 只有秒级，退回秒。 */
+int yh_file_stat_ns(const char *path, unsigned long long *size,
+                    unsigned long long *mtime_ns,
+                    unsigned long long *ctime_ns) {
+    if (!path || !size || !mtime_ns || !ctime_ns) return -1;
+#ifdef _WIN32
+    struct _stat64 st;
+    if (_stat64(path, &st) != 0) return -1;
+    *mtime_ns = (unsigned long long)st.st_mtime * 1000000000ULL;
+    *ctime_ns = (unsigned long long)st.st_ctime * 1000000000ULL;
+#else
+    struct stat st;
+    if (stat(path, &st) != 0) return -1;
+#ifdef __APPLE__
+    *mtime_ns = (unsigned long long)st.st_mtime * 1000000000ULL
+        + (unsigned long long)st.st_mtimensec;
+    *ctime_ns = (unsigned long long)st.st_ctime * 1000000000ULL
+        + (unsigned long long)st.st_ctimensec;
+#else
+    *mtime_ns = (unsigned long long)st.st_mtim.tv_sec * 1000000000ULL
+        + (unsigned long long)st.st_mtim.tv_nsec;
+    *ctime_ns = (unsigned long long)st.st_ctim.tv_sec * 1000000000ULL
+        + (unsigned long long)st.st_ctim.tv_nsec;
+#endif
+#endif
+    *size = (unsigned long long)st.st_size;
+    return 0;
 }
 
 /* publish_detail：最近一次 publish_buffer 失败点的可读描述（A2 诊断，2026-11-05）。

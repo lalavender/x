@@ -1,0 +1,418 @@
+module build
+
+import support
+import proj
+
+// ============================================================================
+// build_stamp.yh —— 无改动构建的快速路径
+//
+// 内容：一次成功构建后写 32 字节 stamp（版本、输入指纹、产物 size/mtime）。
+// 下一次 build 在项目加载后先做 stat 指纹；全匹配且产物/链接清单仍在时直接
+// 返回，不再计算模块 ActionID、不再链接。stamp 只覆盖带入口的 build：
+// check/test/--emit-* 与库构建始终走完整路径。
+//
+// 指纹是 stat 级（路径 + size + mtime_ns），不替代模块缓存的内容哈希；
+// 任何 stat 失败、YH_CACHE=off 或 YH_BUILD_STAMP=0 都退回完整构建。
+// ============================================================================
+
+const BUILD_STAMP_VERSION u64 = 2
+const BUILD_STAMP_BYTES int = 40
+
+// st_mix_u64：小端 8 字节混入指纹。
+fn st_mix_u64(h *u64, value u64) void {
+    let bytes [8]u8
+    let i int = 0
+    for i < 8 {
+        bytes[i] = ((value >> (i * 8)) & 255).to_type(u8)
+        i += 1
+    }
+    proj.fnv(h, bytes[0])
+    proj.fnv(h, bytes[1])
+    proj.fnv(h, bytes[2])
+    proj.fnv(h, bytes[3])
+    proj.fnv(h, bytes[4])
+    proj.fnv(h, bytes[5])
+    proj.fnv(h, bytes[6])
+    proj.fnv(h, bytes[7])
+}
+
+// st_mix_text：NUL 结尾文本 + 结束标记。
+fn st_mix_text(h *u64, text *char) void {
+    if (text == 0) { proj.fnv(h, 255); return }
+    let i int = 0
+    for text[i] != 0 {
+        proj.fnv(h, text[i].to_type(u8))
+        i += 1
+    }
+    proj.fnv(h, 0)
+}
+
+@[extern] fn yh_file_stat_ns(path *char, size *u64, mtime *u64,
+    ctime *u64) int
+
+// st_mix_stat：路径、size、mtime_ns、ctime_ns；缺失时把 complete 置 0。
+fn st_mix_stat(h *u64, path *char, complete *int) void {
+    st_mix_text(h, path)
+    let size u64 = 0
+    let mtime u64 = 0
+    let ctime u64 = 0
+    if (path == 0
+        || yh_file_stat_ns(path, &size, &mtime, &ctime) != 0) {
+        complete[0] = 0
+        proj.fnv(h, 1)
+        return
+    }
+    proj.fnv(h, 0)
+    st_mix_u64(h, size)
+    st_mix_u64(h, mtime)
+    st_mix_u64(h, ctime)
+}
+
+// st_join：root + "/" + rel；rel 已是绝对路径时直接复制。0 = 成功。
+fn st_join(root_off int, rel_off int, rel_len int, out *u8, cap int) int {
+    let n int = 0
+    let absolute int = rel_len > 0 && support.pool_ctx_at(bsession()).data[rel_off] == '/'
+    if (absolute == 0) {
+        let root *char = proj.pool_str(root_off)
+        let i int = 0
+        for root[i] != 0 {
+            if (n + 1 >= cap) { return -1 }
+            out[n] = root[i].to_type(u8)
+            n += 1
+            i += 1
+        }
+        if (n == 0 || out[n - 1] != '/') {
+            if (n + 1 >= cap) { return -1 }
+            out[n] = '/'
+            n += 1
+        }
+    }
+    let i2 int = 0
+    for i2 < rel_len {
+        if (n + 1 >= cap) { return -1 }
+        out[n] = support.pool_ctx_at(bsession()).data[rel_off + i2]
+        n += 1
+        i2 += 1
+    }
+    out[n] = 0
+    return 0
+}
+
+// st_mix_env：把会影响产物的环境变量值混入指纹；缺失也有稳定标记。
+fn st_mix_env(h *u64, name *char) void {
+    st_mix_text(h, name)
+    let off int = -1
+    let olen int = 0
+    if (proj.env_fetch(name, &off, &olen) != 0) {
+        proj.fnv(h, 255)
+        return
+    }
+    proj.fnv(h, 0)
+    let i int = 0
+    for i < olen {
+        proj.fnv(h, support.pool_ctx_at(bsession()).data[off + i])
+        i += 1
+    }
+    proj.fnv(h, 254)
+}
+
+// st_project_file：项目根 + 相对文件；stat 失败置 complete=0。
+fn st_project_file(h *u64, root_off int, rel_off int, rel_len int,
+    complete *int) void {
+    let path [1200]u8
+    if (st_join(root_off, rel_off, rel_len, &path[0], 1200) != 0) {
+        complete[0] = 0
+        proj.fnv(h, 255)
+        return
+    }
+    st_mix_stat(h, support.arr_cstr(&path[0]), complete)
+}
+
+// st_project_manifest：项目根下的 project.toml。
+fn st_project_manifest(h *u64, p int, complete *int) void {
+    let root_off int = proj.proj_at(p).root_off
+    let path [1200]u8
+    let root *char = proj.pool_str(root_off)
+    let n int = 0
+    for root[n] != 0 && n < 1100 {
+        path[n] = root[n].to_type(u8)
+        n += 1
+    }
+    if (n == 0 || path[n - 1] != '/') {
+        path[n] = '/'
+        n += 1
+    }
+    let name *char = "project.toml"
+    let i int = 0
+    for name[i] != 0 {
+        path[n] = name[i].to_type(u8)
+        n += 1
+        i += 1
+    }
+    path[n] = 0
+    st_mix_stat(h, support.arr_cstr(&path[0]), complete)
+}
+
+// st_source_files：项目模型里全部源文件。
+fn st_source_files(h *u64, complete *int) void {
+    let count int = proj.file_count()
+    st_mix_u64(h, count.to_type(u64))
+    let i int = 0
+    for i < count {
+        let file *proj.PFile = proj.file(i)
+        let path *char = proj.pool_str(file.path_off)
+        st_mix_stat(h, path, complete)
+        i += 1
+    }
+}
+
+// st_project_inputs：每个项目的清单、C 输入与链接组声明。
+fn st_project_inputs(h *u64, complete *int) void {
+    let count int = proj.proj_count()
+    st_mix_u64(h, count.to_type(u64))
+    let p int = 0
+    for p < count {
+        st_project_manifest(h, p, complete)
+        let root_off int = proj.proj_at(p).root_off
+
+        let ci int = 0
+        st_mix_u64(h, proj.pproj_csource_count(p).to_type(u64))
+        for ci < proj.pproj_csource_count(p) {
+            let input proj.PInput = proj.pproj_csource_at(p, ci)[0]
+            st_project_file(h, root_off, input.path_off, input.path_len, complete)
+            ci += 1
+        }
+        let oi int = 0
+        st_mix_u64(h, proj.pproj_cobject_count(p).to_type(u64))
+        for oi < proj.pproj_cobject_count(p) {
+            let input proj.PInput = proj.pproj_cobject_at(p, oi)[0]
+            st_project_file(h, root_off, input.path_off, input.path_len, complete)
+            oi += 1
+        }
+        let li int = 0
+        st_mix_u64(h, proj.pproj_clib_count(p).to_type(u64))
+        for li < proj.pproj_clib_count(p) {
+            let lib proj.PInput = proj.pproj_clib_at(p, li)[0]
+            let j int = 0
+            for j < lib.path_len {
+                proj.fnv(h, support.pool_ctx_at(bsession()).data[lib.path_off + j])
+                j += 1
+            }
+            proj.fnv(h, 255)
+            li += 1
+        }
+
+        let gi int = 0
+        st_mix_u64(h, proj.pproj_link_group_count(p).to_type(u64))
+        let target_code int = proj.target_code_current()
+        for gi < proj.pproj_link_group_count(p) {
+            let group *proj.PLinkGroup = proj.pproj_link_group_at(p, gi)
+            // 只统计本目标生效的组；其他平台的组路径在本机不存在。
+            if (group.target == 0 || group.target == target_code) {
+                st_mix_u64(h, group.target.to_type(u64))
+                st_mix_u64(h, group.whole.to_type(u64))
+                let ii int = 0
+                st_mix_u64(h, proj.plink_group_item_count(group).to_type(u64))
+                for ii < proj.plink_group_item_count(group) {
+                    let item *proj.PLinkItem = proj.plink_group_item_at(group, ii)
+                    st_project_file(h, root_off, item.orig_off, item.orig_len, complete)
+                    ii += 1
+                }
+            }
+            gi += 1
+        }
+        p += 1
+    }
+}
+
+// build_stamp_enabled：只在带缓存的生产 build 上启用。
+fn build_stamp_enabled() int {
+    if (support.session_at(bsession()).check_only != 0) { return 0 }
+    if (support.session_at(bsession()).test_mode != 0) { return 0 }
+    if (proj.cfg().emit_kind != 0 || proj.cfg().emit_asm != 0) { return 0 }
+    let off int = -1
+    let olen int = 0
+    if (proj.env_fetch("YH_BUILD_STAMP", &off, &olen) == 0 && olen > 0) {
+        let value *char = proj.pool_str(off)
+        if (support.cstr_eq(value, "0") != 0 || support.cstr_eq(value, "off") != 0) {
+            return 0
+        }
+    }
+    if (proj.env_fetch("YH_CACHE", &off, &olen) == 0 && olen > 0) {
+        if (support.cstr_eq(proj.pool_str(off), "off") != 0) { return 0 }
+    }
+    return 1
+}
+
+// build_stamp_fingerprint：stat 级输入指纹；complete=0 表示不可用。
+fn build_stamp_fingerprint(out_path *char, links []*char, has_module int,
+    module_arg *char, complete *int) u64 {
+    let h u64 = proj.hash_init()
+    st_mix_text(&h, "yh-build-stamp")
+    st_mix_u64(&h, BUILD_STAMP_VERSION)
+    st_mix_text(&h, proj.cfg().target.triple)
+    st_mix_u64(&h, proj.cfg().opt_level.to_type(u64))
+    st_mix_u64(&h, proj.cfg().trimpath.to_type(u64))
+    st_mix_u64(&h, proj.cfg().module_mode.to_type(u64))
+    st_mix_u64(&h, support.session_at(bsession()).legacy_system.to_type(u64))
+    st_mix_text(&h, out_path)
+    st_mix_text(&h, bc().self_path)
+    st_mix_stat(&h, bc().self_path, complete)
+    if (has_module != 0) {
+        st_mix_text(&h, module_arg)
+    } else {
+        st_mix_text(&h, "")
+    }
+    st_mix_u64(&h, len(links).to_type(u64))
+    let i int = 0
+    for i < len(links) {
+        st_mix_text(&h, links[i])
+        i += 1
+    }
+    let envs [13]*char
+    envs[0] = "PATH"
+    envs[1] = "YH_CC"
+    envs[2] = "YH_LINK_STRIP"
+    envs[3] = "YH_LINK_DEAD_STRIP"
+    envs[4] = "YH_LINK_RUNTIME_FLAGS"
+    envs[5] = "YH_LLVM_SELFHOST_FLAGS"
+    envs[6] = "SDKROOT"
+    envs[7] = "MACOSX_DEPLOYMENT_TARGET"
+    envs[8] = "LIBRARY_PATH"
+    envs[9] = "LD_RUN_PATH"
+    envs[10] = "YH_LINK_MANIFEST_ONLY"
+    envs[11] = "YH_LLVM_SELFHOST"
+    envs[12] = 0.to_type(*char)
+    let ei int = 0
+    for envs[ei] != 0 {
+        st_mix_env(&h, envs[ei])
+        ei += 1
+    }
+    st_source_files(&h, complete)
+    st_project_inputs(&h, complete)
+    return h
+}
+
+// build_stamp_path：<build>/index/build.stamp。
+fn build_stamp_path(build_off int, out *u8, cap int) int {
+    let n int = support.append_str(out, 0, proj.pool_str(build_off))
+    n = support.append_str(out, n, "/index/build.stamp")
+    out[n] = 0
+    if (n >= cap) { return -1 }
+    return 0
+}
+
+// st_read_u64：从 stamp 字节读小端 u64。
+fn st_read_u64(data *u8, off int) u64 {
+    let value u64 = 0
+    let i int = 0
+    for i < 8 {
+        value = value | (data[off + i].to_type(u64) << (i * 8).to_type(u64))
+        i += 1
+    }
+    return value
+}
+
+// st_write_u64：把 u64 写成小端 8 字节。
+fn st_write_u64(data *u8, off int, value u64) void {
+    let i int = 0
+    for i < 8 {
+        data[off + i] = ((value >> (i * 8)) & 255).to_type(u8)
+        i += 1
+    }
+}
+
+// build_stamp_hit：1 = 输入、产物与链接清单都未变，可跳过构建。
+pub fn build_stamp_hit(build_off int, out_path *char, links []*char,
+    has_module int, module_arg *char) int {
+    if (build_stamp_enabled() == 0) { return 0 }
+    let complete int = 1
+    let fp u64 = build_stamp_fingerprint(out_path, links, has_module,
+        module_arg, &complete)
+    if (complete == 0) { return 0 }
+    let path [1200]u8
+    if (build_stamp_path(build_off, &path[0], 1200) != 0) { return 0 }
+    if (support.read_source_at(bsession(), support.arr_cstr(&path[0])) != 0) {
+        return 0
+    }
+    if (support.src_ctx_at(bsession()).length != BUILD_STAMP_BYTES) { return 0 }
+    let data *u8 = support.src_ctx_at(bsession()).data
+    if (st_read_u64(data, 0) != BUILD_STAMP_VERSION) { return 0 }
+    if (st_read_u64(data, 8) != fp) { return 0 }
+    let saved_size u64 = st_read_u64(data, 16)
+    let saved_mtime u64 = st_read_u64(data, 24)
+    let saved_ctime u64 = st_read_u64(data, 32)
+    let size u64 = 0
+    let mtime u64 = 0
+    let ctime u64 = 0
+    if (yh_file_stat_ns(out_path, &size, &mtime, &ctime) != 0) { return 0 }
+    if (size != saved_size || mtime != saved_mtime
+        || ctime != saved_ctime) {
+        return 0
+    }
+    let manifest [1200]u8
+    let mn int = support.append_str(&manifest[0], 0, proj.pool_str(build_off))
+    mn = support.append_str(&manifest[0], mn, "/manifest/link.manifest")
+    manifest[mn] = 0
+    if (proj.file_exists(support.arr_cstr(&manifest[0])) == 0) { return 0 }
+    let trace int = 0
+    let toff int = -1
+    let tlen int = 0
+    if (proj.env_fetch("YH_BUILD_STAMP_TRACE", &toff, &tlen) == 0 && tlen > 0) {
+        trace = 1
+    }
+    if (trace != 0) {
+        support.out_s("[构建缓存] stamp 命中\n")
+    }
+    return 1
+}
+
+// build_stamp_save：构建成功后写 stamp；失败静默，不影响构建结果。
+pub fn build_stamp_save(build_off int, out_path *char, links []*char,
+    has_module int, module_arg *char) void {
+    if (build_stamp_enabled() == 0) { return }
+    let complete int = 1
+    let fp u64 = build_stamp_fingerprint(out_path, links, has_module,
+        module_arg, &complete)
+    if (complete == 0) { return }
+    let size u64 = 0
+    let mtime u64 = 0
+    let ctime u64 = 0
+    if (yh_file_stat_ns(out_path, &size, &mtime, &ctime) != 0) { return }
+    let data [BUILD_STAMP_BYTES]u8
+    st_write_u64(&data[0], 0, BUILD_STAMP_VERSION)
+    st_write_u64(&data[0], 8, fp)
+    st_write_u64(&data[0], 16, size)
+    st_write_u64(&data[0], 24, mtime)
+    st_write_u64(&data[0], 32, ctime)
+    let path [1200]u8
+    if (build_stamp_path(build_off, &path[0], 1200) != 0) { return }
+    let temp [1400]u8
+    let n int = support.append_str(&temp[0], 0, support.arr_cstr(&path[0]))
+    n = support.append_str(&temp[0], n, ".tmp.")
+    n = support.append_int(&temp[0], n, getpid())
+    temp[n] = 0
+    let fd int = proj.open_temp(support.arr_cstr(&temp[0]))
+    if (fd < 0) { return }
+    if (support.write_all(fd, &data[0], BUILD_STAMP_BYTES) != 0 || close(fd) != 0) {
+        unlink(support.arr_cstr(&temp[0]))
+        return
+    }
+    if (rename(support.arr_cstr(&temp[0]), support.arr_cstr(&path[0])) != 0) {
+        unlink(support.arr_cstr(&temp[0]))
+    }
+}
+
+// build_output_path：-o 或项目默认产物路径；调用方保证 out 容量足够。
+fn build_output_path(out_arg *char, root_off int, root_len int,
+    build_off int, pj int, out *u8) int {
+    if (out_arg != 0) {
+        let n int = support.append_str(out, 0, out_arg)
+        out[n] = 0
+        return 0
+    }
+    if (proj.default_binary_path(root_off, root_len, build_off, pj, out) < 0) {
+        return -1
+    }
+    return 0
+}
