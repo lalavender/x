@@ -25,10 +25,27 @@ const CACHE_ACTION_HEAD_BYTES int = 24
 const CACHE_IO_BUFFER int = 65536
 const CACHE_READ_LIMIT int = 67108864 // 64 MiB：函数记录/模块对象足够
 
-// cs_open_out：以宿主正确的覆盖写旗标打开文件；失败返回 -1。
-fn cs_open_out(path *char) int {
-    let flg int = 0x241
-    if (support.tg_host_darwin() != 0) { flg = 0x601 }
+// cs_open_temp：独占、不跟随符号链接地打开缓存临时文件。
+// 失败返回 -1；调用方不得把已存在的路径当作可覆盖的临时文件。
+fn cs_open_temp(path *char) int {
+    unlink(path)
+    let flg int = 0x241 | 0x80
+    if (support.tg_host_darwin() != 0) {
+        flg = 0x601 | 0x800 | 0x100
+    } else if (support.tg_host_windows() == 0) {
+        flg = 0x241 | 0x80 | 0x20000
+    }
+    return open(path, flg, 0x1a4)
+}
+
+// cs_open_lock：打开缓存写锁；不跟随符号链接，保留既有锁文件内容。
+fn cs_open_lock(path *char) int {
+    let flg int = 0x2 | 0x40
+    if (support.tg_host_darwin() != 0) {
+        flg = 0x2 | 0x200 | 0x100
+    } else if (support.tg_host_windows() == 0) {
+        flg = 0x2 | 0x40 | 0x20000
+    }
     return open(path, flg, 0x1a4)
 }
 
@@ -78,7 +95,7 @@ fn store_tmp_path(store *CacheStore, name *char, out *u8, capacity int) int {
 
 // cs_write_atomic：临时文件写完再 rename 到 path；0 = 成功。
 fn cs_write_atomic(tmp *char, path *char, data *u8, size int) int {
-    let fd int = cs_open_out(tmp)
+    let fd int = cs_open_temp(tmp)
     if (fd < 0) { return -1 }
     if (support.write_all(fd, data, size) != 0 || close(fd) != 0) {
         unlink(tmp)
@@ -140,7 +157,7 @@ fn store_lock(store *CacheStore) int {
     if (cs_build_path(store, "lock", 0, &path[0], CACHE_ROOT_MAX + 64) != 0) {
         return -1
     }
-    let fd int = cs_open_out(support.arr_cstr(&path[0]))
+    let fd int = cs_open_lock(support.arr_cstr(&path[0]))
     if (fd < 0) { return -1 }
     if (cache_lock_file(fd) != 0) {
         close(fd)
