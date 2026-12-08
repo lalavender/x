@@ -3,7 +3,7 @@
 日期：2026-10-23。状态：**L1 纯 yh 子集已实现**（memory/string/整数转换，
 Linux/AArch64 与 Darwin/ARM64 同一份源码）。分配器、stdio、errno/TLS 与
 动态链接分别属于 L1.4–L5，见
-[分阶段候选方案](../../docs/02-plan/yh-libc分阶段候选方案.md)。
+分阶段候选方案。
 
 - 完整 API 清单与契约：[doc.yh](doc.yh)
 - OS 原语：[os](../os/README.md)、[sys](../sys/README.md)

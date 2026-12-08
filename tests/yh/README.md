@@ -367,5 +367,5 @@ NL 隐藏通道所致，同 C），见 `yh.g4` returnStmt 注释。
 
 1. 把 `check.py` 的校验动作从「ANTLR 生成 + 解析」换成编译器自带的语法检查子命令；
 2. 本语料转为该编译器的语法回归集；
-3. `src/` 手写 lexer/parser 与修订版语法的逐项同步清单见 `docs/todo.md`；
+3. `src/` 手写 lexer/parser 与修订版语法的逐项同步以 `check.py` 覆盖为准；
 4. 若届时需要区分「语法已定义但实现未落地」，再引入 `pending/` 一类的二级分区。

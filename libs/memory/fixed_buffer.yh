@@ -1,0 +1,142 @@
+module memory
+
+// ============================================================================
+// fixed_buffer.yh —— FixedBuffer 的线性分配、LIFO 回收与容量查询
+//
+// 只操作调用方缓冲区上的游标，不调用 malloc/free，也不初始化分配到的内容。
+// 空间不足时整次分配失败且 used 不变；free/resize 只回收到「最近一次分配」，
+// 更早的分配只能靠 reset 整体失效。完整的误用边界见 README。
+// ============================================================================
+
+// fixed_buffer_init 把调用方缓冲区绑定到分配器；buffer 为 0 或 capacity
+// 为 0 时返回零值（无效，所有分配返回 0）。不分配、不复制也不清零缓冲区。
+// 调用方必须保证缓冲区在 FixedBuffer 之前释放。
+pub fn fixed_buffer_init(buffer *u8, capacity u64) FixedBuffer {
+    let result FixedBuffer
+    if (buffer == 0 || capacity == 0) {
+        return result
+    }
+    result.buffer = buffer
+    result.capacity = capacity
+    return result
+}
+
+// fixed_buffer_alloc 从缓冲区线性分配 byte_count 字节，返回 *void。
+// 按 MEMORY_ALIGNMENT（16 字节）绝对地址对齐；空间不足返回 0 且 used 不变；
+// byte_count == 0 返回当前对齐地址、不推进 used；不初始化内容。
+pub fn fixed_buffer_alloc(fixed_buffer *FixedBuffer, byte_count u64) *void {
+    return fixed_buffer_alloc_aligned(fixed_buffer, byte_count, MEMORY_ALIGNMENT)
+}
+
+// fixed_buffer_alloc_aligned 按 alignment 的绝对地址对齐线性分配。
+// alignment 必须是 2 的幂且非 0，否则返回 0；其余失败语义同
+// fixed_buffer_alloc。对齐填充计入 used，free 时与 Zig FixedBufferAllocator
+// 一致地保留。
+pub fn fixed_buffer_alloc_aligned(fixed_buffer *FixedBuffer, byte_count u64, alignment u64) *void {
+    if (alignment == 0 || (alignment & (alignment - 1)) != 0) {
+        return 0
+    }
+    if (fixed_buffer.buffer == 0) {
+        return 0
+    }
+    let padding u64 = fixed_buffer_padding(
+        fixed_buffer.buffer.to_type(u64) + fixed_buffer.used, alignment)
+    let room u64 = fixed_buffer.capacity - fixed_buffer.used
+    if (padding > room || byte_count > room - padding) {
+        return 0
+    }
+    let result *u8 = fixed_buffer.buffer + fixed_buffer.used + padding
+    if (byte_count == 0) {
+        return result.to_type(*void)
+    }
+    fixed_buffer.used = fixed_buffer.used + padding + byte_count
+    return result.to_type(*void)
+}
+
+// fixed_buffer_resize 原地调整最近一次分配的大小。
+// data + old_size 必须等于当前游标（即 data 是最近分配）；最近分配可扩大
+// 到剩余容量内或任意缩小，成功返回 1 并相应推进/回退 used。
+// 非最近分配只允许逻辑缩小（返回 1，但不回收空间）；其余情况返回 0 且
+// used 不变。new_size == 0 或 data == 0 返回 0（要回收用 free）。
+pub fn fixed_buffer_resize(fixed_buffer *FixedBuffer, data *void, old_size u64, new_size u64) int {
+    if (fixed_buffer.buffer == 0 || data == 0 || new_size == 0) {
+        return 0
+    }
+    let latest u64 = fixed_buffer.buffer.to_type(u64) + fixed_buffer.used
+    let end u64 = data.to_type(u64) + old_size
+    if (end != latest) {
+        if (new_size < old_size) {
+            return 1
+        }
+        return 0
+    }
+    if (new_size <= old_size) {
+        fixed_buffer.used = fixed_buffer.used - old_size + new_size
+        return 1
+    }
+    let growth u64 = new_size - old_size
+    if (growth > fixed_buffer.capacity - fixed_buffer.used) {
+        return 0
+    }
+    fixed_buffer.used = fixed_buffer.used + growth
+    return 1
+}
+
+// fixed_buffer_free 回收最近一次分配，成功返回 1 并回退 used。
+// 非最近分配返回 0（空间不回收）且 used 不变；data == 0 是无操作。
+// 对齐填充不回收，与 Zig FixedBufferAllocator 一致。
+pub fn fixed_buffer_free(fixed_buffer *FixedBuffer, data *void, byte_count u64) int {
+    if (data == 0) {
+        return 0
+    }
+    let latest u64 = fixed_buffer.buffer.to_type(u64) + fixed_buffer.used
+    let end u64 = data.to_type(u64) + byte_count
+    if (end != latest) {
+        return 0
+    }
+    fixed_buffer.used = fixed_buffer.used - byte_count
+    return 1
+}
+
+// fixed_buffer_reset 把游标归零，此前返回的地址全部失效；capacity 不变。
+// 不释放、不清零缓冲区，缓冲区仍归调用方所有。
+pub fn fixed_buffer_reset(fixed_buffer *FixedBuffer) void {
+    fixed_buffer.used = 0
+}
+
+// fixed_buffer_owns 判断 data 是否落在 [buffer, buffer + capacity) 内。
+// 返回 true 表示在范围内；只用于断言，不做分配归属校验。
+pub fn fixed_buffer_owns(fixed_buffer *FixedBuffer, data *void) bool {
+    if (data == 0) {
+        return false
+    }
+    let start u64 = fixed_buffer.buffer.to_type(u64)
+    let address u64 = data.to_type(u64)
+    if (address < start) {
+        return false
+    }
+    if (address - start < fixed_buffer.capacity) {
+        return true
+    }
+    return false
+}
+
+// fixed_buffer_capacity 返回缓冲区总字节数；零值句柄返回 0。
+pub fn fixed_buffer_capacity(fixed_buffer *FixedBuffer) u64 {
+    return fixed_buffer.capacity
+}
+
+// fixed_buffer_used 返回已分配到的偏移（含对齐填充），单位字节。
+pub fn fixed_buffer_used(fixed_buffer *FixedBuffer) u64 {
+    return fixed_buffer.used
+}
+
+// fixed_buffer_padding 返回把绝对地址对齐到 alignment 需要的填充字节数。
+// alignment 必须是 2 的幂；调用方已校验，本函数不做参数检查。
+fn fixed_buffer_padding(address u64, alignment u64) u64 {
+    let remainder u64 = address % alignment
+    if (remainder == 0) {
+        return 0
+    }
+    return alignment - remainder
+}

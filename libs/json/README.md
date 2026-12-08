@@ -4,7 +4,7 @@
 取值并定位错误；从值树或增量 builder 写出紧凑或缩进文本。
 
 设计见 [docs/03-design/yh-JSON标准库设计.md](../../docs/03-design/yh-JSON标准库设计.md)，
-分期见 [实施方案](../../docs/02-plan/yh-JSON标准库实施方案-2026-10-24.md)，
+分期见 实施方案，
 取舍见 [ADR-0019](../../docs/adr/0019-yh-JSON标准库独立文档模型与词素保真数字.md)。
 
 ## 例子
@@ -127,7 +127,7 @@ just test-json            # 历史 target 已删除，改用 yh test json / just
 行为断言在 `libs/json/json.test.yh`；`jsonmodel` 是
 `tests/modules/projects/` 下保留的公开面 smoke（`build-check.py` 的
 `j1-json-model`）。迁移记录见
-[YT4-P1](../../docs/01-finished/yh-YT4-P1-json迁移-2026-10-25.md)。
+YT4-P1。
 
 ## 尚未实现
 

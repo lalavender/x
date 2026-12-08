@@ -2,7 +2,7 @@
 
 日期：2026-11-10。状态：**已实施**。
 
-关联：[ADR-0021](0021-yh-gen职责拆分.md)（support/check 归属）、
+关联：[架构设计 §6.7](../03-design/yh-架构设计.md)（support/check 归属）、
 [ADR-0023](0023-yh-types模块独立.md)（types 拆分）、
 [架构 §3.1 允许依赖边](../03-design/yh-架构设计.md)。
 
@@ -48,7 +48,7 @@
 | --- | --- | --- |
 | FileScope 留 support | 否决 | 项目解析数据不属于 L0 基础设施；support 只剩「编译器 libc」 |
 | `sym_sfx` 随 FileScope 进 proj | 否决 | 模块构建态不是文件作用域；proj 不应承载 worker 状态 |
-| `front_checked_*` 留 support | 否决 | 是语义阶段守卫，ADR-0021 已定归 check |
+| `front_checked_*` 留 support | 否决 | 是语义阶段守卫，架构设计 §6.7 已定归 check |
 | ABI 模型随 CABI_* 留 support | 否决 | 只有 check 消费；ABI 分类是语义规则的一部分 |
 | 顺带搬 `ModelStore`/`value_kernel` | 否决（本次） | 值规则读 `ms()`，需整体重设计，另立 ADR |
 

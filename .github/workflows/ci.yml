@@ -8,8 +8,10 @@ name: ci
 #   windows-x64  windows-2022       Windows/x86_64 原生
 #
 # 门禁只有一份定义：`just ci-gate`（test 三层 → 平台专项门 → 自举两代固定点）。
-# 本文件只做平台编排：runner、系统依赖、种子、闭包缓存；release.yml 的四个平台
+# 本文件只做平台编排：runner、系统依赖、种子、闭包缓存；release.yml 的四端 matrix
 # job 调同一个 ci-gate 再打包，因此两个 workflow 不会再各维护一套门禁清单。
+# 四端是一个 matrix job：strategy.fail-fast=true，任一平台失败即取消矩阵内
+# 其余运行中/排队平台，不再等其他平台慢慢跑完。
 # 新增测试或调整门禁 → 改 justfile 的 ci-gate / platform_gate，不要改 YAML。
 #
 # 发布提交去重：tag 与分支在同一次 push 推送时，HEAD 已带版本 tag，分支门整体
@@ -88,119 +90,92 @@ jobs:
           fi
           echo "skip=$skip" >> "$GITHUB_OUTPUT"
 
-  linux-x64:
+  platforms:
+    name: ${{ matrix.platform }}
     needs: release-tag
     if: needs.release-tag.outputs.skip != '1'
-    # 固定 24.04：ubuntu-latest 已滚到 26.04（libxml2 SONAME 变了，0.0.11 种子跑不起来；
-    # 26.04 的 gcc15/gnu23 还会把 C 侧 strtol 重定向到 glibc 的 C23 变体，libs 的
-    # C ABI 用例会红——所以不要改用 ubuntu-latest）。
-    runs-on: ubuntu-24.04
-    timeout-minutes: 180
-    env:
-      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      LLVM_JOBS: "4"
-    steps:
-      - uses: actions/checkout@v4
-      - uses: extractions/setup-just@v2
-      - name: 安装构建依赖
-        # libxml2/zlib/zstd：种子与内嵌宿主按动态库链接，缺 runtime 会 127。
-        run: |
-          set -euo pipefail
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends \
-            build-essential binutils libxml2-dev zlib1g-dev libzstd-dev
-      - name: 取种子
-        run: python3 tools/fetch-release-seed.py --platform linux-x86_64
-      - name: 准备闭包
-        run: just llvm-host
-      - name: 门禁（test + test-llvm + 自举固定点）
-        run: just ci-gate
-
-  linux-arm64:
-    needs: release-tag
-    if: needs.release-tag.outputs.skip != '1'
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 180
-    env:
-      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      LLVM_JOBS: "4"
-    steps:
-      - uses: actions/checkout@v4
-      - uses: extractions/setup-just@v2
-      - name: 安装构建依赖（含 Windows 目标门所需的 llvm-18 工具）
-        run: |
-          set -euo pipefail
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends \
-            build-essential binutils clang llvm-18 lld-18 \
-            libxml2-dev zlib1g-dev libzstd-dev
-          # 编译器自身用内嵌 lld；这里只需要 def→lib 与导入面核对工具。
-          # llvm-ar/llvm-lib 也被门禁脚本按无后缀名查找（noble 只给 -18 后缀名）。
-          for tool in llvm-dlltool llvm-readobj llvm-nm llvm-ar llvm-lib lld-link; do
-            if [ -x "/usr/bin/$tool-18" ]; then sudo ln -sf "/usr/bin/$tool-18" "/usr/local/bin/$tool"; fi
-          done
-      - name: 取种子
-        run: python3 tools/fetch-release-seed.py --platform linux-arm64
-      - name: 准备闭包
-        run: just llvm-host
-      - name: 门禁（test + Windows 目标编译侧 + 自举固定点）
-        run: just ci-gate
-
-  darwin-arm64:
-    needs: release-tag
-    if: needs.release-tag.outputs.skip != '1'
-    runs-on: macos-15
-    timeout-minutes: 360
-    env:
-      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      LLVM_JOBS: "2"
-    steps:
-      - uses: actions/checkout@v4
-      - uses: extractions/setup-just@v2
-      - name: 取种子
-        run: python3 tools/fetch-release-seed.py --platform darwin-arm64
-      - name: 恢复 Darwin 闭包缓存
-        id: closure-cache
-        uses: actions/cache/restore@v4
-        with:
-          path: tmp/llvm-migration
-          # 只按构建器与桥源码分键：sdk.lock.json/身份记录变化时 just llvm-host
-          # 的 check 会自行判定失效并重建（缓存键不承担正确性，只承担命中率）。
-          key: llvm-darwin-${{ hashFiles('tools/llvm-darwin-sdk.py', 'tools/llvm-darwin-host.py', 'compiler/llvm/bridge.c', 'compiler/llvm/bridge.h', 'compiler/llvm/lld_bridge.cpp') }}
-          restore-keys: |
-            llvm-darwin-
-      - name: 准备 Darwin 闭包（缓存未命中时源码构建 LLVM）
-        run: just llvm-host
-      - name: 保存 Darwin 闭包缓存
-        if: success() && steps.closure-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: tmp/llvm-migration
-          key: ${{ steps.closure-cache.outputs.cache-primary-key }}
-      - name: 门禁（test + test-llvm-darwin + 自举固定点）
-        run: just ci-gate
-
-  windows-x64:
-    needs: release-tag
-    if: needs.release-tag.outputs.skip != '1'
-    # pin 2022：windows-latest 已滚到 VS 18 镜像，闭包 CMake 生成器写死的
-    # 「Visual Studio 17 2022」找不到匹配实例（长期方案：生成器动态检测）。
-    # release.yml 用同一个 pin，两边必须一致。
-    runs-on: windows-2022
-    timeout-minutes: 360
+    # 平台 pin：Ubuntu 24.04 不能换 latest（26.04 的 libxml2 SONAME 与 gcc15
+    # C23 重定向会让旧种子/libc 用例变红）；windows-2022 不能换 latest
+    # （VS 18 与闭包 CMake 生成器写死的「Visual Studio 17 2022」不匹配）。
+    # runner pin 与 release.yml 保持一致。
+    # fail-fast：任一平台失败，GitHub 取消矩阵内其余运行中/排队 job。
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          # runner pin 与 release.yml 保持一致（理由见文件头与旧平台说明）。
+          - platform: linux-x64
+            runner: ubuntu-24.04
+            timeout: 180
+            llvm_jobs: "4"
+            seed: linux-x86_64
+            python: python3
+            cache: none
+          - platform: linux-arm64
+            runner: ubuntu-24.04-arm
+            timeout: 180
+            llvm_jobs: "4"
+            seed: linux-arm64
+            python: python3
+            cache: none
+          - platform: darwin-arm64
+            runner: macos-15
+            timeout: 360
+            llvm_jobs: "2"
+            seed: darwin-arm64
+            python: python3
+            cache: darwin
+          - platform: windows-x64
+            runner: windows-2022
+            timeout: 360
+            llvm_jobs: "4"
+            seed: windows-x64
+            python: python
+            cache: windows
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: ${{ matrix.timeout }}
     defaults:
       run:
         shell: bash
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      LLVM_JOBS: "4"
+      LLVM_JOBS: ${{ matrix.llvm_jobs }}
     steps:
       - uses: actions/checkout@v4
       - uses: extractions/setup-just@v2
-      - name: 取种子（最新带 Windows 资产的 Release）
-        run: python tools/fetch-release-seed.py --platform windows-x64
+      - name: 安装 Linux 构建依赖
+        if: startsWith(matrix.runner, 'ubuntu')
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            build-essential binutils libxml2-dev zlib1g-dev libzstd-dev
+      - name: 安装 Linux/AArch64 Windows 目标工具
+        if: matrix.platform == 'linux-arm64'
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y -qq --no-install-recommends \
+            clang llvm-18 lld-18
+          # 编译器自身用内嵌 lld；这里只需要 def→lib 与导入面核对工具。
+          for tool in llvm-dlltool llvm-readobj llvm-nm llvm-ar llvm-lib lld-link; do
+            if [ -x "/usr/bin/$tool-18" ]; then sudo ln -sf "/usr/bin/$tool-18" "/usr/local/bin/$tool"; fi
+          done
+      - name: 取种子
+        run: ${{ matrix.python }} tools/fetch-release-seed.py --platform ${{ matrix.seed }}
+      # 闭包缓存 key/restore-keys 与 release.yml 完全一致：缓存不承担正确性，
+      # 失效判定交给 just llvm-host 的身份 check，这里只负责命中率。
+      - name: 恢复 Darwin 闭包缓存
+        if: matrix.cache == 'darwin'
+        id: darwin-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: tmp/llvm-migration
+          key: llvm-darwin-${{ hashFiles('tools/llvm-darwin-sdk.py', 'tools/llvm-darwin-host.py', 'compiler/llvm/bridge.c', 'compiler/llvm/bridge.h', 'compiler/llvm/lld_bridge.cpp') }}
+          restore-keys: |
+            llvm-darwin-
       - name: 恢复 Windows 闭包缓存
-        id: closure-cache
+        if: matrix.cache == 'windows'
+        id: windows-cache
         uses: actions/cache/restore@v4
         with:
           path: |
@@ -210,16 +185,22 @@ jobs:
           key: llvm-windows-${{ hashFiles('tools/llvm-windows-closure.py', 'tools/llvm-windows-host.py', 'compiler/llvm/bridge.c', 'compiler/llvm/bridge.h', 'compiler/llvm/lld_bridge.cpp', 'compiler/llvm/windows_shim.c', 'compiler/project.toml') }}
           restore-keys: |
             llvm-windows-
-      - name: 准备 Windows 闭包（缓存未命中时 MSVC 源码构建 LLVM/lld）
+      - name: 准备闭包
         run: just llvm-host
+      - name: 保存 Darwin 闭包缓存
+        if: success() && matrix.cache == 'darwin' && steps.darwin-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: tmp/llvm-migration
+          key: ${{ steps.darwin-cache.outputs.cache-primary-key }}
       - name: 保存 Windows 闭包缓存
-        if: success() && steps.closure-cache.outputs.cache-hit != 'true'
+        if: success() && matrix.cache == 'windows' && steps.windows-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: |
             tmp/llvm-migration/windows-llvm-closure
             tmp/llvm-migration/llvm-host-windows-x86_64
             tmp/llvm-migration/windows-sdk
-          key: ${{ steps.closure-cache.outputs.cache-primary-key }}
-      - name: 门禁（test + Windows 语料交叉编译/执行 + 自举固定点）
+          key: ${{ steps.windows-cache.outputs.cache-primary-key }}
+      - name: 门禁（test + 平台专项门 + 自举固定点）
         run: just ci-gate

@@ -1,7 +1,6 @@
 # compiler —— yh 自举编译器（.yh 源码）
 
-> 0.0.3 起本目录是**主要开发编译器**（[ADR-0006](../docs/adr/0006-yh自举产物为主要开发编译器.md)、
-> [ADR-0007](../docs/adr/0007-yh编译器使用源码模块.md)）：仓库已删除 C 版
+> 0.0.3 起本目录是**主要开发编译器**（[ADR-0006](../docs/adr/0006-yh自举产物为主要开发编译器.md)）：仓库已删除 C 版
 > stage0 与 bootstrap，构建只依赖种子 `bin/yh-<平台>-<架构>`（上一版编译器二进制，
 > 用 `just fetch-seed` 从 Release 下载，不入库）。
 > 自举产物默认目标取编译器构建身份（qemu 下仍为进程架构），日常验证以
@@ -62,7 +61,7 @@ bin/yh-<平台>-<架构>（Release 种子）──yh build──▶ yh ──自
 just fetch-seed         # 首次：从 Release 下载本平台种子到 bin/
 just                    # 用 bin/yh-<平台>-<架构> 冷编本目录项目，产出仓库根 yh
 just test               # 三层回归：ANTLR 语法 + 编译器语法模式 + 运行语义
-just test-modules-build # 项目级验收（build-check，按需）
+just test-modules-build # 项目级验收（独立 CI 每日/手动，按需）
 just selfhost-native    # 本机主门：两代固定点 + 自解析 + 全量语料 + 模块/test 门
 just code-stats         # 统计 compiler/ 下 yh 源码规模
 just seed               # 滚种子（仅在 test 与 selfhost-native 全绿后执行）
@@ -159,6 +158,10 @@ python3 tools/compiler-tests.py --compiler-path ./yh
   （字节镜像 + 节内 `R_DATA_PTR` 重定位）。
 - **字符串插值**：`"${expr:spec}"` 端到端（`lex/interp` → `parse_interp` →
   fmt 库），编译期校验 spec 与类型。
+- **defer**：作用域出口执行延迟语句，同层后进先出，循环体每轮执行；
+  被延迟语句不能转移控制（return/break/continue/goto/label/内层 defer），
+  编译期函数与 goto 暂不支持。
+  见 [ADR-0030](../docs/adr/0030-yh-defer作用域延迟执行.md)。
 - **语言内测试**：`test "..." { }` 与 `--filter`/`--timeout`，由 `testkit` 执行。
 
 ## 架构与多平台
@@ -169,7 +172,7 @@ python3 tools/compiler-tests.py --compiler-path ./yh
 （`backend/llvm_*.yh` + 内嵌桥）。前端不持有 ISA 状态；换目标 = 目标身份 +
 对应 LLVM 目标库。LL12 已删除 `em_*` 抽象机原语与旧 arm64 发射器，
 系统架构与迁移路线见[架构设计](../docs/03-design/yh-架构设计.md)。
-逐阶段当前流程见[编译流程-当前实现](../docs/03-design/yh-编译流程-当前实现.md)。
+逐阶段当前流程见 `tools/yh-codeflow.py`。
 缓存层次与键/manifest 见[缓存设计](../docs/03-design/yh-缓存设计.md)。
 
 依赖方向见[架构设计 §3.1](../docs/03-design/yh-架构设计.md) 与

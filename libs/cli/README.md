@@ -1,10 +1,9 @@
 # yh cli 标准库
 
 `libs/cli/` 提供接近 Python argparse 能力的命令行解析：声明参数、解析成带标签的
-结果命名空间、用类型化查询取值。设计见
-[cli 设计](../../docs/03-design/yh-cli标准库设计.md)，与 argparse 的差异见
+结果命名空间、用类型化查询取值。与 argparse 的差异见
 [对照说明](../../docs/03-design/yh-cli与argparse差异.md)，
-分期与门禁见[实施方案](../../docs/02-plan/yh-cli标准库实施方案.md)。
+分期与门禁见实施方案。
 
 本文的使用说明全部按本目录的验收项目实跑过（语义断言在
 `libs/cli/*.test.yh`，真实 argv/退出码在 `libs/cli/test/`），片段可直接编译。
@@ -782,7 +781,7 @@ just test-libs                                   # CI 独立阶段，含上面�
   （类型声明在 `cli.yh`）。
 - fixture：`libs/cli/test/{climodel,clibasics,cliwarnings,clidiff}`；其余
   selftest 夹具已迁入内建测试并删除（记录见
-  [YT4-P4](../../docs/01-finished/yh-YT4-P4-cli迁移-2026-10-25.md)）。
+  YT4-P4）。
 - runner 的 5 条用例：`cli0-model-abi`、`cli1-pack-run`、`cli1-pack-help`、
   `cli1-pack-missing`、`cli6-warning-entry`。
 - `diff.py` 用 `clidiff` 探针把 94 条 argv 同时交给 yh 与 Python 3.14 argparse，

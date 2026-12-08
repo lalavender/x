@@ -198,6 +198,80 @@ fn checked_lower_if(l *CheckedLower, flow *CheckedFlow, stmt_id int) int {
     return 0
 }
 
+// ---- defer 作用域栈 ----
+// 语句序列是作用域边界：checked_lower_stmts 进入时压栈，正常结束时执行本层
+// 延迟语句并弹栈；return/break/continue 在跳转前按作用域从内到外执行。
+// 作用域只存在于 lowering 期，运行期不需要登记结构（延迟语句是静态代码副本）。
+
+// checked_lower_scope_push：压入一层作用域，记录本层延迟语句的起始下标。
+fn checked_lower_scope_push(l *CheckedLower) int {
+    if (l.scope_depth >= l.scope_cap) {
+        let capacity int = l.scope_cap == 0 ? 16 : l.scope_cap * 2
+        let next *int = malloc((capacity * sizeof(int)).to_type(u64)).to_type(*int)
+        if (next == 0) { return -1 }
+        if (l.scope_depth > 0) {
+            memcpy(next, l.scope_first, (l.scope_depth * sizeof(int)).to_type(u64))
+        }
+        if (l.scope_first != 0) { free(l.scope_first.to_type(*void)) }
+        l.scope_first = next; l.scope_cap = capacity
+    }
+    l.scope_first[l.scope_depth] = l.deferred_count
+    l.scope_depth += 1
+    return 0
+}
+
+// checked_lower_scope_pop：弹出最内层作用域并丢弃其延迟语句登记。
+// 路径已终结时调用方只弹栈不执行（跳转点已执行过）。
+fn checked_lower_scope_pop(l *CheckedLower) void {
+    if (l.scope_depth <= 0) { return }
+    l.scope_depth -= 1
+    l.deferred_count = l.scope_first[l.scope_depth]
+}
+
+// checked_lower_defer_register：登记一条延迟语句（AST 语句编号）。
+fn checked_lower_defer_register(l *CheckedLower, stmt_id int) int {
+    if (l.deferred_count >= l.deferred_cap) {
+        let capacity int = l.deferred_cap == 0 ? 16 : l.deferred_cap * 2
+        let next *int = malloc((capacity * sizeof(int)).to_type(u64)).to_type(*int)
+        if (next == 0) { return -1 }
+        if (l.deferred_count > 0) {
+            memcpy(next, l.deferred, (l.deferred_count * sizeof(int)).to_type(u64))
+        }
+        if (l.deferred != 0) { free(l.deferred.to_type(*void)) }
+        l.deferred = next; l.deferred_cap = capacity
+    }
+    l.deferred[l.deferred_count] = stmt_id
+    l.deferred_count += 1
+    return 0
+}
+
+// checked_lower_scopes_run：执行 [from_depth, l.scope_depth) 的延迟语句。
+// 内层作用域优先，同层按登记逆序。返回 1 = 全部正常完成，0 = 某条延迟语句
+// 终结了控制流（例如调用 noreturn），负数为 lowering 失败。
+fn checked_lower_scopes_run(l *CheckedLower, flow *CheckedFlow, from_depth int) int {
+    let depth int = l.scope_depth
+    for depth > from_depth {
+        depth -= 1
+        let end int = l.deferred_count
+        if (depth + 1 < l.scope_depth) { end = l.scope_first[depth + 1] }
+        let i int = end
+        for i > l.scope_first[depth] {
+            i -= 1
+            let status int = checked_lower_stmt(l, flow, l.deferred[i])
+            if (status == 0) { return 0 }
+            if (status < 0) { return status }
+        }
+    }
+    return 1
+}
+
+// checked_lower_scope_finish：正常走到语句表末尾——执行本层延迟语句并弹栈。
+fn checked_lower_scope_finish(l *CheckedLower, flow *CheckedFlow) int {
+    let status int = checked_lower_scopes_run(l, flow, l.scope_depth - 1)
+    checked_lower_scope_pop(l)
+    return status
+}
+
 // checked_lower_stmt：降低单条语句；1 = 继续、0 = 路径终结、-2 = 首片不支持、-1 = 内部错误。
 fn checked_lower_stmt(l *CheckedLower, flow *CheckedFlow, stmt_id int) int {
     let b *AstIRBuilder = &l.builder
@@ -251,11 +325,19 @@ fn checked_lower_stmt(l *CheckedLower, flow *CheckedFlow, stmt_id int) int {
         }
         return 1
     }
+    if (stmt.kind == ast.AST_STMT_DEFER) {
+        if (stmt.first_child < 0 || stmt.first_child != stmt.last_child) { return -2 }
+        if (checked_lower_defer_register(l, stmt.first_child) != 0) { return -1 }
+        return 1
+    }
     if (stmt.kind == ast.AST_STMT_RETURN) {
         if (stmt.first_expr < 0) {
             let return_sig int = l.store.types[l.store.declarations[l.function.decl_row].type_id].sub
             if (b.ret_ir_type != ir.IR_TY_VOID
                 || checked_lower_is_aggregate(l.store, l.store.sig_ret[return_sig]) != 0) { return -2 }
+            let unwind0 int = checked_lower_scopes_run(l, flow, 0)
+            if (unwind0 == 0) { return 0 }
+            if (unwind0 < 0) { return unwind0 }
             if (ast_ir_b_term_ret(b, -1) != 0) { return -1 }
             return 0
         }
@@ -269,6 +351,9 @@ fn checked_lower_stmt(l *CheckedLower, flow *CheckedFlow, stmt_id int) int {
             let copied int = checked_lower_aggregate_store(l, flow, l.return_buffer,
                 return_type, edge2.expr_id)
             if (copied != 0) { return copied }
+            let unwind1 int = checked_lower_scopes_run(l, flow, 0)
+            if (unwind1 == 0) { return 0 }
+            if (unwind1 < 0) { return unwind1 }
             if (ast_ir_b_term_ret(b, -1) != 0) { return -1 }
             return 0
         }
@@ -277,6 +362,9 @@ fn checked_lower_stmt(l *CheckedLower, flow *CheckedFlow, stmt_id int) int {
         if (value2 < 0) { return -1 }
         let stored int = checked_lower_adjust(l, value2, b.ret_ir_type)
         if (stored < 0) { return -2 }
+        let unwind2 int = checked_lower_scopes_run(l, flow, 0)
+        if (unwind2 == 0) { return 0 }
+        if (unwind2 < 0) { return unwind2 }
         if (ast_ir_b_term_ret(b, stored) != 0) { return -1 }
         return 0
     }
@@ -325,25 +413,32 @@ fn checked_lower_exit_block(l *CheckedLower) int {
 // （见 docs/todo.md 的编译器缺陷条目），自举代码一律避免该形态。
 fn checked_lower_stmts(l *CheckedLower, flow *CheckedFlow, stmt_id int) int {
     let b *AstIRBuilder = &l.builder
+    if (checked_lower_scope_push(l) != 0) { return -1 }
     for 1 {
-        if (stmt_id < 0) { return 1 }
+        if (stmt_id < 0) { return checked_lower_scope_finish(l, flow) }
         if (stmt_id >= l.store.statement_n) { return -1 }
         let stmt ast.AstStmt = l.store.statements[stmt_id]
         let status int = checked_lower_stmt(l, flow, stmt_id)
         if (status == -2) { return -2 }
         if (status < 0) { return status }
         if (status == 0 || b.cur_block < 0) {
-            if (l.has_goto == 0) { return 0 }
+            if (l.has_goto == 0) {
+                checked_lower_scope_pop(l)
+                return 0
+            }
             // goto 函数：终结后的语句仍可能被标签跳入；开一个不可达续块继续降低。
             stmt_id = stmt.next_sibling
-            if (stmt_id < 0) { return 0 }
+            if (stmt_id < 0) {
+                checked_lower_scope_pop(l)
+                return 0
+            }
             let dead int = ast_ir_b_alloc_block(b)
             if (dead < 0) { return -1 }
             ast_ir_b_enter_block(b, dead)
             continue
         }
         stmt_id = stmt.next_sibling
-        if (stmt_id < 0) { return 1 }
+        if (stmt_id < 0) { return checked_lower_scope_finish(l, flow) }
         // 还有后继语句：当前块必须显式分支到新的续块，不能留着 unreachable。
         if (checked_lower_continue_block(l) != 0) { return -1 }
     }

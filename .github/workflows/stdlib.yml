@@ -20,6 +20,7 @@ name: stdlib
 #
 # 闭包、种子、runner pin、actions 版本与缓存 key 全部与 ci.yml 保持一致：
 # 缓存条目是同一个存储，key 相同才能两边互相命中（见 ci.yml 头部说明）。
+# 四端是一个 matrix job：strategy.fail-fast=true，任一平台失败即取消其余平台。
 on:
   push:
     branches:
@@ -73,97 +74,80 @@ env:
   SYNC_REPEAT: "10"
 
 jobs:
-  linux-x64:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 120
+  platforms:
+    name: ${{ matrix.platform }}
+    # fail-fast：任一平台失败，GitHub 取消矩阵内其余运行中/排队 job。
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          # runner pin 与 ci.yml/release.yml 保持一致。
+          - platform: linux-x64
+            runner: ubuntu-24.04
+            timeout: 120
+            llvm_jobs: "4"
+            seed: linux-x86_64
+            python: python3
+            cache: none
+            gate: test-stdlib-unix
+          - platform: linux-arm64
+            runner: ubuntu-24.04-arm
+            timeout: 120
+            llvm_jobs: "4"
+            seed: linux-arm64
+            python: python3
+            cache: none
+            gate: test-stdlib-unix
+          - platform: darwin-arm64
+            runner: macos-15
+            timeout: 360
+            llvm_jobs: "2"
+            seed: darwin-arm64
+            python: python3
+            cache: darwin
+            gate: test-stdlib-unix
+          - platform: windows-x64
+            runner: windows-2022
+            timeout: 360
+            llvm_jobs: "4"
+            seed: windows-x64
+            python: python
+            cache: windows
+            gate: test-stdlib-windows
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: ${{ matrix.timeout }}
+    defaults:
+      run:
+        shell: bash
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      LLVM_JOBS: "4"
+      LLVM_JOBS: ${{ matrix.llvm_jobs }}
     steps:
       - uses: actions/checkout@v4
       - uses: extractions/setup-just@v2
-      - name: 安装构建依赖
+      - name: 安装 Linux 构建依赖
+        if: startsWith(matrix.runner, 'ubuntu')
         run: |
           set -euo pipefail
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends \
             build-essential binutils libxml2-dev zlib1g-dev libzstd-dev
       - name: 取种子
-        run: python3 tools/fetch-release-seed.py --platform linux-x86_64
-      - name: 准备闭包
-        run: just llvm-host
-      - name: 标准库门（核心 + 外部 runner/安装 + 并发压力）
-        run: just test-stdlib-unix
-
-  linux-arm64:
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 120
-    env:
-      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      LLVM_JOBS: "4"
-    steps:
-      - uses: actions/checkout@v4
-      - uses: extractions/setup-just@v2
-      - name: 安装构建依赖
-        run: |
-          set -euo pipefail
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends \
-            build-essential binutils libxml2-dev zlib1g-dev libzstd-dev
-      - name: 取种子
-        run: python3 tools/fetch-release-seed.py --platform linux-arm64
-      - name: 准备闭包
-        run: just llvm-host
-      - name: 标准库门（核心 + 外部 runner/安装 + 并发压力）
-        run: just test-stdlib-unix
-
-  darwin-arm64:
-    runs-on: macos-15
-    timeout-minutes: 360
-    env:
-      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      LLVM_JOBS: "2"
-    steps:
-      - uses: actions/checkout@v4
-      - uses: extractions/setup-just@v2
-      - name: 取种子
-        run: python3 tools/fetch-release-seed.py --platform darwin-arm64
+        run: ${{ matrix.python }} tools/fetch-release-seed.py --platform ${{ matrix.seed }}
+      # 闭包缓存 key/path 与 ci.yml、release.yml、modules-build.yml 完全一致；
+      # 缓存不承担正确性，失效判定仍由 just llvm-host 的身份检查负责。
       - name: 恢复 Darwin 闭包缓存
-        id: closure-cache
+        if: matrix.cache == 'darwin'
+        id: darwin-cache
         uses: actions/cache/restore@v4
         with:
           path: tmp/llvm-migration
           key: llvm-darwin-${{ hashFiles('tools/llvm-darwin-sdk.py', 'tools/llvm-darwin-host.py', 'compiler/llvm/bridge.c', 'compiler/llvm/bridge.h', 'compiler/llvm/lld_bridge.cpp') }}
           restore-keys: |
             llvm-darwin-
-      - name: 准备 Darwin 闭包（缓存未命中时源码构建 LLVM）
-        run: just llvm-host
-      - name: 保存 Darwin 闭包缓存
-        if: success() && steps.closure-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: tmp/llvm-migration
-          key: ${{ steps.closure-cache.outputs.cache-primary-key }}
-      - name: 标准库门（核心 + 外部 runner/安装 + 并发压力）
-        run: just test-stdlib-unix
-
-  windows-x64:
-    # pin 2022：与 ci.yml/release.yml 一致，避免 VS 18 镜像与闭包生成器不匹配。
-    runs-on: windows-2022
-    timeout-minutes: 360
-    defaults:
-      run:
-        shell: bash
-    env:
-      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      LLVM_JOBS: "4"
-    steps:
-      - uses: actions/checkout@v4
-      - uses: extractions/setup-just@v2
-      - name: 取种子（最新带 Windows 资产的 Release）
-        run: python tools/fetch-release-seed.py --platform windows-x64
       - name: 恢复 Windows 闭包缓存
-        id: closure-cache
+        if: matrix.cache == 'windows'
+        id: windows-cache
         uses: actions/cache/restore@v4
         with:
           path: |
@@ -173,16 +157,22 @@ jobs:
           key: llvm-windows-${{ hashFiles('tools/llvm-windows-closure.py', 'tools/llvm-windows-host.py', 'compiler/llvm/bridge.c', 'compiler/llvm/bridge.h', 'compiler/llvm/lld_bridge.cpp', 'compiler/llvm/windows_shim.c', 'compiler/project.toml') }}
           restore-keys: |
             llvm-windows-
-      - name: 准备 Windows 闭包（缓存未命中时 MSVC 源码构建 LLVM/lld）
+      - name: 准备闭包
         run: just llvm-host
+      - name: 保存 Darwin 闭包缓存
+        if: success() && matrix.cache == 'darwin' && steps.darwin-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: tmp/llvm-migration
+          key: ${{ steps.darwin-cache.outputs.cache-primary-key }}
       - name: 保存 Windows 闭包缓存
-        if: success() && steps.closure-cache.outputs.cache-hit != 'true'
+        if: success() && matrix.cache == 'windows' && steps.windows-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: |
             tmp/llvm-migration/windows-llvm-closure
             tmp/llvm-migration/llvm-host-windows-x86_64
             tmp/llvm-migration/windows-sdk
-          key: ${{ steps.closure-cache.outputs.cache-primary-key }}
-      - name: 标准库门（核心 + 并发压力；安装布局验收仅 Unix）
-        run: just test-stdlib-windows
+          key: ${{ steps.windows-cache.outputs.cache-primary-key }}
+      - name: 标准库门
+        run: just ${{ matrix.gate }}

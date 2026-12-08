@@ -1,14 +1,14 @@
 # string 标准库专项测试
 
 对应[设计](../../docs/03-design/yh-string标准库设计.md)与
-[ST0–ST6 分期](../../docs/02-plan/yh-string标准库实施方案-2026-10-23.md)。
+ST0–ST6 分期。
 
 ## 迁移后的分工
 
 `view`/`owned`/`transform`/`utf8` 的行为断言已迁入
 `libs/string/tests.test.yh`（由 `yh test string`、`just test` /
 `just selfhost-native`、`just test-libs` 执行）；记录见
-[YT4-P3](../01-finished/yh-YT4-P3-string迁移-2026-10-25.md)。
+YT4-P3。
 
 本目录只保留 `yh test` 表达不了的项：
 

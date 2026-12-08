@@ -4,7 +4,7 @@
 
 本文把 `yh test` 的落盘布局、文件命名、平台选择、并发与门禁职责固定下来，
 供新增标准库/新增测试时直接照做。迁移背景与阶段见
-[YT4 分析与规划](../02-plan/yh-test语法迁移既有测试分析与规划-2026-10-25.md)。
+YT4 分析与规划。
 
 ## 1. 测试放在哪里
 
@@ -86,10 +86,16 @@
 | --- | --- | --- |
 | `just test` | 语法/运行语料 + 模块 test-check + **无选择器** `yh test`（O0）+ 编译器测试 + TOML/JSON/fmt 外部门 | 本平台 |
 | `just selfhost-native` | 两代固定点 + 自解析 + 语料 + 无选择器 `yh test`（O0）；项目级 build-check 已移出 | 本平台 |
-| `just test-modules-build` | 项目级 build-check（按需；`just full` / `ci-gate` 会执行） | 本平台 |
+| `just test-modules-build` | 项目级 build-check（独立 CI 每日/手动；不随 full/ci-gate） | 本平台 |
 
-`tests/modules/test-check.py` 的 38 项按 18 个互不共享 workdir 的组并行；
+`tests/modules/test-check.py` 的 42 项按 19 个互不共享 workdir 的组并行；
 `--jobs` 缺省 `min(8, CPU)`，`--jobs 1` 串行排查；PASS/FAIL 仍按固定组序输出。
+
+CI 的四个 workflow（ci/release/stdlib/modules-build）四端均使用 matrix
+`fail-fast: true`：任一平台失败即取消其余平台。`selfhost-native` 的
+`parallel-gates.py` 默认 fail-fast（终止运行中门、跳过排队门）；
+`test-check.py`、`build-check.py` 与 `compiler-tests.py` 默认首个失败即停止。
+局部排查统一用 `--keep-going` 跑完并收集全部失败。
 | `just test-libs` | 全部标准库：缺测试提示 + `yh test`（O0/O2）+ cli/os/libc runner + TOML/string/num/fmt 专项与安装后导入 | Linux/Darwin CI 同一目标 |
 
 - `just test-libs` 是标准库测试唯一入口；旧 `libs-test`/`libs-test-o2`/`test-lib-tests` 已删除。

@@ -313,6 +313,7 @@ stmt
     | forStmt
     | switchStmt
     | returnStmt
+    | deferStmt
     | branchStmt
     | gotoStmt
     | labelStmt
@@ -350,6 +351,13 @@ branchStmt
 // 或在括号内换行，不再吞掉下一行开头的表达式。
 returnStmt
     : 'return' expr? stmtEnd
+    ;
+
+// defer 语句：作用域出口执行。延迟当前块的语句；实参/变量在出口处求值，
+// 同层后进先出；任意块、循环体与分支可用。被延迟语句不得声明局部变量或
+// 转移控制。语义与限制见 ADR-0030。
+deferStmt
+    : 'defer' stmt
     ;
 
 // 表达式语句或单目标赋值语句。
@@ -627,7 +635,7 @@ memberName
     | 'pub' | 'let' | 'const' | 'fn' | 'type' | 'struct' | 'union' | 'enum'
     | 'if' | 'else' | 'switch' | 'case' | 'default' | 'for' | 'in' | 'as'
     | 'return' | 'break' | 'continue' | 'goto'
-    | 'true' | 'false' | 'sizeof' | 'len' | 'test'
+    | 'true' | 'false' | 'sizeof' | 'len' | 'test' | 'defer'
     | 'int' | 'i8' | 'i16' | 'i32' | 'i64'
     | 'u8' | 'u16' | 'u32' | 'u64'
     | 'f32' | 'f64' | 'bool' | 'char' | 'void'

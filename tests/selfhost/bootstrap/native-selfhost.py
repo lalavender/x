@@ -234,7 +234,9 @@ def build(cc, out, generation, expected, allowed=(), compatible=(),
     triple = host_triple()
     if llvm_mode:
         command += ["--backend", "llvm", "--target", triple]
-    command += ["build", "-o", str(out)]
+    # 发布候选固定为 O2：与 justfile 的 COMPILER_OPT 默认一致，也与
+    # llvm-selfhost.py 的 D-O2 最终候选口径一致。
+    command += ["-O2", "build", "-o", str(out)]
     if llvm_mode:
         command += ["--emit-llvm"]
     r = run(command, cwd=COMPILER, shim=True, seed_link=seed_link)
@@ -242,7 +244,7 @@ def build(cc, out, generation, expected, allowed=(), compatible=(),
         print(f"FAIL 构建 {out.name}:", r.stderr[-400:])
         sys.exit(1)
     if llvm_mode:
-        bdir = bdir / "targets" / triple / "llvm" / "O0"
+        bdir = bdir / "targets" / triple / "llvm" / "O2"
         snapshot = save_llvm_snapshot(bdir, WORK / "snapshots" / generation)
     else:
         snapshot = save_snapshot(bdir, WORK / "snapshots" / generation)

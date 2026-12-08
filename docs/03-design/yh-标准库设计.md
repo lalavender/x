@@ -80,30 +80,28 @@ EINTR 不自动重试；`Reader`/`Writer` 错误粘滞，`writer_flush` 仅在
 `status_truncated`（零分配下无法在不读一个字节的前提下确认 EOF）。
 
 设计见 [io 标准库设计](yh-io标准库设计.md)，IO0–IO6 分期见
-[实施方案](../02-plan/yh-io标准库实施方案-2026-10-24.md)，用法见
+实施方案，用法见
 [`libs/io/README.md`](../../libs/io/README.md)。IO5（toml 读文件迁移）与
 IO6（seek/copy，依赖 `os` 补 `lseek`/`fstat`）尚未实施。
 
 ### `memory`
 
-| API | 契约 |
-| --- | --- |
-| `alloc(byte_count u64) *void` | 显式申请指定字节数；失败返回空指针 |
-| `release(data *void) void` | 释放 `alloc` 返回的内存；空指针可传入 |
-| `copy(destination *void, source *void, byte_count u64) *void` | 复制指定字节数并返回目标地址 |
+2026-12-07 完成 T1–T3：三档显式分配，全部由调用方管理所有权，不引入隐式
+分配、GC、引用计数或析构。块来源统一为 prelude 堆，不新增 `sys` 依赖，
+也不替换 `libc` 的 C ABI 分配器。
 
-本模块只包装现有 yh 运行时分配与复制入口；所有权由调用方管理，不引入隐式分配。
-`alloc` 结果至少 16 字节对齐，`alloc(0)` 返回非空地址，`copy` 不处理重叠区间。
+| 层 | API | 契约 |
+| --- | --- | --- |
+| 堆 | `alloc(byte_count u64) *void` | 显式申请；失败返回 0；至少 16 字节对齐；`alloc(0)` 非空 |
+| 堆 | `release(data *void) void` | 释放 `alloc`/`reallocate` 的地址；空指针可传入 |
+| 堆 | `copy(destination *void, source *void, byte_count u64) *void` | 复制并返回目标；不处理重叠 |
+| 堆 | `reallocate(data *void, old_size u64, new_size u64) *void` | 分配 → 复制 `min(old,new)` → 释放旧块；失败保留旧块 |
+| 缓冲 | `fixed_buffer_*` 9 个 API | 调用方缓冲区上线性分配，零系统调用；LIFO resize/free、reset、owns |
+| 批量 | `arena_*` 8 个 API | 块按需映射、线性分配、1.5 倍几何增长、LIFO 回收、reset(free_all/retain) |
 
-2026-10-23 新增[内存管理标准库设计](yh-memory标准库设计.md)与
-[实施方案](../02-plan/yh-memory标准库实施方案-2026-10-23.md)，按 Zig
-`std.mem.Allocator`/`std.heap` 的能力分层规划：保持上述签名不变，补
-`reallocate`（显式 `old_size`）、`FixedBuffer`（调用方缓冲区、LIFO
-resize/free）、增强 Arena（几何增长、reset 模式、LIFO 回收、capacity）与
-基于 Arena + 空闲链的 FixedPool；统一 `Allocator`（函数指针 vtable）为 M5
-可选，Debug/ThreadSafe/Page/StackFallback 后置。设计状态是**未实施**：当前
-只有上表三个 API；块来源统一为 prelude 堆，不新增 `sys` 依赖，也不替换
-`libc` 的 C ABI 分配器。
+设计见 [memory 标准库设计](yh-memory标准库设计.md)，用法与配对规则见
+[`libs/memory/README.md`](../../libs/memory/README.md)。`FixedPool` 与统一
+`Allocator` vtable 仍是「出现真实消费者才做」的按需层。
 
 ### `list`（2026-11-10 首期完成；同日按 V 内建数组方法集补齐）
 
@@ -183,7 +181,7 @@ pthread，`platform_ready() == 1`；Windows 仍是显式失败的占位实现
 规范化、字素边界、正则与格式化仍后置。
 
 设计见 [string 标准库设计](yh-string标准库设计.md)，分期与验收见
-[实施方案](../02-plan/yh-string标准库实施方案-2026-10-23.md)，使用说明见
+实施方案，使用说明见
 [`libs/string/README.md`](../../libs/string/README.md)。
 
 ### `os`
@@ -233,11 +231,11 @@ Darwin 使用宿主 `CLOCK_MONOTONIC` 编号与 `clock_gettime`；Linux 走
 用户指定系统调用封装放在 `libs/sys/`；模块入口见
 [README](../../libs/sys/README.md)，完整契约与分期见
 [sys 设计](yh-sys系统调用封装设计.md)和
-[实施方案](../02-plan/yh-sys系统调用封装实施方案.md)。
+实施方案。
 
 Linux/x64 与 Linux/arm64 按现有后端分别复用 `linux_syscall6`，提供 raw6、
 显式错误结果及文件/目录、内存/时间、进程原语；sys 不分配、不自动重试，结果
-保留 `-errno`。按[联合实施方案](../02-plan/yh-os与sys标准库实施方案.md)逐个场景
+保留 `-errno`。按联合实施方案逐个场景
 交付 os 新接口，io/time 复用底层并保留旧契约；编译器整体迁移另列后续阶段，
 采用显式项目依赖。不把静态 ELF/编译器独立验收作为文件 API 可用的前置。
 macOS/arm64 后续适配审核的系统 OS API，披露 dyld/libSystem 依赖。
@@ -255,9 +253,9 @@ cwd/pipe（`file`）、内存（`memory`）、时间（`time`）与进程
 
 核心返回结果，由入口适配决定输出和退出；声明和结果分别显式释放，不依赖反射、
 泛型或新语法。完整接口、差异和生命周期见
-[cli 设计](yh-cli标准库设计.md)，与 argparse 的差异见
+[libs/cli/README.md](../../libs/cli/README.md)，与 argparse 的差异见
 [对照说明](yh-cli与argparse差异.md)，CLI0–CLI6 分期见
-[实施方案](../02-plan/yh-cli标准库实施方案.md)，API 与状态见
+实施方案，API 与状态见
 [libs/cli/README.md](../../libs/cli/README.md)。
 
 已注册模块并在 `libs/project.toml` 登记。2026-11-10 起公开面集中在
@@ -300,12 +298,13 @@ cwd/pipe（`file`）、内存（`memory`）、时间（`time`）与进程
 独立，只把十进制 ↔ binary64 转换抽到 `libs/num` 共用。严格 profile 拒绝
 BOM、重复键、孤立代理、尾逗号与尾随内容。设计见
 [yh-JSON标准库设计](yh-JSON标准库设计.md)，分期见
-[实施方案](../02-plan/yh-JSON标准库实施方案-2026-10-24.md)，取舍见
+实施方案，取舍见
 [ADR-0019](../adr/0019-yh-JSON标准库独立文档模型与词素保真数字.md)。
 状态：**首期已实现**（reader + writer + 查询 + 文件读写），已在
 `libs/project.toml` 注册；六组 API/文件断言已迁入 `libs/json/json.test.yh`
-（`yh test json`，`jsonmodel` 保留为 smoke）。未完成项（一致性语料、注入门、
-安装门）见 [todo](../todo.md)。
+（`yh test json`，`jsonmodel` 保留为 smoke）。J4/J5/J7-2 等未完成项已于
+2026-12-08 关闭（未排期），见
+todo 收口。
 
 ## testing（2026-10-23 首期完成）
 
@@ -326,7 +325,7 @@ Go 的 `%` 格式串与 `Printf` 族。语言没有 `any`/接口/反射，插值
 格式化。首版限制、spec 子集与错误语义见
 [字符串插值设计](yh-字符串插值设计.md)；运行时 API 见
 [fmt 标准库设计](yh-fmt标准库设计.md)；R0–R3/I0–I5 分期见
-[实施方案](../02-plan/yh-fmt标准库实施方案-2026-10-23.md)。当前状态：
+实施方案。当前状态：
 `libs/fmt/` 源文件（`api.yh` + 主题文件）与语言层插值均已落地（R0–R3、I0–I4），O0/O2、
 `--syntax-check` 语法模式与仓库外安装导入均通过；I5 可选扩展未做。
 
@@ -340,8 +339,7 @@ socket/poll 原语 → `net` 提供 `Endpoint` 与 TCP 连接/监听 → `http` 
 HTTPS 由**可选**的 `libs/tls`（M6，链接系统 OpenSSL）提供，`http` 不依赖它，
 明文项目零 C 依赖；DNS 用纯 yh 实现（M5）；服务端首期只有单进程串行 accept，
 并发等并发标准库落地后另立条目；HTTP/2、HTTP/3、gzip 明确不做。范围、12 条
-解析规则、默认限制、M0–M7 分期与 libcurl 评估见
-[HTTP 标准库设计](yh-http标准库设计.md)，跨模块边界见
+解析规则、默认限制、M0–M7 分期、libcurl 评估与跨模块边界见
 [ADR-0018](../adr/0018-yh网络与HTTP标准库分层.md)。当前状态是规划：三个模块
 目录尚未创建，`libs/project.toml` 未注册，`libs/sys` 也还没有 socket 原语。
 

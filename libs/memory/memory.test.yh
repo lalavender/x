@@ -1,0 +1,247 @@
+module memory
+
+// ============================================================================
+// memory.test.yh —— memory 标准库的 yh 内建测试
+//
+// 只在 `yh test memory` 中执行；生产构建不登记测试符号、不发射测试体。
+// 覆盖堆层（alloc/release/copy/reallocate）、FixedBuffer（对齐、容量、
+// LIFO 回收、reset、owns）与 Arena（块增长、对齐、LIFO、reset 模式、
+// 失败注入）。断言不依赖未定义行为：不读已失效地址，不重复释放。
+// ============================================================================
+
+// is_aligned 判断地址是否按 alignment 字节对齐；alignment 必须是 2 的幂。
+fn is_aligned(address u64, alignment u64) bool {
+    return address % alignment == 0
+}
+
+// fill_sequence 从 target 起写入 0,1,2… 共 byte_count 字节；用于检查复制。
+fn fill_sequence(target *u8, byte_count u64) void {
+    let index u64 = 0
+    for index < byte_count {
+        target[index] = index.to_type(u8)
+        index += 1
+    }
+}
+
+test "堆：alloc/release/copy/reallocate 的契约" {
+    let zero *void = alloc(0)
+    $assert(zero != 0, "alloc(0) 应返回非空地址")
+    $assert(is_aligned(zero.to_type(u64), 16), "alloc(0) 应按 16 字节对齐")
+    release(zero)
+    release(0)
+
+    let block *u8 = alloc(16).to_type(*u8)
+    $assert(block != 0, "alloc(16) 应成功")
+    $assert(is_aligned(block.to_type(u64), 16), "alloc 结果应按 16 字节对齐")
+    fill_sequence(block, 16)
+
+    let copied *u8 = alloc(16).to_type(*u8)
+    $assert(copied != 0, "copy 目标分配应成功")
+    copy(copied.to_type(*void), block.to_type(*void), 16)
+    $assert(copied[0] == 0 && copied[15] == 15, "copy 应复制全部字节")
+
+    let grown *u8 = reallocate(block.to_type(*void), 16, 64).to_type(*u8)
+    $assert(grown != 0, "reallocate 增长应成功")
+    $assert(grown[0] == 0 && grown[15] == 15, "增长应保留旧内容")
+    grown[63] = 63
+    let shrunk *u8 = reallocate(grown.to_type(*void), 64, 8).to_type(*u8)
+    $assert(shrunk != 0, "reallocate 缩小应成功")
+    $assert(shrunk[0] == 0 && shrunk[7] == 7, "缩小应保留前 8 字节")
+    release(shrunk.to_type(*void))
+    release(copied.to_type(*void))
+
+    let fresh *void = reallocate(0, 16, 8)
+    $assert(fresh != 0, "reallocate(data=0) 应等价 alloc")
+    release(fresh)
+    let gone *void = reallocate(alloc(8), 8, 0)
+    $assert(gone == 0, "reallocate(new_size=0) 应释放并返回 0")
+
+    let kept *u8 = alloc(8).to_type(*u8)
+    $assert(kept != 0, "失败路径前应能分配")
+    let overflow *void = reallocate(kept.to_type(*void), 8, 18446744073709551615)
+    $assert(overflow == 0, "超出上界的 reallocate 应返回 0")
+    kept[0] = 7
+    $assert(kept[0] == 7, "分配失败后旧块应仍可用")
+    release(kept.to_type(*void))
+}
+
+test "FixedBuffer：线性分配、对齐、LIFO 回收与 reset" {
+    let raw [256]u8
+    let fixed_buffer FixedBuffer = fixed_buffer_init(&raw[0], 256)
+    $assert(fixed_buffer_capacity(&fixed_buffer) == 256, "初始容量应等于缓冲区大小")
+    $assert(fixed_buffer_used(&fixed_buffer) == 0, "初始 used 应为 0")
+
+    let first *u8 = fixed_buffer_alloc(&fixed_buffer, 8).to_type(*u8)
+    $assert(first != 0, "首次分配应成功")
+    $assert(is_aligned(first.to_type(u64), 16), "默认分配应按 16 字节对齐")
+    $assert(fixed_buffer_owns(&fixed_buffer, first.to_type(*void)) == true, "分配地址应属于缓冲区")
+    let after_first u64 = fixed_buffer_used(&fixed_buffer)
+    $assert(after_first > 0, "分配后 used 应增长")
+
+    let aligned *u8 = fixed_buffer_alloc_aligned(&fixed_buffer, 8, 64).to_type(*u8)
+    $assert(aligned != 0, "64 字节对齐分配应成功")
+    $assert(is_aligned(aligned.to_type(u64), 64), "分配地址应按 64 字节对齐")
+    $assert(fixed_buffer_alloc_aligned(&fixed_buffer, 8, 3) == 0, "非 2 的幂对齐应返回 0")
+    $assert(fixed_buffer_alloc_aligned(&fixed_buffer, 8, 0) == 0, "零对齐应返回 0")
+    let before_zero u64 = fixed_buffer_used(&fixed_buffer)
+    let zero_alloc *void = fixed_buffer_alloc(&fixed_buffer, 0)
+    $assert(zero_alloc != 0, "零长度分配应返回对齐地址")
+    $assert(fixed_buffer_used(&fixed_buffer) == before_zero, "零长度分配不应推进 used")
+
+    let before_grow u64 = fixed_buffer_used(&fixed_buffer)
+    $assert(fixed_buffer_resize(&fixed_buffer, aligned.to_type(*void), 8, 16) == 1, "最近分配应可扩大")
+    $assert(fixed_buffer_used(&fixed_buffer) == before_grow + 8, "扩大应推进 used")
+    $assert(fixed_buffer_resize(&fixed_buffer, aligned.to_type(*void), 16, 4) == 1, "最近分配应可缩小")
+    $assert(fixed_buffer_used(&fixed_buffer) == before_grow - 4, "缩小应回退 used")
+
+    let before_early u64 = fixed_buffer_used(&fixed_buffer)
+    $assert(fixed_buffer_resize(&fixed_buffer, first.to_type(*void), 8, 4) == 1, "非最近缩小应逻辑成功")
+    $assert(fixed_buffer_used(&fixed_buffer) == before_early, "非最近缩小不应回收空间")
+    $assert(fixed_buffer_resize(&fixed_buffer, first.to_type(*void), 4, 8) == 0, "非最近扩大应返回 0")
+    $assert(fixed_buffer_free(&fixed_buffer, first.to_type(*void), 8) == 0, "非最近分配回收应返回 0")
+    $assert(fixed_buffer_free(&fixed_buffer, aligned.to_type(*void), 4) == 1, "最近分配应可回收")
+    $assert(fixed_buffer_used(&fixed_buffer) == before_early - 4, "回收应回退 used")
+
+    fixed_buffer_reset(&fixed_buffer)
+    $assert(fixed_buffer_used(&fixed_buffer) == 0, "reset 后 used 应归零")
+    $assert(fixed_buffer_capacity(&fixed_buffer) == 256, "reset 不应改变容量")
+    $assert(fixed_buffer_owns(&fixed_buffer, (&raw[255]).to_type(*void)) == true, "最后一个字节应属于缓冲区")
+    $assert(fixed_buffer_owns(&fixed_buffer, (&raw[0]).to_type(*void)) == true, "首字节应属于缓冲区")
+
+    let small_raw [32]u8
+    let small FixedBuffer = fixed_buffer_init(&small_raw[0], 32)
+    $assert(fixed_buffer_alloc(&small, 40) == 0, "空间不足应返回 0")
+    $assert(fixed_buffer_used(&small) == 0, "空间不足不应改变 used")
+    let invalid FixedBuffer = fixed_buffer_init(0, 64)
+    $assert(fixed_buffer_alloc(&invalid, 8) == 0, "空缓冲区应拒绝分配")
+    $assert(fixed_buffer_resize(&invalid, first.to_type(*void), 8, 4) == 0,
+        "空缓冲区 resize 应返回 0")
+    let zero_cap FixedBuffer = fixed_buffer_init(&small_raw[0], 0)
+    $assert(fixed_buffer_alloc(&zero_cap, 8) == 0, "零容量应拒绝分配")
+
+    let pad_raw [64]u8
+    let odd FixedBuffer = fixed_buffer_init(&pad_raw[1], 48)
+    let inner *u8 = fixed_buffer_alloc(&odd, 8).to_type(*u8)
+    $assert(inner != 0, "非对齐缓冲区也应能分配")
+    $assert(is_aligned(inner.to_type(u64), 16), "非对齐缓冲区应补齐到 16 字节")
+    let used_after_alloc u64 = fixed_buffer_used(&odd)
+    $assert(used_after_alloc - 8 <= 15, "对齐填充不应超过 15 字节")
+    $assert(fixed_buffer_free(&odd, inner.to_type(*void), 8) == 1, "最近分配应可回收")
+    $assert(fixed_buffer_used(&odd) == used_after_alloc - 8, "回收应保留对齐填充")
+}
+
+test "Arena：块增长、对齐、LIFO 回收与 reset 模式" {
+    let arena Arena = arena_init(4096)
+    $assert(arena_capacity(&arena) == 0, "初始化后尚未映射任何块")
+
+    let first *u8 = arena_alloc(&arena, 100).to_type(*u8)
+    $assert(first != 0, "首次分配应映射块")
+    $assert(is_aligned(first.to_type(u64), 16), "arena 分配应按 16 字节对齐")
+    $assert(arena_capacity(&arena) >= 4096, "首块容量应不小于 block_size")
+    first[0] = 1
+    first[99] = 99
+
+    let wide *u8 = arena_alloc_aligned(&arena, 16, 256).to_type(*u8)
+    $assert(wide != 0, "256 字节对齐分配应成功")
+    $assert(is_aligned(wide.to_type(u64), 256), "分配地址应按 256 字节对齐")
+    $assert(arena_alloc_aligned(&arena, 16, 3) == 0, "非 2 的幂对齐应返回 0")
+    $assert(arena_alloc_aligned(&arena, 16, 0) == 0, "零对齐应返回 0")
+    $assert(first[99] == 99, "其他分配不应破坏旧内容")
+
+    let huge *u8 = arena_alloc(&arena, 7000).to_type(*u8)
+    $assert(huge != 0, "超出当前块剩余空间应映射新块")
+    $assert(arena_capacity(&arena) == 11152, "第二块应按 1.5 倍几何增长（4096+7056）")
+    $assert(first[99] == 99, "映射新块不应搬移旧块内容")
+    huge[0] = 5
+    $assert(huge[0] == 5, "新块应可写")
+    $assert(arena_resize(&arena, first.to_type(*void), 100, 50) == 1, "非最近缩小应逻辑成功")
+    $assert(arena_resize(&arena, first.to_type(*void), 50, 100) == 0, "非最近扩大应返回 0")
+    $assert(arena_free(&arena, first.to_type(*void), 100) == 0, "非最近分配回收应返回 0")
+
+    let tail *u8 = arena_alloc(&arena, 32).to_type(*u8)
+    $assert(tail != 0, "尾部分配应成功")
+    $assert(arena_free(&arena, tail.to_type(*void), 32) == 1, "最近分配应可回收")
+    let reused *u8 = arena_alloc(&arena, 32).to_type(*u8)
+    $assert(reused.to_type(u64) == tail.to_type(u64), "回收后应复用同一地址")
+    $assert(arena_free(&arena, reused.to_type(*void), 32) == 1, "最近分配应可回收")
+    let odd *u8 = arena_alloc(&arena, 3).to_type(*u8)
+    $assert(odd != 0, "非对齐尾部分配应成功")
+    let zero_alloc *void = arena_alloc(&arena, 0)
+    $assert(zero_alloc != 0, "零长度分配应返回对齐地址")
+    $assert(arena_free(&arena, odd.to_type(*void), 3) == 1, "零长度分配后上一笔仍应可回收")
+
+    // resize 需要剩余容量，单独用一块未被填满的 Arena 验证。
+    let roomy Arena = arena_init(1024)
+    let tip *u8 = arena_alloc(&roomy, 32).to_type(*u8)
+    $assert(tip != 0, "resize 用例首分配应成功")
+    $assert(arena_resize(&roomy, tip.to_type(*void), 32, 64) == 1, "最近分配应可扩大")
+    $assert(arena_resize(&roomy, tip.to_type(*void), 64, 8) == 1, "最近分配应可缩小")
+    $assert(arena_resize(&roomy, tip.to_type(*void), 8, 0) == 0, "零长度 resize 应返回 0")
+    $assert(arena_free(&roomy, tip.to_type(*void), 8) == 1, "缩小后的最近分配应可回收")
+    arena_release(&roomy)
+
+    let capacity_now u64 = arena_capacity(&arena)
+    $assert(arena_alloc(&arena, 18446744073709551615) == 0, "超出上界的分配应返回 0")
+    $assert(arena_capacity(&arena) == capacity_now, "失败分配不应改变容量")
+    $assert(first[99] == 99, "失败分配不应破坏旧内容")
+    arena_release(&arena)
+    $assert(arena_capacity(&arena) == 0, "release 应释放全部块")
+
+    let retained Arena = arena_init(2048)
+    let marker *u8 = arena_alloc(&retained, 32).to_type(*u8)
+    $assert(marker != 0, "retain 用例首分配应成功")
+    marker[0] = 9
+    arena_reset(&retained, arena_reset_retain)
+    $assert(arena_capacity(&retained) >= 2048, "retain 应保留最新块")
+    let replayed *u8 = arena_alloc(&retained, 16).to_type(*u8)
+    $assert(replayed.to_type(u64) == marker.to_type(u64), "retain 后应从块起点重新分配")
+    arena_reset(&retained, arena_reset_free_all)
+    $assert(arena_capacity(&retained) == 0, "free_all 应释放全部块")
+    let refilled *u8 = arena_alloc(&retained, 16).to_type(*u8)
+    $assert(refilled != 0, "free_all 后应能重新映射")
+    $assert(arena_capacity(&retained) == 2048, "free_all 应保留 block_size")
+    arena_release(&retained)
+    $assert(arena_capacity(&retained) == 0, "release 应释放全部块")
+
+    let multi Arena = arena_init(256)
+    let multi_first *u8 = arena_alloc(&multi, 200).to_type(*u8)
+    let multi_second *u8 = arena_alloc(&multi, 200).to_type(*u8)
+    let multi_third *u8 = arena_alloc(&multi, 200).to_type(*u8)
+    $assert(multi_first != 0 && multi_second != 0 && multi_third != 0,
+        "多块保留用例分配应成功")
+    $assert(arena_capacity(&multi) == 1216, "三块容量应为 256+384+576")
+    arena_reset(&multi, arena_reset_retain)
+    $assert(arena_capacity(&multi) == 576, "retain 应释放除最新块以外的块")
+    let multi_replayed *u8 = arena_alloc(&multi, 200).to_type(*u8)
+    $assert(multi_replayed.to_type(u64) == multi_third.to_type(u64),
+        "retain 后应从最新块起点重新分配")
+    arena_release(&multi)
+
+    let default_arena Arena
+    let default_block *u8 = arena_alloc(&default_arena, 1).to_type(*u8)
+    $assert(default_block != 0, "零值 Arena 应可直接分配")
+    $assert(arena_capacity(&default_arena) >= 65536, "零 block_size 应用默认块容量")
+    arena_release(&default_arena)
+}
+
+test "Arena：映射失败保留旧内容与容量" {
+    let arena Arena = arena_init(1024)
+    let block *u8 = arena_alloc(&arena, 64).to_type(*u8)
+    $assert(block != 0, "注入前应成功映射")
+    block[0] = 42
+    let capacity_before u64 = arena_capacity(&arena)
+
+    memory_test_map_count = 1
+    memory_test_fail_after = 1
+    let failed *void = arena_alloc(&arena, 65536)
+    $assert(failed == 0, "第二次映射应被注入为失败")
+    $assert(arena_capacity(&arena) == capacity_before, "映射失败不应改变容量")
+    $assert(block[0] == 42, "映射失败不应破坏旧内容")
+
+    memory_test_fail_after = -1
+    let recovered *u8 = arena_alloc(&arena, 70000).to_type(*u8)
+    $assert(recovered != 0, "解除注入后大分配应成功")
+    $assert(block[0] == 42, "恢复后旧内容应仍可读")
+    arena_release(&arena)
+    $assert(arena_capacity(&arena) == 0, "release 应释放全部块")
+}

@@ -13,7 +13,7 @@
 
 下文将这些要求补充为可实现、可验证的语义。同模块多文件、清单字段和
 同名诊断是配套规则，均已实现并由 `tests/modules/` 语料钉住。
-实施步骤见 [实施方案](../02-plan/yh-模块与项目管理实施方案.md)，
+实施步骤见 实施方案，
 取舍见 [ADR-0005](../adr/0005-yh-mod-toml与按名称导入.md)。
 
 ## 1. 只区分项目、模块和文件
@@ -231,7 +231,7 @@ extra = ["vendor/lib/linux-arm64/libextra.a"]
   `${NAME}`，让「库文件不存在」诊断直接显示该设置哪个变量。
 
 详细诊断、缓存和自举迁移见
-[实施方案](../02-plan/yh-project-link静态库实施方案.md)。
+实施方案。
 
 ### 4.2 `[env]` 环境变量默认值（2026-11-09）
 
@@ -271,7 +271,7 @@ bridge = ["${YH_LLVM_ROOT}/llvm-host-darwin-aarch64/libyh-llvm-bridge.a"]
 库项目（无 main 模块）构建以其库模块为根。临时产物放在
 tmp/，不放进 source；不增加测试后缀。2026-10-14 LL2-T 目标筛选修订：
 `.linux/.darwin/.windows/.posix/.arm64/.x64` 可出现在唯一 `.yh` 前并组合，按完整输出 TargetInfo
-选择文件，普通 `.yh` 不受影响。详见 [目标身份设计](yh-LLVM目标身份设计.md)。
+选择文件，普通 `.yh` 不受影响。详见 [compiler/support/target.yh](../../compiler/support/target.yh)。
 
 对 `import os;`，按以下顺序查找：
 

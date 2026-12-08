@@ -5,7 +5,8 @@
 测试专用导入不进入生产构建，以及测试体错误只在测试模式报错。
 
 用例按互不共享工作目录的组并行执行；断言结果按固定顺序统一打印，
-输出与串行运行时逐行一致（便于比对回归）。
+输出与串行运行时逐行一致（便于比对回归）。默认 fail-fast：首个组失败后
+不再启动新组；--keep-going 可跑完全部组。
 
 用法：
     python3 tests/modules/test-check.py [--compiler-path ./yh]
@@ -40,11 +41,18 @@ def remove_tree(path: Path) -> None:
         pass
 
 
+class _GroupCancelled(Exception):
+    """fail-fast 已触发，当前并行组放弃剩余检查。"""
+
+
 class Checker:
-    def __init__(self, compiler: Path, work: Path, jobs: int = 1):
+    def __init__(self, compiler: Path, work: Path, jobs: int = 1,
+                 keep_going: bool = False):
         self.compiler = compiler
         self.work = work
         self.jobs = max(1, jobs)
+        self.keep_going = keep_going
+        self._stop = threading.Event()
         self.darwin_arm64 = (
             sys.platform == "darwin" and platform.machine() in ("arm64", "aarch64"))
         self.expected_tests = 8 if self.darwin_arm64 else 7
@@ -62,6 +70,8 @@ class Checker:
         return dst
 
     def run(self, project: Path, *args: str, env_extra=None):
+        if self._stop.is_set():
+            raise _GroupCancelled()
         # 编译器可能被暂存到临时目录（just test 的 FAST_STAGE），
         # 显式给出仓库标准库根，保证 import testing 等模块可解析。
         env = dict(os.environ)
@@ -79,6 +89,8 @@ class Checker:
             results = []
             self._local.results = results
         results.append((case, ok, detail))
+        if not ok and not self.keep_going:
+            self._stop.set()
 
     def expect_ok(self, case: str, proc, *needles: str):
         ok = proc.returncode == 0
@@ -438,8 +450,13 @@ class Checker:
 
     def _run_group(self, group):
         """执行一个并行组，返回该组的 (case, ok, detail) 列表。"""
+        if self._stop.is_set():
+            return None
         self._local.results = []
-        group()
+        try:
+            group()
+        except _GroupCancelled:
+            return None
         return self._local.results
 
     def run_all(self) -> int:
@@ -465,21 +482,43 @@ class Checker:
             self.group_bad_targets,
             self.group_body_error,
         ]
+        grouped = [None] * len(groups)
         if self.jobs == 1:
-            grouped = [self._run_group(group) for group in groups]
+            for index, group in enumerate(groups):
+                if self._stop.is_set():
+                    break
+                result = self._run_group(group)
+                grouped[index] = result
+                if result is not None and any(not ok for _, ok, _ in result):
+                    self._stop.set()
         else:
             with concurrent.futures.ThreadPoolExecutor(
                     max_workers=self.jobs) as pool:
-                grouped = list(pool.map(self._run_group, groups))
+                futures = {
+                    pool.submit(self._run_group, group): index
+                    for index, group in enumerate(groups)
+                }
+                for future in concurrent.futures.as_completed(futures):
+                    index = futures[future]
+                    result = future.result()
+                    grouped[index] = result
+                    if result is not None and any(not ok for _, ok, _ in result):
+                        self._stop.set()
 
         failed = 0
+        cancelled = 0
         for results in grouped:
+            if results is None:
+                cancelled += 1
+                continue
             for case, ok, detail in results:
                 if ok:
                     print(f"PASS {case}")
                 else:
                     failed += 1
                     print(f"FAIL {case}" + (f": {detail}" if detail else ""))
+        if cancelled:
+            print(f"（fail-fast 取消 {cancelled} 组；--keep-going 可跑完）")
         return 1 if failed else 0
 
 
@@ -489,13 +528,15 @@ def main() -> int:
     ap.add_argument("--workdir", default=str(DEFAULT_WORK))
     ap.add_argument("--jobs", type=int, default=DEFAULT_JOBS,
                     help=f"并行组数（缺省 {DEFAULT_JOBS}；1 为串行）")
+    ap.add_argument("--keep-going", action="store_true",
+                    help="某个组失败后继续跑其余组（默认 fail-fast）")
     args = ap.parse_args()
     compiler = Path(args.compiler_path).resolve()
     if not compiler.exists():
         print(f"编译器不存在: {compiler}")
         return 1
     return Checker(compiler, Path(args.workdir).resolve(),
-                   max(1, args.jobs)).run_all()
+                   max(1, args.jobs), keep_going=args.keep_going).run_all()
 
 
 if __name__ == "__main__":

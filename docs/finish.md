@@ -1,9 +1,191 @@
 # finish
 
-滚动日志：只保留最近条目（当前为 2026-11-17 ～ 2026-12-03），靠前条目为最新状态。
-更早条目按批次归档在
-[finish 历史归档](01-finished/archive/2026-09/finish-历史归档-2026-09-27至2026-10-21.md)
-（文件名区间是首档范围，内容已含 2026-10-22 ～ 2026-11-03 的两批迁入条目）；新增条目写在最前。
+滚动日志：只保留最近条目（当前为 2026-11-17 ～ 2026-12-08），靠前条目为最新状态。
+更早条目见 git 历史（历史归档文件已于 2026-12-08 删除）；新增条目写在最前。
+
+## 2026-12-08：仓库瘦身（删临时物、历史文档与未提交的重写树）
+
+**结果**：工作树只留代码、当前契约与这份滚动日志。
+
+- `tmp/` 843 个条目、3.7 GB → 553 MB：保留 `wt-s42c`（分支 `s4-2c` 的
+  worktree，3 个未提交修改）、`agent-audit`（当日审计证据）与
+  `mem-research/research|readmes`（17 份竞品笔记，克隆的 `repos/` 已删）。
+  `tmp/` 是 just 各目标的临时工作目录，按需重建。
+- 删除 `.qoder/`（生成的 repowiki，289 文件 3.0 MB）、`.seed/goal/`、
+  `tools/__pycache__`。
+- 删除 `compiler-ng/`（989 文件、21 MB、未跟踪的编译器半量重写工作树）。
+  它从未提交，删后不可恢复；对应方案的 R0–R3 结论随实现一起消失，
+  需要时从[架构设计](03-design/yh-架构设计.md)重起。
+- 删除 `docs/01-finished/`（463 份完成记录，含 37 份发布说明）与
+  `docs/02-plan/`（31 份方案）。内容在 `0a51a73` 及更早的 git 历史里，
+  用 `git checkout 0a51a73 -- <path>` 取回。
+- 发布说明改为 `docs/release-<tag>.md`（rc 与正式版仍都必须写），
+  `release.yml`、`tools/publish-release.py` 与根 README 同步。
+- 退役 `tools/docs-archive.py` 与其自测：它守的是已删除的两个目录。
+- 引用改写：`docs/03-design`、`docs/adr`、`libs/`、`tests/`、`tools/` 与
+  `justfile` 里指向旧目录的链接与路径，改为 `git 历史` 或去掉链接。
+
+**未删除**：`tmp/wt-s42c` 与 `libs/`、`compiler/` 里其余未提交修改属于在建工作。
+
+**验证**：`just --list`；`tests/tools/` 下的 docs-links、agent-text-audit、
+doc-comment-check 自测全过；用临时输出路径冷编一次，产物 `yh 0.0.17` 可运行。
+
+## 2026-12-08：defer 改为作用域出口语义（对齐 Zig）
+
+**结果**：`defer <语句>` 改为 Zig 语义——在**当前块退出**时执行，而不是函数返回点。
+语法、语义、限制与升级路径见
+[ADR-0030](adr/0030-yh-defer作用域延迟执行.md)，语法规则见 `docs/yh.g4`。
+
+- 语义：函数体、块、循环体、if/else 分支、switch case 各是一层作用域；
+  正常走完、`break`/`continue` 退出的层、`return` 退栈都执行，同层后进先出。
+  循环体每轮执行自己的延迟语句；变量在出口处读取，不拍参数快照。
+  延迟语句发散（如调用 `exit`）时停止继续退栈。
+- 允许的延迟语句：表达式语句、赋值、局部声明、块、`if`、`switch`、`for`；
+  不允许 `return`/`break`/`continue`/`goto`/`label`/内层 `defer`
+  （破坏出口退栈顺序与返回路径），由 `check.sem_eval_defer` 递归校验。
+- 保留的 yh 特有边界：`@[comptime]` 函数暂不支持（CT 解释器未加作用域退栈）；
+  含 `goto`/`label` 的函数与 `defer` 互斥（跳转无法静态排定退栈）。
+- 实现：`CheckedLower` 用作用域栈（`scope_first` + 延迟语句编号表）记录；
+  `checked_lower_stmts` 入栈、正常收尾执行本层并弹栈；`return` 执行全部作用域，
+  `break`/`continue` 执行到循环体层为止；运行期无 defer 状态。
+- 删除第一版的 `CheckedDefer` 实参快照表与 `defer` 调用限定；`defer` 现在接受
+  任意可重放语句，`defer x += 1;`、`defer { ... }`、`defer if (...) { ... }` 均可用。
+- 成员位置放开：`defer` 加入 `is_member_name` 与语法 `memberName`。
+- 用例：`tests/yh-run/run/defer-lifo.yh`（块退出与出口求值）、`defer-paths.yh`
+  （提前返回/循环 return/落底/聚合新值）、`defer-loop.yh`（每轮迭代与
+  continue/break）、`defer-unwind.yh`（return 内到外）、`defer-decl.yh`
+  （延迟块内声明局部变量与取址）；fail/224–228（return、嵌套 defer、
+  编译期函数、goto、break）；语法语料 `tests/yh/04-stmt/10_defer.yh`、
+  `08-expr/14_member_names.yh`。
+- 文档：memory/多线程设计的语言事实已改为作用域语义；front-coupling 预算保持
+  parse→check 163、eval 点位 46。
+
+**验证**：`just dev`；`python3 tests/yh-run/check.py --quiet` → run 241/243（2 跳过）、
+fail 158/158、pass 10/10；`python3 tests/yh/check.py --compiler --compiler-path ./yh`
+→ 正例 84/84、反例 49/49；`just test` 全绿；`SKIP_CORPUS=1 just selfhost-native`
+14/14 门通过。
+
+## 2026-12-08：todo 收口（126 条全部终态，`docs/todo.md` 删除）
+
+**结果**：`docs/todo.md` 的 126 条未完成项与 2 条散条全部收口：本次交付 6 条、
+已不存在 2 条、其余 118 条关闭并附理由；该文件删除，逐条记录见
+[todo 收口](01-finished/yh-todo收口-2026-12-08.md)。
+
+- 本次交付：M2 常量下标检查、M3 常量切片范围检查、I4-1 缺 return 诊断、
+  I4-4 `!bool` 保留 bool、I4-3 `pub const f64`/f32 接口重放初始化式文本、
+  S10 `read_source` 宽类型尺寸算术。
+- 用例：新增 `tests/yh-run/fail/{220,221,222}-*.yh`；`pubconst` 夹具增加浮点
+  常量与函数（退出码 15–18）；`llvm-bool-memory` 随 `!bool` 语义更新。
+- 已不存在：M1 深度守卫（2026-12-05 交付）、`token.err_range`（无定义与调用）。
+- 关闭项按「未排期 / 环境不可达 / 按需触发条件未出现 / 已决策不做」记录；
+  方案文档按规则移入 `01-finished/archive/plan/`，`docs/02-plan/README.md`
+  改为当前计划索引。
+
+**验证**：`just dev`；`python3 tests/yh-run/check.py --quiet` → 236/238（2 跳过）
++ fail 153/153 + pass 10/10；`just test` 全绿。
+
+## 2026-12-08：智能体上下文审计（根指令 11.8 KB → 155 B）
+
+**结果**：按预注册的盲法消融，全量指令文本没有可测收益（A/B/C 中位 10/10/10），
+根指令精简到 155 字节；84 份核心文档中 73 份在 18 次运行中从未被打开。
+
+- 机制化：`tools/agent-text-audit.py --check`（根指令预算 + just 目标/路径断言）、
+  `tools/doc-comment-check.py`（151 处声明注释欠账只减不增），均接入 `just test`。
+- 删除 `.seed/APPEND_SYSTEM.md`（第二份系统提示词）与 README 的失效 `perf.yml` 声明。
+- 删除 28 份归档候选设计（423 KB）并改写链接；3 份失去引用的计划移入
+  `docs/01-finished/archive/plan/`。
+- 证据：`docs/01-finished/yh-智能体上下文审计-2026-12-08.md`（评分卡、预注册、文档分类）。
+
+## 2026-12-07：memory 标准库 T1–T3 完成（显式内存管理三档落地）
+
+**结果**：`libs/memory` 从 3 个转发函数扩展到 21 个 `pub` API，三档显式
+内存管理全部落地，O0/O2 与 `libs` 全量测试通过。
+
+- T1 堆层：`reallocate`（`data=0` 等价 `alloc`；`new_size=0` 释放；先分配、
+  复制 `min(old,new)`、成功后释放旧块；失败保留旧块）。`README.md`、`doc.yh`
+  与 `memory.test.yh` 一并补齐。
+- T2 `FixedBuffer`：调用方缓冲区上的线性分配（零系统调用），9 个 API
+  （init/alloc/alloc_aligned/resize/free/reset/owns/capacity/used），
+  绝对地址对齐、LIFO 回收、对齐填充保留。
+- T3 `Arena`：按需映射、1.5 倍几何增长、LIFO 回收、`reset(free_all/retain)`、
+  `capacity`、8 个 API；映射失败注入用模块内私有变量，不复制标准库。
+- 跨模块消费者：`tests/modules/projects/memoryuse`，登记为
+  `tests/modules/build-check.py` 的 `mem1-memory-model`。
+
+**验证**：`cd libs && YH_CACHE=off ../yh test --filter memory` 4/4；
+`-O2` 同 4/4；`libs` 全量 `yh test` 175/175；`memoryuse` fixture
+`yh run` 输出 `memory stdlib ok`。设计与三处偏离见
+[memory 标准库设计](03-design/yh-memory标准库设计.md) §11；旧 M0–M6 方案
+已归档到 `docs/01-finished/archive/plan/`。
+
+**未完成**：`FixedPool`/`Allocator` vtable 仍按需（无消费者）；堆上任意对齐
+仍不提供；旧编译器对 `(ptr + off).to_type(u64)` 的内部错误已登记
+`docs/todo.md` 的 MEM-ICE，memory 实现改用先转 `u64` 再相加。
+
+## 2026-12-05：R2 平行树语义层完成（yh-run run 238/238 通过 --check）
+
+**结果**：`compiler-ng` 的 `--check` 对 `tests/yh-run/run` 全部 **238** 个
+用例通过；语法差分仍 524/0。
+
+- 类型系统：标量/指针/数组/切片/函数/struct/union/enum/type 别名、
+  C 布局、字段表、记录占位与自引用、数组长度常量、枚举成员。
+- 语义：名字作用域、前向函数声明、顶层 const/let 定点登记、
+  结构体字面量/成员、数组/切片目标类型、预定义 runtime 符号、
+  类型化变参打包、指针算术、数组退化为指针、目标标记。
+- comptime：整数解释器支持 `$f(...)`、if/let/return、普通 for、
+  `$if/$for` 区间、`$field`、类型谓词、`$assert`、常量依赖多轮定点。
+- 工具：`tools/check-semantics.py` 7/7；`tools/check-run-corpus.py` 238/238；
+  `yh test --filter ng` 4/4。
+- 未完成：typed IR 到 LLVM 的 lowering/backend，因此运行结果 O0 差分
+  仍留给 R3；本轮不以 `--check` 冒充运行验收。
+
+## 2026-12-05：R1 平行树语法前端完成（524 文件差分 0 不一致）
+
+**结果**：`compiler-ng/` 建立自包含 R1 前端：复制 `errors/support/token/lex`，
+新增纯语法 `parse`（1074 行）与 `ngir` arena；独立 `project.toml`，不依赖旧
+`compiler/`。`--syntax-check` 在 `tests/yh` 132 文件、`compiler/` 229 文件、
+`libs/` 163 文件共 **524** 个输入上与旧编译器 accept/reject **0 不一致**。
+
+- `compiler-ng/tools/check-syntax.py` 固化差分；构建命令
+  `cd compiler-ng && YH_CACHE=off ../yh build`。
+- 发现全局内容缓存对新增树会返回陈旧 parse 产物；R1 构建固定 `YH_CACHE=off`，
+  该缓存键问题登记为 R4 专项。
+- 语法覆盖包含 module/import、属性、struct/union/enum/test、类型、
+  `$if/$for`、字符串插值、`arr[lo..hi]`、structInit 消歧与深嵌套守卫。
+- 验证：`python3 compiler-ng/tools/check-syntax.py` → 524/524；旧仓库
+  `YH_ANTLR=0 just test` 仍全绿。
+
+## 2026-12-05：编译器自身默认 O2（整库运行快 1.6–2.5 倍）
+
+**结果**：`just build` / `just dev` 默认给编译器自身加 `--opt-level 2`
+（`YH_COMPILER_OPT=0 just build` 可回退）；发布候选 `native-selfhost.py`
+的 cc2/cc3/cc4 同步固定为 O2，与设计文档「O2 作为发布配置单独自举」对齐。
+
+- 实测（darwin-arm64）：4.39 MB 语法语料 O0 2.56–3.01 s → O2 **1.03 s**；
+  yh-run 全量 12.24 s → **4.95 s**；`YH_ANTLR=0 just test`
+  36.81 s → **23.14 s**；`just dev` 热构建 1.36 s → **1.11 s**。
+- 代价：`YH_CACHE=off just build` 冷编 7.66 s → **16.61 s**；产物 72 MB → 64.6 MB。
+- 自举验证：`SKIP_CORPUS=1 just selfhost-native` 全绿（52.75 s）；
+  cc3→cc4 共 60 个产物固定点一致、cc4 自解析 220 个源文件、14 个专项门通过。
+- 验证：`YH_ANTLR=0 just test` rc=0（run 236/238、fail 150/150、pass 10/10）。
+- 回退：`YH_COMPILER_OPT=0` 即恢复 O0 构建，缓存键按优化级别自然分离。
+
+## 2026-12-05：parse 模块审计与递归栈守卫
+
+**结果**：先用实测否定「100 倍」目标——`--syntax-check` 对 4.39 MB 合并语料
+耗时 0.24 s（约 18 MB/s），1/10/100 份语料为 0.01/0.02/0.24 s，已是线性；
+100 倍需约 1.8 GB/s，超出词法/分配的实际成本结构，不做投机重写。审计改为
+修复两个可复现的宿主栈溢出，并修正未绑定 Session 时的自递归：
+
+- `parse_type_syntax` 与 `parse_block` 拆出入口包装 + 实际实现：类型递归
+  上限 256、语句块嵌套上限 512；超限按语法错误拒绝，不再 SIGSEGV。
+- `parse.psession()` 未绑定时回退 `errors.current_root()`；原实现调用自身，
+  独立测试进程首次解析会无限递归。
+- 新增 `tests/yh-run/fail/218-type-nest-depth.yh`、
+  `tests/yh-run/fail/219-block-nest-depth.yh`。
+- 验证：`just dev`；`YH_ANTLR=0 just test` 全绿（本机 antlr4 环境缺包）；
+  `tests/yh-run/check.py` 396/398（2 跳过），两个新用例通过；
+  8000 层 `*` 与 2 万层块均从 SIGSEGV 变为定位诊断。
 
 ## 2026-12-03：0.0.17 发布（rc.1–rc.4 失败 → rc.5 → 正式版）
 
@@ -17,6 +199,24 @@
   `gen3-split-narrow-ports` 运行期 0xC0000005，rerun 失败作业后通过。
 - 发布二进制验收（darwin-arm64）：0.0.17 sha256 `4c4c8ae5…`；冷编 / `just test` /
   `just selfhost-native`（14/14）/ `just test-modules-build`（128/128）全绿。
+
+## 2026-12-03：CI 失败即停（matrix fail-fast + 并行门 fail-fast）
+
+**结果**：四个 workflow 的四端构建统一为 matrix `fail-fast: true`：ci、release、
+stdlib 由四个独立 job 收成一个 matrix job，modules-build 的矩阵从 false 改为 true。
+任一平台失败即取消其余运行中/排队平台；release 的 publish 依赖整个矩阵，不会
+发布半套资产。
+
+- `tests/selfhost/gates/parallel-gates.py` 默认 fail-fast：任一门失败立即终止
+  运行中门（POSIX 进程组 SIGTERM / Windows `taskkill /T`）并跳过排队门；
+  `--keep-going` 保留全跑排查。
+- `tools/compiler-tests.py`、`tests/modules/test-check.py` 与
+  `tests/modules/build-check.py` 默认首个失败即停，均支持 `--keep-going`。
+- 新增 `tests/tools/parallel-gates/check.py`：验证失败后慢门被终止、排队门不启动、
+  `--keep-going` 仍全跑；已接入 `just test`。
+- 验证：四个 workflow YAML 解析通过；`YH_ANTLR=0 just test` 通过；
+  `SKIP_CORPUS=1 just selfhost-native` 14/14；`just test-modules-build` 128/128；
+  `compiler-tests.py` 用故障编译器实测 fail-fast 只跑首个模块。
 
 ## 2026-12-03：yh test 性能优化（独立链接 manifest / 最小测试链 / .test 变体）
 
@@ -38,9 +238,9 @@
 
 **结果**：`just selfhost-native` 不再默认执行
 `tests/modules/build-check.py`（128 项、约 30–40s）；新增按需目标
-`just test-modules-build`。`just full` 与 `just ci-gate` 显式依赖该目标，
-滚种子/CI 的四端项目验收不变。同步更新 README、compiler/README、AGENTS
-与编译流程/test 布局文档。
+`just test-modules-build`。新增独立 workflow `.github/workflows/modules-build.yml`
+每日定时 + 手动触发；`full`/`ci-gate` 不再调度它。同步更新 README、
+compiler/README、AGENTS 与编译流程/test 布局文档。
 
 - `tests/modules/test-check.py` 的 42 项按 19 个互不共享 workdir 的组并行；
   默认 `--jobs min(8, CPU)`，实测 12.36s → 2.04s（jobs=8），PASS/FAIL 行

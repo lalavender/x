@@ -1,8 +1,8 @@
 # net
 
-yh 标准库的网络模块：地址文本解析 + TCP 连接/监听。设计见
-[`docs/03-design/yh-http标准库设计.md`](../../docs/03-design/yh-http标准库设计.md)，
-分期见同文件 §14（NET1 已交付）。完整 API 见 [doc.yh](doc.yh)。
+yh 标准库的网络模块：地址文本解析 + TCP 连接/监听。设计边界见
+[ADR-0018](../../docs/adr/0018-yh网络与HTTP标准库分层.md)（NET1 已交付）。
+完整 API 见 [doc.yh](doc.yh)。
 
 - 只做「地址 + TCP」：不含 DNS（NET5）与 TLS（NET6，由 `libs/tls` 接入 http）。
 - 字面量地址优先：`parse_endpoint` 不查询 DNS，只解析 `a.b.c.d[:port]` 与 `[v6][:port]`。

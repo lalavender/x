@@ -232,7 +232,7 @@ just selfhost-native    # 自举主门
   （首次运行会下载 `antlr4-<版本>-complete.jar` 到 `~/.m2/repository/org/antlr/antlr4`）
   与 `pip install antlr4-python3-runtime==4.13.2`（装给运行门禁的 `python3`）。
   没有这些前置时用 `YH_ANTLR=0 just test` 跳过该层（CI 即此口径，Windows 宿主默认跳过）。
-- `just selfhost-native` 覆盖两代固定点、自解析、全量语料、模块与 test 门；项目级 build-check 已移出，按需运行 `just test-modules-build`（`just full` / `ci-gate` 仍会执行）。
+- `just selfhost-native` 覆盖两代固定点、自解析、全量语料、模块与 test 门；项目级 build-check 已移出，由 `.github/workflows/modules-build.yml` 每日定时/手动执行，本地按需 `just test-modules-build`。
 - `just test-libs` 运行全部标准库测试：`libs/` 的 test 块（O0/O2）、cli/os/libc 外部 runner，以及 TOML/string/num/fmt 专项与安装后仓库外导入。
 
 专项门：
@@ -263,8 +263,7 @@ just selfhost-native    # 自举主门
 - 推送版本 tag（`x.y.z` 或 `x.y.z-rc.N`）触发 `.github/workflows/release.yml`。
   tag 与分支同一次 push 时，HEAD 已带版本 tag，分支门整体跳过：release 流水线
   跑同一份 `just ci-gate` 并打包，发布不会重复跑两遍四端门禁。
-- 发布说明 `docs/01-finished/release-<tag>.md` 缺失时，发布失败。
-- `.github/workflows/perf.yml` 每日生成性能基线，不设硬门。
+- 发布说明 `docs/release-<tag>.md` 缺失时，发布失败。
 
 ## 输出格式与平台
 
@@ -323,19 +322,17 @@ just selfhost-native    # 自举主门
 
 - [docs/yh.g4](docs/yh.g4)：语法参考
 - [docs/03-design/README.md](docs/03-design/README.md)：当前设计文档索引
-- [docs/02-plan/README.md](docs/02-plan/README.md)：计划文档索引与归档规则
-- [docs/01-finished/README.md](docs/01-finished/README.md)：完成文档与归档策略
-- [docs/finish.md](docs/finish.md)：交付流水
-- [docs/todo.md](docs/todo.md)：待办
+- `docs/release-<tag>.md`：每个版本的发布说明（rc 与正式版都必须写）
+- [docs/finish.md](docs/finish.md)：交付流水；历史计划与完成记录见 git 历史
 - [docs/adr/](docs/adr/)：决策记录
 
 ## 当前状态与限制
 
 - 已完成：四个平台的编译、运行与自举。
-- 已验证：`0.0.12` 的发布流水线四端全绿（run `42081751704`）。见 [0.0.12 发布说明](docs/01-finished/release-0.0.12.md)。
+- 已验证：`0.0.12` 的发布流水线四端全绿（run `42081751704`）。见 0.0.12 发布说明。
 - 切片越界是未定义行为。见 [语义边界](docs/03-design/00-语义边界-0.0.1.md)。
 - 数组转切片不做生命周期证明。
 - C 互操作按值只接受标量、函数指针与非空 `extern` struct/union。见 [extern 自动 C ABI](docs/03-design/yh-extern自动C-ABI设计.md)。
 - 编译器拒绝切片、顶层按值数组与普通 yh 聚合作为 C ABI 参数。
-- 用户 C 裸变参：跳过，设计决定不做。见[设计稿](docs/03-design/yh-用户裸C变参交互设计.md)。
-- Windows CRT 的文件 API 按 ACP 解释路径。见 [docs/todo.md](docs/todo.md) 的 VENC-2 遗留。
+- 用户 C 裸变参：跳过，设计决定不做。
+- Windows CRT 的文件 API 按 ACP 解释路径（VENC-2；CI 按 ACP 精确跳过）。

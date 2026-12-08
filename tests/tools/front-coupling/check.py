@@ -40,7 +40,9 @@ COMPILER = ROOT / "compiler"
 # S4-2 语句侧（2026-11-11）：`parse_stmt` 9 处语句语义内核改走 `check.sem_eval_*`
 # （break/continue/goto/标签/赋值/return/诊断/局部绑定），直调内核 → **0**；
 # parse→check 仍 162（9 处调用改为 eval 入口，净增 0），eval 点位 36 → **45**。
-PARSE_CHECK_BUDGET = 162
+# 2026-12-08 defer 语句：新增 `check.sem_eval_defer` 入口（新语句类别，不是
+# 回退内联）；parse→check 162 → 163、eval 点位 45 → 46。
+PARSE_CHECK_BUDGET = 163
 # 2026-11-11 S4-3 一片：ct_validate_loop_exit/ct_diag_emit 吸收进 check 语句
 # 语义动作（sem_break/sem_continue/sem_stmt_diag），77 → 75。
 # S4-3 二片：布局/依赖/枚举/签名门面下沉，75 → 49。
@@ -73,7 +75,7 @@ PARSE_CHECK_EXPR_INLINE_BUDGET = 0
 # S4-2 语句侧（9）：`sem_eval_break`/`sem_eval_continue`/`sem_eval_goto`/
 #   `sem_eval_deflabel`/`sem_eval_assign`/`sem_eval_stmt_diag`/`sem_eval_return` 各 1、
 #   `sem_eval_local_bind` 2（for-in 元素与索引）。
-PARSE_CHECK_EVAL_BUDGET = 45
+PARSE_CHECK_EVAL_BUDGET = 46
 
 # 类型/符号表在 table（ADR-0027），项目绑定在 proj（ADR-0024）；旧名
 # `support.*` 已随拆分消失，模式必须跟着新模块名，否则守卫形同虚设。

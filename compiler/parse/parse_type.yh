@@ -69,7 +69,7 @@ fn is_member_name(k int) int {
     if (k == token.TK_RESERVED) {
         return 1
     }
-    if (k == token.TK_TEST) {
+    if (k == token.TK_TEST || k == token.TK_DEFER) {
         return 1
     }
     if (k >= token.TK_INT && k <= token.TK_VOID) {
@@ -172,11 +172,28 @@ fn sizeof_path_shape(first int, after int) int {
     return (i == after).to_type(int)
 }
 
-// parse_type_syntax：类型引用的纯语法节点。返回节点编号，错误 -1。
+// PX_TYPE_NEST_MAX：类型语法最大递归层数（'*'、'['、'fn' 链）。
+// 256 与 PX_NEST_MAX 一致；正常手写代码的指针/数组/函数类型远低于该值。
+// 超限时报语法错误而不是让递归下降耗尽宿主栈（实测 8000 层 '*' SIGSEGV）。
+const PX_TYPE_NEST_MAX int = 256
+
+// parse_type_syntax：类型引用语法入口包装；负责递归深度守卫。
+// abi 为当前声明的默认调用约定，语义同 parse_type_syntax_inner。
+fn parse_type_syntax(abi int) int {
+    if (state().ctx.type_depth >= PX_TYPE_NEST_MAX) {
+        return token.err_tok("类型嵌套层数超过上限 256")
+    }
+    state().ctx.type_depth += 1
+    let status int = parse_type_syntax_inner(abi)
+    state().ctx.type_depth -= 1
+    return status
+}
+
+// parse_type_syntax_inner：类型引用的纯语法节点，实际递归实现。
 //   '*' typeRef | '[' expr? ']' typeRef | 'fn' '(' typeRefList? ')' typeRef?
 //   | '@' '[' 'extern' ']' fnType | builtinType | IDENT ('.' IDENT)?
 // abi 为当前声明的默认调用约定；@[extern] 强制整棵函数类型子树使用 C ABI。
-fn parse_type_syntax(abi int) int {
+fn parse_type_syntax_inner(abi int) int {
     let first int = token.ctx().pos
     let start_line int = p_line_at(first)
     let start_col int = p_col_at(first)

@@ -46,6 +46,11 @@ fn scan_assign_ahead() int {
     return 0
 }
 
+// PX_BLOCK_NEST_MAX：语句块最大嵌套层数。
+// 普通代码远低于该值；生成式代码若需要更深，应先拆分函数而不是放宽守卫。
+// 取 512：给每个块约 1–2 KB 栈帧留出 1 MB 线程栈余量。
+const PX_BLOCK_NEST_MAX int = 512
+
 // sem_check_cond：条件上下文类型检查（标量且非浮点）。
 fn sem_check_cond(r *support.Res) int {
     if (support.session_at(psession()).compile == 0) {
@@ -60,8 +65,25 @@ fn sem_check_cond(r *support.Res) int {
     return 0
 }
 
-// parse_block：'{' stmt* '}'。
+// parse_block：语句块入口包装；负责 '{' ... '}' 的嵌套深度守卫。
+// 超限时在 '}' 前报错并返回 -1，避免数千层嵌套耗尽宿主栈（实测 2 万层 SIGSEGV）。
 fn parse_block() int {
+    if (state().ctx.block_depth >= PX_BLOCK_NEST_MAX) {
+        return token.err_tok("语句块嵌套层数超过上限 512")
+    }
+    if (state().ctx.block_depth == 0) {
+        // 函数体（含测试体）入口：重置 defer/goto 互斥事实。
+        state().ctx.fn_has_goto = 0
+        state().ctx.fn_has_defer = 0
+    }
+    state().ctx.block_depth += 1
+    let status int = parse_block_inner()
+    state().ctx.block_depth -= 1
+    return status
+}
+
+// parse_block_inner：'{' stmt* '}' 的实际实现；由 parse_block 包裹守卫。
+fn parse_block_inner() int {
     let own_ast int = 0
     let block_ast int = -1
     let top_root int = 0
@@ -134,6 +156,7 @@ fn parse_stmt_capture() int {
     }
     if (op == token.TK_SWITCH) { kind = ast.AST_STMT_SWITCH }
     if (op == token.TK_RETURN) { kind = ast.AST_STMT_RETURN }
+    if (op == token.TK_DEFER) { kind = ast.AST_STMT_DEFER }
     if (op == token.TK_BREAK) { kind = ast.AST_STMT_BREAK }
     if (op == token.TK_CONTINUE) { kind = ast.AST_STMT_CONTINUE }
     if (op == token.TK_GOTO) { kind = ast.AST_STMT_GOTO }
@@ -191,6 +214,9 @@ fn parse_stmt_inner() int {
     if (k == token.TK_RETURN) {
         return parse_return()
     }
+    if (k == token.TK_DEFER) {
+        return parse_defer()
+    }
     if (k == token.TK_BREAK || k == token.TK_CONTINUE) {
         p_adv()
         let br int = 0
@@ -205,6 +231,10 @@ fn parse_stmt_inner() int {
         return p_expect(token.TK_SEMI, "期望 ';'")
     }
     if (k == token.TK_GOTO) {
+        if (state().ctx.fn_has_defer != 0) {
+            return token.err_tok("defer 与 goto/label 不能出现在同一函数")
+        }
+        state().ctx.fn_has_goto = 1
         p_adv()
         if (p_cur() != token.TOK_IDENT) {
             return token.err_tok("goto 后需要标签名")
@@ -219,6 +249,10 @@ fn parse_stmt_inner() int {
     }
     // 标签语句：IDENT ':' stmt
     if (k == token.TOK_IDENT && p_peek(1) == token.TK_COLON) {
+        if (state().ctx.fn_has_defer != 0) {
+            return token.err_tok("defer 与 goto/label 不能出现在同一函数")
+        }
+        state().ctx.fn_has_goto = 1
         let lstart int = token.ctx().tokens[token.ctx().pos].start
         let llen int = token.ctx().tokens[token.ctx().pos].len
         p_adv()
@@ -291,10 +325,46 @@ fn parse_stmt() int {
         support.fc_at(psession()).c_fn_falls = 0
     } else if (first_kind != token.TK_IF && first_kind != token.TK_FOR
         && first_kind != token.TK_SWITCH && first_kind != token.TK_LBRACE
+        && first_kind != token.TK_DEFER
         && support.fc_at(psession()).c_expr_noreturn != 0) {
         support.fc_at(psession()).c_fn_falls = 0
     }
     return 0
+}
+
+// parse_defer：'defer' 语句。延迟到当前作用域出口执行，Zig 语义：
+// 实参/变量在出口处求值（不拍快照），同层后进先出，任意块/循环体/分支都可用。
+// 被延迟的语句必须能原地重放：不声明局部变量、不转移控制（check 校验）。
+fn parse_defer() int {
+    let kw int = token.ctx().pos
+    if ((support.fc_at(psession()).c_fn_flags & table.F_COMPTIME) != 0) {
+        return token.err_at(kw, "编译期函数内暂不支持 defer")
+    }
+    if (state().ctx.fn_has_goto != 0) {
+        return token.err_at(kw, "defer 与 goto/label 不能出现在同一函数")
+    }
+    state().ctx.fn_has_defer = 1
+    let defer_id int = ast.ast_stmt_current_now()
+    p_adv()
+    // 被延迟语句的落底状态影响的是它自己的执行，不是 defer 语句所在的路径。
+    let saved_falls int = support.fc_at(psession()).c_fn_falls
+    let saved_noreturn int = support.fc_at(psession()).c_expr_noreturn
+    let child_status int = 0
+    if (support.session_at(psession()).ast_capture != 0) {
+        child_status = parse_stmt_capture()
+    } else {
+        child_status = parse_stmt()
+    }
+    support.fc_at(psession()).c_fn_falls = saved_falls
+    support.fc_at(psession()).c_expr_noreturn = saved_noreturn
+    if (child_status != 0) { return -1 }
+    if (support.session_at(psession()).ast_capture == 0) { return 0 }
+    if (defer_id < 0) { return token.err_at(kw, "内部错误：defer 语句节点缺失") }
+    let child int = ast.ast_stmt_node_first_child_of(defer_id)
+    if (child < 0 || ast.ast_stmt_node_next_sibling_of(child) >= 0) {
+        return token.err_at(kw, "defer 后必须正好一条语句")
+    }
+    return check.sem_eval_defer(kw, child)
 }
 
 // parse_return：'return' expr? ';'。返回类型检查与收尾跳转由 sem 层管理。

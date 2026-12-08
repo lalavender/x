@@ -140,6 +140,7 @@ fn checked_lower_loop_body(l *CheckedLower, flow *CheckedFlow, stmt_id int) int 
     loop.carry_phis = 0; loop.break_blocks = 0; loop.break_vals = 0
     loop.break_capacity = 0; loop.continue_done = 0; loop.break_done = 0
     loop.break_target = -1; loop.continue_target = -1
+    loop.scope_depth = l.scope_depth
     loop.stmt_id = stmt_id
     loop.forin = 0; loop.forin_elem = -1; loop.forin_index = -1
     loop.forin_phi = -1; loop.forin_next = -1; loop.forin_zero = -1
@@ -181,6 +182,7 @@ fn checked_lower_loop_body(l *CheckedLower, flow *CheckedFlow, stmt_id int) int 
         if (discovered == -2) { return -2 }
         if (discovered < 0) { return -1 }
     }
+    loop.scope_depth = l.scope_depth
     let facts int = checked_lower_stmts(l, flow, l.store.statements[body].first_child)
     let continue_sites int = loop.continue_done
     let break_sites int = loop.break_done
@@ -297,6 +299,7 @@ fn checked_lower_loop_body(l *CheckedLower, flow *CheckedFlow, stmt_id int) int 
         if (bound == -2) { return -2 }
         if (bound < 0) { return -1 }
     }
+    loop.scope_depth = l.scope_depth
     let fall int = checked_lower_stmts(l, flow, l.store.statements[body].first_child)
     let latch int = b.cur_block
     loop.break_target = -1
@@ -380,6 +383,11 @@ fn checked_lower_break(l *CheckedLower, flow *CheckedFlow) int {
     if (flow.loop_depth <= 0) { return -2 }
     let loop *CheckedLoop = &flow.loops[flow.loop_depth - 1]
     if (loop.break_target < 0) { return -2 }
+    // break 退出循环体及其内层作用域：先按逆序执行这些作用域的延迟语句，
+    // 携带值快照必须取执行后的值。
+    let unwind int = checked_lower_scopes_run(l, flow, loop.scope_depth)
+    if (unwind == 0) { return 0 }
+    if (unwind < 0) { return unwind }
     if (loop.break_vals != 0) {
         if (checked_lower_break_snapshot(l, flow, loop.break_done) != 0) { return -1 }
         loop.break_blocks[loop.break_done] = b.cur_block
@@ -395,6 +403,9 @@ fn checked_lower_continue(l *CheckedLower, flow *CheckedFlow) int {
     if (flow.loop_depth <= 0) { return -2 }
     let loop *CheckedLoop = &flow.loops[flow.loop_depth - 1]
     if (loop.continue_target < 0) { return -2 }
+    let unwind int = checked_lower_scopes_run(l, flow, loop.scope_depth)
+    if (unwind == 0) { return 0 }
+    if (unwind < 0) { return unwind }
     // 发现趟只计数站点；header phi 在真实趟才存在（carry_phis 为 0）。
     if (loop.forin_phi >= 0 && ast_ir_b_set_phi_input(b, loop.forin_phi,
         1 + loop.continue_done, b.cur_block, loop.forin_next) != 0) { return -1 }

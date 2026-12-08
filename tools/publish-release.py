@@ -4,12 +4,12 @@
 由 GitHub Actions 的发布 workflow（.github/workflows/release.yml）调用：
 
   python3 tools/publish-release.py --repo lalavender/x --tag 0.0.8 \
-      --dist dist --notes docs/01-finished/release-0.0.8.md
+      --dist dist --notes docs/release-0.0.8.md
 
 约定：
   - 资产名：yh-<tag>-<platform>.tar.gz + .sha256（platform 取 PLATFORMS）；
   - 四端资产缺一即失败（不允许发布半套 Release）；
-  - 发布说明 docs/01-finished/release-<tag>.md 缺失或为空即失败
+  - 发布说明 docs/release-<tag>.md 缺失或为空即失败
     （rc 与正式版都必须写，不允许静默兜底文案）；
   - tag 含 `-rc.` 时发布 prerelease；
   - Release 已存在时先删除同名资产再上传，保证可重跑。
@@ -124,7 +124,7 @@ def read_notes(path):
     """读取仓库里的 release 说明；缺失或为空即失败（不允许静默兜底）。
 
     发布规则（AGENTS「版本与发布」）：rc 与正式版都必须写
-    docs/01-finished/release-<tag>.md，缺失即发布失败。
+    docs/release-<tag>.md，缺失即发布失败。
     """
     if not path.is_file():
         raise PublishError(f"缺少发布说明文件：{path}")
@@ -140,7 +140,7 @@ def main(argv):
     parser.add_argument("--tag", required=True)
     parser.add_argument("--dist", type=Path, default=Path("dist"))
     parser.add_argument("--notes", type=Path, required=True,
-                        help="发布说明文件（docs/01-finished/release-<tag>.md），缺失即失败")
+                        help="发布说明文件（docs/release-<tag>.md），缺失即失败")
     parser.add_argument("--prerelease", action="store_true",
                         help="强制 prerelease；缺省按 tag 是否含 -rc. 自动判断")
     args = parser.parse_args(argv)

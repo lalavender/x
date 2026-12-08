@@ -1,13 +1,14 @@
 # yh memory 标准库设计
 
-修改时间：2026-11-08
+修改时间：2026-12-07
 
-版本：**第三版**（取代 2026-11-06 第二版）。第二版把范围切成 M0–M6 六个阶段
-（`FixedBuffer`/`Arena`/`FixedPool`/`Allocator` vtable/后置候选），
-自 2026-10-23 至 2026-11-08 无一切片落地——**范围过大导致零进展**。
-本版收敛为「两个必做切片 + 一个可选切片」，每个切片都可独立验收、都有确定消费者。
+版本：**第四版**（T1–T3 已实施，契约沿用 2026-11-08 第三版）。第三版把范围
+收敛为「两个必做切片 + 一个可选切片」（第二版 M0–M6 六个阶段自 2026-10-23
+至 2026-11-08 无一切片落地——范围过大导致零进展），本版只补实施记录与三处
+实施偏离，不改 API 契约。
 
-状态：**设计（未实施）**。本版不含代码改动。
+状态：**已实施**（2026-12-07）。`libs/memory` 现有堆层、`FixedBuffer`、
+`Arena` 三档，测试与验收见 §11。
 
 ## 1. 修订要点：相比第二版做了什么
 
@@ -46,10 +47,22 @@
   `FixedBuffer`/`Arena` 存在的量化理由。
 - 编译器自身 `malloc` 调用行 260 处，其中 24 处近邻无判空。
 
+实施后现状（2026-12-07）：
+
+| 事实 | 依据 |
+| --- | --- |
+| `libs/memory` 有 4 个文件（`api.yh`/`fixed_buffer.yh`/`arena.yh`/`memory.test.yh`）加 `README.md`/`doc.yh`，共 21 个 `pub` 函数 | `libs/memory/` |
+| T1 `reallocate`、T2 `FixedBuffer`（9 个 API）、T3 `Arena`（8 个 API + 枚举）全部落地 | 同上 |
+| `memory.test.yh` 4 个 `test` 块，O0/O2 各跑一次 | `yh test --filter memory`、`yh -O2 test --filter memory` |
+| 跨模块消费者 `tests/modules/projects/memoryuse` 登记为 `mem1-memory-model` | `tests/modules/build-check.py` |
+| 私有辅助改为无编号文件，公开类型放在 `api.yh`（见 §11 偏离 1） | 同上 |
+
 ## 3. 语言事实与约束（决定 API 形状）
 
 - 无泛型、无接口、无方法、无反射、无闭包。
-- 无析构、无 `defer`：所有权必须显式 `release`/`reset`。
+- 无析构；`defer` 已提供作用域出口延迟执行（对齐 Zig，见
+  [ADR-0030](../adr/0030-yh-defer作用域延迟执行.md)），所有权仍显式
+  `release`/`reset`。
 - 结构体按值复制；复制句柄**不增加所有权**（沿用 `string.String` 规则）。
 - 模块私有类型不得出现在 `pub` 签名、`pub` 字段或 `pub` 别名（ADR-0013），
   所以公开结构体只能持 `*void` 句柄或标量。
@@ -167,14 +180,14 @@ pub struct FixedBuffer {
 | API | 契约 |
 | --- | --- |
 | `fixed_buffer_init(buffer *u8, capacity u64) FixedBuffer` | 绑定缓冲区；空指针或零容量返回零值 |
-| `fixed_buffer_alloc(fb *FixedBuffer, byte_count u64) *void` | 16 字节对齐；失败返回 0 |
-| `fixed_buffer_alloc_aligned(fb *FixedBuffer, n u64, alignment u64) *void` | 按**绝对地址**对齐；`alignment` 为 0 或非 2 的幂返回 0 |
-| `fixed_buffer_resize(fb *FixedBuffer, data *void, old_size u64, new_size u64) int` | `new_size > 0`；**最近分配**可原地扩大/缩小；非最近分配只允许逻辑缩小（返回 1 但不回收）；其余返回 0 |
-| `fixed_buffer_free(fb *FixedBuffer, data *void, byte_count u64) int` | 仅最近分配回收；1 = 回收，0 = no-op |
-| `fixed_buffer_reset(fb *FixedBuffer) void` | `used = 0`；此前地址全部失效 |
-| `fixed_buffer_owns(fb *FixedBuffer, data *void) int` | 地址落在 `[buffer, buffer+capacity)` 返回 1；仅用于断言 |
-| `fixed_buffer_capacity(fb *FixedBuffer) u64` | 缓冲区总容量 |
-| `fixed_buffer_used(fb *FixedBuffer) u64` | 已用字节数 |
+| `fixed_buffer_alloc(fixed_buffer *FixedBuffer, byte_count u64) *void` | 16 字节对齐；失败返回 0 |
+| `fixed_buffer_alloc_aligned(fixed_buffer *FixedBuffer, n u64, alignment u64) *void` | 按**绝对地址**对齐；`alignment` 为 0 或非 2 的幂返回 0 |
+| `fixed_buffer_resize(fixed_buffer *FixedBuffer, data *void, old_size u64, new_size u64) int` | `new_size > 0`；**最近分配**可原地扩大/缩小；非最近分配只允许逻辑缩小（返回 1 但不回收）；其余返回 0 |
+| `fixed_buffer_free(fixed_buffer *FixedBuffer, data *void, byte_count u64) int` | 仅最近分配回收；1 = 回收，0 = no-op |
+| `fixed_buffer_reset(fixed_buffer *FixedBuffer) void` | `used = 0`；此前地址全部失效 |
+| `fixed_buffer_owns(fixed_buffer *FixedBuffer, data *void) bool` | 地址落在 `[buffer, buffer+capacity)` 返回 true；仅用于断言 |
+| `fixed_buffer_capacity(fixed_buffer *FixedBuffer) u64` | 缓冲区总容量 |
+| `fixed_buffer_used(fixed_buffer *FixedBuffer) u64` | 已用字节数 |
 
 补充语义：
 
@@ -191,14 +204,14 @@ import memory
 
 // 把整数拼成字符串，不分配任何堆内存。
 fn format_id(id u64, out *u8, cap u64) int {
-    let fb memory.FixedBuffer = memory.fixed_buffer_init(out, cap)
+    let fixed_buffer memory.FixedBuffer = memory.fixed_buffer_init(out, cap)
     // 预留 8 字节给对齐/分隔，正文最多 cap-8。
     let n u64 = 0
     let digits [24]u8
     if (id == 0) { digits[0] = '0'; n = 1 }
     let v u64 = id
     for v > 0 { digits[n] = ((v % 10) + 48).to_type(u8); n += 1; v = v / 10 }
-    let dst *u8 = memory.fixed_buffer_alloc(&fb, n + 1).to_type(*u8)
+    let dst *u8 = memory.fixed_buffer_alloc(&fixed_buffer, n + 1).to_type(*u8)
     if (dst == 0) { return -1 }
     let i u64 = 0
     for i < n { dst[i] = digits[n - 1 - i]; i += 1 }
@@ -230,14 +243,16 @@ pub struct Arena {
 }
 ```
 
-块头为模块私有结构（不出现在 `pub` 签名）：
+块头为模块私有结构（不出现在 `pub` 签名），补齐到 32 字节，payload 从
+块起始 + 32 开始（块按 16 字节对齐，因此 payload 也 16 字节对齐）：
 
 ```yh
-// arena_block 是映射块的前置头；payload 从 16 字节对齐偏移开始。
+// arena_block 是映射块的前置头；payload 从 32 字节偏移开始。
 struct arena_block {
     next *arena_block
     size u64
     used u64
+    reserved u64 // 补齐到 32 字节，保证 payload 16 字节对齐
 }
 ```
 
@@ -254,7 +269,7 @@ pub enum ArenaResetMode {
 
 | API | 契约 |
 | --- | --- |
-| `arena_init(block_size u64) Arena` | 返回空 Arena：0 用默认块大小（64 KiB），非零向上取整到 16；不映射 |
+| `arena_init(block_size u64) Arena` | 返回空 Arena：0 用默认块大小（64 KiB），非零向上取整到 16，超过 `ARENA_MAX_BLOCK_SIZE` 时钳到上界（映射阶段失败）；不映射 |
 | `arena_alloc(arena *Arena, byte_count u64) *void` | 16 字节对齐；失败 0 |
 | `arena_alloc_aligned(arena *Arena, n u64, alignment u64) *void` | 绝对地址对齐；非法对齐返回 0 |
 | `arena_resize(arena *Arena, data *void, old_size u64, new_size u64) int` | 仅最近分配可原地调整；非最近只允许逻辑缩小（1，不回收）；`new_size == 0` 返回 0 |
@@ -418,28 +433,47 @@ const MEMORY_TEST_FAIL_AFTER int = -1
 
 ## 11. 分期、验收与验证记录
 
-| 切片 | 交付 | 验收 |
+| 切片 | 交付 | 验收（2026-12-07 完成） |
 | --- | --- | --- |
-| **T1** | `memory.yh` 追加 `reallocate`；新增 `libs/memory/README.md`、`doc.yh`、`memory.test.yh`（`alloc`/`copy`/`release`/`reallocate` 断言） | `just test-libs` 通过（O0 与 O2 各一次）；现有三函数行为未变 |
-| **T2** | 新增 `libs/memory/base.yh`（`FixedBuffer` 类型与常量）、`fixed_buffer.yh`（实现）、`memory.test.yh` 追加对齐/容量/LIFO/reset/owns 用例 | `just test-libs` 通过；`fixed_buffer_owns` 边界断言通过 |
-| **T3** | 新增 `arena.yh`（`Arena` + `ArenaResetMode` + 块映射）；`memory.test.yh` 追加同块/跨块/几何增长/对齐/reset 模式/capacity 用例 | `just test-libs` 通过；`MEMORY_TEST_FAIL_AFTER` 注入矩阵覆盖映射失败保留旧内容 |
+| **T1** | `api.yh` 追加 `reallocate`；新增 `README.md`、`doc.yh`、`memory.test.yh`（`alloc`/`copy`/`release`/`reallocate` 断言） | `yh test --filter memory` 与 `yh -O2 test --filter memory` 4/4；`libs` 全量 175/175 |
+| **T2** | `api.yh` 放公开类型与常量，`fixed_buffer.yh` 放 9 个实现；测试追加对齐/容量/LIFO/reset/owns 用例 | 同上；`fixed_buffer_owns` 边界断言通过 |
+| **T3** | `arena.yh`（`Arena` + `ArenaResetMode` + `arena_block` + 块映射）；测试追加同块/跨块/几何增长/对齐/reset 模式/capacity 用例 | 同上；注入分支由同模块测试改写私有变量覆盖 |
 
 每个切片：**先加断言（预期失败原因明确）→ 最小实现 → 定向用例通过 →
 `just test-libs` → 更新本文与 `docs/finish.md`**。全绿后才允许 `just seed`。
 
-文件布局（不编号，与 `libs/string` 一致）：
+实施记录（2026-12-07）：
 
 | 文件 | 职责 |
 | --- | --- |
-| `libs/memory/memory.yh` | 模块入口与堆层：`alloc`/`release`/`copy`/`reallocate` |
-| `libs/memory/base.yh` | 公开模型：`FixedBuffer`、`Arena`、`ArenaResetMode`、默认常量 |
-| `libs/memory/fixed_buffer.yh` | `FixedBuffer` 实现 |
-| `libs/memory/arena.yh` | `Arena` 实现与块映射 |
-| `libs/memory/memory.test.yh` | `test` 块断言（`*.test.yh` 由扫描排在非测试文件之后） |
+| `libs/memory/api.yh` | 堆层 `alloc`/`release`/`copy`/`reallocate`、公开类型与常量 |
+| `libs/memory/fixed_buffer.yh` | `FixedBuffer` 的 9 个 API 与私有对齐辅助 |
+| `libs/memory/arena.yh` | `arena_block`、`Arena` 的 8 个 API、块映射与注入点 |
+| `libs/memory/memory.test.yh` | 4 个 `test` 块（堆、FixedBuffer、Arena、映射失败注入） |
 | `libs/memory/doc.yh` | 公开 API 速查与失效规则 |
-| `libs/memory/README.md` | 使用说明与 Zig 对照 |
+| `libs/memory/README.md` | 使用说明、配对规则与 Zig 对照 |
+| `tests/modules/projects/memoryuse/` | 跨模块消费者 smoke，`build-check.py` 的 `mem1-memory-model` |
 
-验证记录（本版设计期实测，非实施验收）：
+四处与设计稿的偏离（契约不变）：
+
+1. **公开类型放 `api.yh`，不新建 `base.yh`**：模块内按文件名字节序处理，
+   `arena.yh` 排在 `base.yh` 之前，`Arena` 会「未定义」。因此 `FixedBuffer`、
+   `Arena`、`ArenaResetMode` 与常量写进字节序最早的 `api.yh`，`arena_block`
+   只被 `arena.yh` 使用，留在该文件。
+2. **失败注入改为模块内私有可变变量**：`arena.yh` 的
+   `memory_test_fail_after` / `memory_test_map_count` 默认 `-1`，测试在同模块
+   `memory.test.yh` 里直接改写，不再复制标准库改常量。私有变量不进接口文件，
+   产品导出面不变；代价是产品分支保留一次整数比较（可接受）。
+3. **地址比较不再写 `(ptr + offset).to_type(u64)`**：该形态会触发旧编译器
+   ICE「基本表达式绑定类型与符号类型不匹配」（最小复现：
+   `fn f(data *void, off u64) u64 { return (data.to_type(*u8) + off).to_type(u64) }`）。
+   实现改为先把指针转 `u64` 再相加（`data.to_type(u64) + off`），语义相同；
+   ICE 已登记到 `docs/todo.md` 待修。
+4. **`fixed_buffer_owns` 返回 `bool`**（§6.2 原写 `int`）：编码规范 §2.1
+   要求 `libs/` 谓词返回 `bool`，`libs/string` 的 `contains`/`starts_with`
+   是同一形态；`resize`/`free` 的 0/1 是「生效/no-op」返回码，仍保持 `int`。
+
+验证记录（设计期实测）：
 
 - `malloc(0)` 返回非空、`p % 16 == 0`、超长请求返回 0、`free(0)` 无操作：
   探针程序三项全部符合。

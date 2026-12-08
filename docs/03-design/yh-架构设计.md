@@ -20,15 +20,14 @@
 > 判定；`just arch-report` 输出当前事实。§6 的历史数字保留作演进记录。
 >
 > 前端两遍化的 **F0–F7 已于 2026-11-08 重估为 S1–S4**，实测依据见
-> [`01-finished/yh-前端两遍化-重新分析-2026-11-08.md`](../01-finished/yh-前端两遍化-重新分析-2026-11-08.md)：
+> git 历史：
 > `parse` 9,626 行、`check.*` 190 次调用、`Res` 读取 370 处中 167 处决定语法分支、
 > `lower` 直读 AST 语义字段 257 处；结论是**不再全量重写**。本文其余 F0–F7 引用
 > （§6.11、§8–§10）是 2026-11-06 的计划快照；现行切片与验收以
 > `docs/todo.md` 的 S1–S4 为准。
 
 > **文档入口**：当前设计文档的分类索引见
-> [`docs/03-design/README.md`](README.md)；历史方案与计划分别见
-> [`01-finished/`](../01-finished/) 与 [`02-plan/`](../02-plan/)。
+> [`docs/03-design/README.md`](README.md)；历史方案与计划见 git 历史。
 
 > **文档边界**：本文只回答“系统怎么分层、模块负责什么、阶段契约是什么、下一步
 > 怎么改”。语言语义、标准库 API、平台 ABI、编码规范、测试语法仍是独立领域文档，
@@ -43,7 +42,7 @@
    映射与分派。依赖矩阵见 §3.1，由 `just arch-check` 机器校验。
 2. **真正的乱不在依赖环，而在“名字、所有权、契约”三件事**：
    - （历史）`gen` 曾是基础设施、语义模型、语义分析、C ABI 与平台层，15/17 个模块
-     依赖它、183 个 `pub fn`；拆分决定见 [ADR-0021](../adr/0021-yh-gen职责拆分.md)，
+     依赖它、183 个 `pub fn`；拆分决定见 §6.7，
      已于 2026-11-07 实施完毕（值内核迁 `support/value_kernel.yh`）；
    - `parse` 不是纯 parser，声明/类型级仍做语义动作并写 AST；`check` 已是语义中心
      （规则 + eval 入口 + 受检快照）；`ast` 只装纯语法节点；
@@ -113,7 +112,7 @@ argv
 | `pub` 同时决定 `.s.i` 接口与 `.globl` | 加一个 `pub` 会同时改接口与符号可见性 | `AGENTS.md` 模块导出面规则 |
 
 逐阶段、逐函数、逐缓存与链接六段的详细**当前实现**见
-[编译流程-当前实现](yh-编译流程-当前实现.md)；本文只保留架构级概览。
+[代码流程图工具](../../tools/yh-codeflow.py)；本文只保留架构级概览。
 
 ### 1.3 自举闭环与种子
 
@@ -126,7 +125,7 @@ bin/yh-<平台>-<架构>（Release 种子）
 ```
 
 - 仓库**无法独立重建编译器**：没有 C 版 stage0；正确性由固定点与语料保证，
-  git 历史承担每一代种子的存档职责。
+  每一代种子由 git 历史存档。
 - 种子不入库；`just fetch-seed` 从最新 Release 取当前平台种子并核对 SHA-256。
 - LLVM/lld 闭包不烘焙进种子：`just bootstrap`/`just llvm-host` 在构建机准备
   `tmp/llvm-migration/llvm-host-<宿主>/selfhost-flags.txt`；`just seed` 拒绝仍带
@@ -168,7 +167,7 @@ bin/yh-<平台>-<架构>（Release 种子）
 `build` 是总装车间，`proj` 是数据层，`link` 是工具链调用层，`main` 是薄入口。**
 
 （历史上「`parse` 纯语法化」的目标已评估为前端重构级，改为「核收缩」路线并落地：
-见 `docs/01-finished/yh-F2-核收缩与parse纯语法化结论-2026-11-06.md` §3.5。）
+见 git 历史记录。）
 
 ### 2.3 耦合读数
 
@@ -321,7 +320,7 @@ eval 入口 **45**（表达式层 36 + 语句层 9）。
 > **评审结论（2026-11-10，[ADR-0022](../adr/0022-yh-管线数据结构契约.md)）**：
 > §6.11 的 AstGen/UIR 层**不引入**；CT 展开位置定为纯语法 AST。本表与 S1–S4
 > 计划不变，另加 B0–B4 编排契约切片（见
-> [管线数据结构重设计](../02-plan/yh-管线数据结构重设计-2026-11-10.md)）。
+> 管线数据结构重设计）。
 
 ### 4.2 关键产物与契约
 
@@ -637,7 +636,7 @@ import `ir`（`check_key`/`check_slice`）与 `proj`；F1 后快照/切片键迁
 
 2026-11-06 的前端两遍化决定会进一步调整：`check` 拥有语义分析与 CT 展开
 （需要 `comptime`），`lower` 消费 `check.CheckedModule`/HIR，`ast` 回归纯语法。
-`HIR` 是 `check` 的输出契约，不是新模块；本表的模块所有权已由 ADR-0021 冻结，
+`HIR` 是 `check` 的输出契约，不是新模块；本表的模块所有权已由 §6.7 冻结，
 F0 ADR 只冻结 AST/HIR/`CheckedModule` 契约。
 
 ### 6.4 `cmd/`：一命令一文件（已完成）
@@ -701,7 +700,7 @@ cache/
 - 迁移后 `build/` 只剩流水线与缓存；`proj/` 职责 = 项目模型 + 源码扫描 + TOML +
   产物路径/缓存键。
 
-### 6.7 `gen` 职责拆分（2026-11-06 重新分析；ADR-0021）
+### 6.7 `gen` 职责拆分（2026-11-06 重新分析）
 
 按用户反馈收窄：**只新增 `support`/`token` 两个模块**；**语义分析全部归
 `check`**，不建 `sema`；`diag`/`target` 并入 `support`，`state`/`hir` 不建；
@@ -860,7 +859,7 @@ check.resolve（先建声明/类型/常量环境）
 > **与 §6.11 草案的关系（已定，2026-11-10）**：§6.11 未批准（[ADR-0022](../adr/0022-yh-管线数据结构契约.md)），
 > 目标链路就是本节的两遍化，不加 AstGen/UIR；`check.expand` 保持在纯语法 AST 上
 > 展开 CT（不是 UIR→UIR）。编排层的 `ModuleJob/WorkerSlot/LinkJob` 契约另见
-> [管线数据结构重设计](../02-plan/yh-管线数据结构重设计-2026-11-10.md)。
+> 管线数据结构重设计。
 
 ---
 
@@ -998,7 +997,7 @@ F7  删除旧语义动作路径、固定点、滚种子
 
 #### 6.11.5 需要评审的取舍
 
-1. **UIR 放哪里**：先放 `ast` 内部（不新增模块，符合 ADR-0021）；若文件级
+1. **UIR 放哪里**：先放 `ast` 内部（不新增模块，符合 §6.7）；若文件级
    AstGen 缓存/并行收益成立，再抽 `uir` 模块（需要新 ADR）。
 2. **CT 语义（已定）**：`$for/$if` 继续走宏式展开，但展开位置定在 **UIR**：
    UIR 保留 CT 节点，`check.expand` 负责 UIR→UIR；不是 Zig 的 Sema 内 comptime，
@@ -1020,7 +1019,7 @@ F7  删除旧语义动作路径、固定点、滚种子
 | `check` 定位 | 目标：语义分析入口（resolve/expand/full）。当前：语义内核 + 表达式分层 eval 入口（`sem_eval_*`）+ 结构复核；语句/声明/类型级仍由 parse 驱动 | 部分完成（S4-4 收官 2026-11-11） | 2026-11-06 决定；2026-11-08 重估；2026-11-11 S4-4 |
 | Zig 对齐前端 | 草案 §6.11：AstGen/UIR/Sema/HIR；是否引入 UIR 待评审 | 草案 | 2026-11-06 讨论 |
 | 模块私有类型 | `struct`/`union`/`enum` 的 `pub` 可选；私有类型不进 `.s.i` | 生效 | ADR-0013 |
-| 模块导出面 | 只导出别的模块真的使用的声明；`pub` 同时决定 `.s.i` 与 `.globl` | 生效 | ADR-0007、导出面收缩 |
+| 模块导出面 | 只导出别的模块真的使用的声明；`pub` 同时决定 `.s.i` 与 `.globl` | 生效 | 源码模块决策、导出面收缩 |
 | 项目模型 | `project.toml` + `module` 声明 + 按名称导入；无 `internal` 特例 | 生效 | ADR-0005 |
 | 包管理 | 本地路径依赖 + 三层来源（本项目 → 标准库 → 直接依赖）；无中央 registry | 生效 | 模块与项目管理设计 |
 | 扩展点 | 静态注册表，不做动态插件/常驻守护进程/查询数据库 | 生效 | 10-24 系统架构 |
@@ -1028,7 +1027,7 @@ F7  删除旧语义动作路径、固定点、滚种子
 | 对象粒度 | 模块级唯一；文件级不做，函数级 `.o` 暂缓（ADR-0020） | 生效 | ADR-0020、LA3 |
 | 前端阶段 | 两遍化：`parse` 纯语法 → AST → `check`（resolve/expand/full）→ lower。**表达式语义已外置（S4-4）**；语句/声明/类型级仍是语义动作 | 部分完成（剩余见 todo S4-2） | §6.10、todo S4-2/S4-4 |
 | CT 展开位置 | `check.resolve` 之后、`check.full` 之前；AST→AST；`comptime` 只做求值 | 已决定 | §6.10 |
-| `gen` 拆分 | 目标只新增 `support`/`token`；语义分析全部归 `check`；`diag`/`target` 并入 `support`；复用 `lex`/`comptime`/`proj`/`builtin`；GEN0–GEN4 分阶段 | 目标 | ADR-0021 |
+| `gen` 拆分 | 目标只新增 `support`/`token`；语义分析全部归 `check`；`diag`/`target` 并入 `support`；复用 `lex`/`comptime`/`proj`/`builtin`；GEN0–GEN4 分阶段 | 目标 | §6.7 |
 | 平台顺序 | Linux 优先；Windows/x64 已接入；Darwin 默认 LLVM | 生效 | AGENTS.md |
 | 标准库 | 独立 `libs/` 项目；编译器经三层来源接入；不是 prelude | 生效 | 标准库设计 |
 
@@ -1111,7 +1110,7 @@ F7  删除旧语义动作路径、固定点、滚种子
 ### 9.5 立即可做（不改变语义）
 
 1. ~~15 个 >1000 行文件拆分~~（2026-11-29 P1 完成，见
-   [P1 记录](../01-finished/yh-架构降熵与规范化P1-2026-11-29.md)）；
+   P1 记录）；
 2. `testkit` 的 15 处（8 个符号）`mb_*`/`cmd_*` 引用改走 `proj`/`link` 窄口；
 3. 契约版本统一入口（至少 `yh version --contracts` 列出六处版本）；
 4. 逐模块清理未跨模块引用的 `pub`（2026-11-29 P2a 从 256 降到 34；P3 迁 proj 后为 35，剩余为 public 访问器类型与测试 API）。
@@ -1179,7 +1178,7 @@ F7  删除旧语义动作路径、固定点、滚种子
 
 ### 10.3 健康度指标
 
-每版本记录一次（进 `docs/01-finished/release-<ver>.md`）：
+每版本记录一次（进 `docs/finish.md`）：
 
 | 指标 | 采集方式 | 期望 |
 | --- | --- | --- |
@@ -1208,7 +1207,7 @@ F7  删除旧语义动作路径、固定点、滚种子
    语义分析全部归 `check`，不建 `sema`；`diag`/`target` 并入 `support`，复用
    现有 `lex`/`comptime`/`proj`/`builtin`；`symbols.yh` 保持一个语义内核，
    不五拆。GEN2 起与 F1–F5 合并；详细任务见
-   [ADR-0021](../adr/0021-yh-gen职责拆分.md) 与 `docs/todo.md`。
+   §6.7 与 `docs/todo.md`。
 3. **前端两遍化已决定；是否再加 UIR/AstGen 待评审**：F0 ADR 要冻结 AST/
    `CheckedModule` 契约、`check` 内部文件拆分、`iface`/CT 布局迁移边界；F0
    spike 要验证聚合字面量/`$for values/fields`/插值能被纯语法 AST 表示。
@@ -1263,13 +1262,12 @@ F7  删除旧语义动作路径、固定点、滚种子
 - [模块与项目管理设计](yh-模块与项目管理设计.md)：用户程序的项目/模块/导入语义；
 - [模块私有类型设计](yh-模块私有类型设计.md)：`pub` 类型可见性细则；
 - [标准库设计](yh-标准库设计.md)：`libs/` 的 API 与加载约定；
-- [LLVM 后端替换设计](yh-LLVM后端替换设计.md)、
-  [LLVM 目标身份设计](yh-LLVM目标身份设计.md)、
-  [LLVM 语义与 ABI 契约](yh-LLVM语义与ABI契约.md)、
-  [macOS LLVM 后端接入设计](yh-macOS-LLVM后端接入设计.md)、
+- [LLVM 语义与 ABI 契约](yh-LLVM语义与ABI契约.md)、
   [Windows LLVM 后端设计](yh-Windows-LLVM后端设计.md)、
   [Darwin 交叉编译遗留边界](yh-Darwin交叉编译遗留边界.md)：平台/ABI 契约；
-- [受检 → SSA → LLVM 能力矩阵](yh-受检到LLVM能力矩阵.md)：当前覆盖
+  目标身份与 macOS 接入以 [compiler/support/target.yh](../../compiler/support/target.yh)、
+  macOS 接入实施方案 为准；
+- [能力矩阵测试](../../tests/yh-run/run/208-lowering-coverage-matrix.yh)：当前覆盖
   实测，不是架构分析；
 - [编码规范](yh-编码规范.md)：源码写法规则。
 

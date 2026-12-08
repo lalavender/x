@@ -237,7 +237,7 @@ LLVM 路径下对象是**模块级** `<tag>.o`；`module_obj_row` 的按文件�
 
 注释/空白由词法器剥离，不进入键；其他函数体不进入本函数键。键是 SHA-256
 64 位十六进制；target/ABI/opt/trimpath 由 `cache.CacheInputs` 白名单固定，
-源文件路径按项目相对路径进入。逐输入审计见[缓存键审计](yh-缓存键审计.md)。
+源文件路径按项目相对路径进入。逐输入审计见 §4.2。
 
 ### 5.3 命中与导入
 
@@ -523,8 +523,7 @@ prepare → objects → key → args → libs → exec
 | 缓存无限增长 | outputs 只增不减 | C6 `trim` 按大小/年龄回收无引用 output |
 | 故障不可见 | 只有读到损坏才知道 | C6 `verify` 全量检查 + `YH_CACHE_DEBUG` |
 
-C0–C6 的键组成、ActionID/OutputID 编码与四类 action 失效矩阵见
-[缓存键审计](yh-缓存键审计.md)（`ACTION_FILE` 为预留常量，不启用）；
+C0–C6 的键组成、ActionID/OutputID 编码与四类 action 失效矩阵见下文（`ACTION_FILE` 为预留常量，不启用）；
 实现流水见 [finish.md](../finish.md) 的缓存 C0–C6 条目。
 
 目标结构（详见架构设计 §6.5）：

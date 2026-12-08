@@ -4,7 +4,7 @@
 
 状态：**T0–T5 reader 已实现并收口（2026-10-23）**；
 T6 编译器迁移与 T7 writer 仍待办。用户已确认“完整 TOML 1.1 解析优先、生成后置”。
-实施分期见[实施方案](../02-plan/yh-TOML标准库实施方案-2026-10-23.md)，
+实施分期见实施方案，
 取舍见 [ADR-0017](../adr/0017-yh-TOML标准库独立文档模型.md)，落地状态与
 验证证据见文末《实现落点》。
 
@@ -271,7 +271,7 @@ T5 用固定 1.1 decoder 语料无跳过通过作为 reader 的必要门，不�
 - 资源：输入 16 MiB、容器嵌套 128、键段 128、浮点有效数字 4096、累计分配
   128 MiB；467/467 非法语料与专项边界用例验证拒绝路径。
 - 验收：六组 API/文件断言已迁入 `libs/toml/tests.test.yh`（11 test / 154 断言，
-  `yh test toml`；记录见 [YT4-P2](../01-finished/archive/2026-10/yh-YT4-P2-toml迁移-2026-10-25.md)）；
+  `yh test toml`；记录见 YT4-P2）；
   官方 tagged JSON 桥
   `tests/modules/projects/tomltestdecoder` 对 toml-test v2.2.0 的
   `files-toml-1.1.0` 通过 **681/681**（有效 214、非法 467）；`make test`

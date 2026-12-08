@@ -7,12 +7,12 @@
 
 2026-10-19 修订：用户选择**标准库可用性优先**，新增
 [os/sys 联合设计](yh-os与sys标准库设计.md)与
-[联合实施方案](../02-plan/yh-os与sys标准库实施方案.md)。本文继续定义底层契约；
+联合实施方案。本文继续定义底层契约；
 应用交付改为先打通文件，再目录、环境、进程，编译器整体迁移独立排期。
 Linux/x64 已有 LLVM syscall 入口，文件筛选支持 OS/架构组合后缀；本地主门只
 要求本宿主，完整回归交 CI。工具链依赖按 ADR-0014 的现行 LLVM/lld 路线审计。
 
-实施与验收见[实施方案](../02-plan/yh-sys系统调用封装实施方案.md)，模块入口见
+实施与验收见实施方案，模块入口见
 [libs/sys](../../libs/sys/README.md)。本设计承接用户“用 yh 实现运行所需能力、
 脱离其他用户态依赖”的目标；平台范围按本次修订与联合设计推进。
 
@@ -300,5 +300,5 @@ Darwin 不使用 Linux raw6/getdents64，不承诺摆脱 dyld/libSystem，也不
   `yh test sys`）；sysraw/sysfiles/syseintr/sysprocess/sysmemory/systime/
   sysdirs 仍是 Linux 专属外部用例，Linux/arm64 原生运行通过；Linux/x64 只
   完成语义检查，未宣称原生运行。迁移记录见
-  [YT4-P5](../01-finished/archive/2026-10/yh-YT4-P5-os-sys-time迁移-2026-10-25.md)。
+  YT4-P5。
 - 未实现：duplicate_fd/fd_flags 与 Darwin 桥。

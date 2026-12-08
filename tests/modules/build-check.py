@@ -11,15 +11,16 @@
     iface   用例+方法  构建成功后破坏依赖接口，再构建必须拒绝
     rebind  用例+方法  构建后新增本地同名模块，必须重绑定并重编译
 
-默认不随 `just selfhost-native` 运行；按需用 `just test-modules-build`，
-`just full` 与 `just ci-gate` 会显式执行本脚本。
+默认不随 `just selfhost-native` / `full` / `ci-gate` 运行；由
+`.github/workflows/modules-build.yml` 每日定时或手动执行，也可本地用
+`just test-modules-build` 按需运行。
 
 usage: python3 tests/modules/build-check.py [--compiler-path ./yh]
                                           [--jobs N]
     用例之间互不依赖（每个用例在自己独占的 tmp/modcheck/<用例> 目录里重新
     复制 fixture 并构建），因此可并发执行；--jobs 缺省 min(4, CPU 核数)，
     --jobs 1 恢复串行。每个用例内部还会 fork 模块 worker，故上限比纯语法
-    语料低。
+    语料低。默认 fail-fast：首个真实失败后不再启动新用例；--keep-going 可跑完。
 退出码：全部通过 0；有失败 1。
 """
 
@@ -31,6 +32,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -244,8 +246,6 @@ WINDOWS_SKIP = {
                                   "（rc.2 记录）；2026-11-17 CI 复核仍失败（期望退出码 30，实得 1）",
     "u8-dep-same-dir-two-spellings": "fixture 用符号链接表达「同一目录的两种拼写」；"
                                     "Windows 检出默认不物化 symlink（需开发者模式/管理员）",
-    "r3-posix-source-selection": "Windows 不选入 .posix（probe 模块整体不存在）；"
-                                 "由 r3-posix-source-excluded 断言编译失败",
 }
 WINDOWS_SKIP_PREFIX = {
     "u3-c-": "C 源/对象互操作依赖宿主 libc/libm（W1-2b-2）",
@@ -291,7 +291,7 @@ def windows_skip_reason(name: str):
         acp = windows_acp_lossy()
         if acp is not None:
             return (f"Windows 目录枚举 FindFirstFileA：进程 ACP={acp} 无法表示"
-                    "非 ASCII 文件名（W2-9 / VENC-2 遗留，见 docs/todo.md）")
+                    "非 ASCII 文件名（W2-9 / VENC-2 边界）")
     reason = WINDOWS_SKIP.get(name)
     if reason:
         return reason
@@ -320,6 +320,9 @@ case("s1-libs-io-write", "stdlib-run", "libsio", ".", 23,
      stdout="yh libs io ok\n")
 case("s2-libs-core-modules", "stdlib-run", "libsbase", ".", 0,
      stdout="yh libs base ok\n")
+# —— MEM1：memory 公开面（堆/FixedBuffer/Arena）的跨模块消费者 smoke ——
+case("mem1-memory-model", "stdlib-run", "memoryuse", ".", 0,
+     stdout="memory stdlib ok\n")
 case("hash-sha256", "stdlib-run", "hashsha", ".", 0,
      stdout="hash sha256 ok\n")
 # —— ST1/ST6：string 公开面与跨库 smoke（断言已迁入 libs/string/tests.test.yh） ——
@@ -377,9 +380,6 @@ case("r3-capture-uses-host-file-flags", "host-capture", "systemless", ".")
 case("r3-envp-main", "envp-run", "envp-api", ".")
 case("r3-target-specific-sources", "platform-source", "platformsource", ".")
 case("r3-posix-source-selection", "run", "posixsource", ".", 7)
-if sys.platform.startswith("win"):
-    # Windows 不选入 .posix：probe 模块没有任何源文件，构建必须报「模块不存在」。
-    case("r3-posix-source-excluded", "fail", "posixsource", ".", msg="模块不存在")
 case("r3-linux-syscall-intrinsic", "linux-syscall-asm", "linuxsyscall", ".")
 case("r3-darwin-getattrlistbulk-api", "darwin-dir-api", "darwindirapi", ".")
 case("r3-os-directory-enumeration", "directory-scan", "directoryscan", ".")
@@ -696,6 +696,8 @@ def main():
                     help=f"并发用例数（缺省 {DEFAULT_JOBS}；1 为串行）")
     ap.add_argument("--workdir", default=str(WORK),
                     help="用例工作目录（缺省 tmp/modcheck；可指向快速文件系统）")
+    ap.add_argument("--keep-going", action="store_true",
+                    help="某个用例失败后继续跑其余用例（默认 fail-fast）")
     args = ap.parse_args()
     compiler = str(Path(args.compiler_path).resolve())
     COMPILER_PATH = Path(compiler)
@@ -736,6 +738,8 @@ def main():
         print(f"SKIP {len(OS_LINUX_CASES)} 个 Linux 专属 os/sys 用例"
               f"（宿主 {sys.platform}，未计为通过）")
     failed = 0
+    fail_fast = not args.keep_going
+    stop = threading.Event()
 
     def report(ok, name, detail=""):
         nonlocal failed
@@ -751,17 +755,26 @@ def main():
         elif not args.quiet:
             print(f"OK   {name}")
 
+    def case_failed(result):
+        """用例结果里是否有真实失败（skip 不算）。"""
+        return any(ok is False for ok, _, _ in result)
+
     def run_case(c):
         """跑一个 CASES 用例，返回收集到的断言结果列表。
 
         每个用例在自己的 dst 目录里重新复制 fixture，彼此不共享路径，
         因此可以并发；并发时断言结果不能就地打印，先收集再由 main 打印。
+        fail-fast 已触发时返回 None，表示该用例未启动。
         """
+        if stop.is_set():
+            return None
         out = []
 
         def report(ok, name, detail=""):
             """收集一条断言结果，由 main 按 CASES 顺序统一打印。"""
             out.append((ok, name, detail))
+            if ok is False and fail_fast:
+                stop.set()
 
         if sys.platform.startswith("win"):
             reason = windows_skip_reason(c["name"])
@@ -1574,14 +1587,34 @@ def main():
         return out
 
     jobs = max(1, args.jobs)
+    case_results = [None] * len(CASES)
     if jobs == 1:
-        case_results = [run_case(c) for c in CASES]
+        for index, case in enumerate(CASES):
+            if fail_fast and stop.is_set():
+                break
+            result = run_case(case)
+            case_results[index] = result
+            if result is not None and case_failed(result):
+                stop.set()
     else:
         with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
-            case_results = list(pool.map(run_case, CASES))
+            futures = {
+                pool.submit(run_case, case): index
+                for index, case in enumerate(CASES)
+            }
+            for future in concurrent.futures.as_completed(futures):
+                index = futures[future]
+                result = future.result()
+                case_results[index] = result
+                if result is not None and case_failed(result):
+                    stop.set()
     # 结果按 CASES 顺序打印，输出与串行时逐行一致（便于比对回归）。
     skipped = 0
+    cancelled = 0
     for case_result in case_results:
+        if case_result is None:
+            cancelled += 1
+            continue
         for ok, name, detail in case_result:
             if ok == "skip":
                 skipped += 1
@@ -1591,6 +1624,11 @@ def main():
             report(ok, name, detail)
     if skipped and not args.quiet:
         print(f"（跳过 {skipped} 例：Windows 零 CRT 的宿主 C/POSIX 运行时边界，见 W1-2b-2 / W2-9）")
+    if cancelled:
+        print(f"（fail-fast 取消 {cancelled} 例；--keep-going 可跑完）")
+    if failed != 0 and fail_fast:
+        print("项目级验收 fail-fast：已停止后续检查（--keep-going 可跑完）")
+        return 1
 
     # —— stdlib 三层（YH_STDLIB） ——
     std = (WORK / "stdlib")

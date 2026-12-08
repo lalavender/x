@@ -6,7 +6,7 @@
 用户决定：字符串格式化采用 V 语言式的字符串插值；插值表达式的结果类型为
 `string.String`。本文只定义插值语言特性；`fmt` 运行时见
 [fmt 标准库设计](yh-fmt标准库设计.md)，分期见
-[实施方案](../02-plan/yh-fmt标准库实施方案-2026-10-23.md)。
+实施方案。
 
 V 参考：`${expr}` 与 `${expr:[flags][width][.precision][type]}`、编译期解析
 格式串，见 [V 文档 String interpolation](https://github.com/vlang/v/blob/master/doc/docs.md#string-interpolation)。
@@ -252,7 +252,7 @@ pub fn append_value(target *string.String, value Value, spec string.View) Status
 
 ## 10. 分期与待确认
 
-分期见[实施方案](../02-plan/yh-fmt标准库实施方案-2026-10-23.md)的 I0–I4；
+分期见实施方案的 I0–I4；
 运行时 R0–R3 先落地，供 I3 降级使用。
 
 待确认：

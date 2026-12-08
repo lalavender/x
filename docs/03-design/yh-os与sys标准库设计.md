@@ -7,7 +7,7 @@ EINTR/CLI 收尾、OS2 目录/cwd、OS3 环境查询、OS4 进程、OS5 io/time/
 与 OS6 示例）；OS7–OS8 仍按图纸推进。用户已选择“标准库可用性优先”；编译器
 迁移与 Darwin 新接口仍是设计目标，不代表已经实现。
 
-实施分期见[联合实施方案](../02-plan/yh-os与sys标准库实施方案.md)，分层取舍见
+实施分期见联合实施方案，分层取舍见
 [ADR-0015](../adr/0015-yh-os与sys标准库分层.md)。sys 的底层 ABI 细节继续见
 [系统调用封装设计](yh-sys系统调用封装设计.md)；排期与平台事实以本次修订为准。
 
@@ -261,7 +261,7 @@ OS7 编译器迁移和独立性验收、OS8 Darwin 新接口适配单列后续�
   `libs/os/base.yh` 提供 Error/ErrorKind、FdResult、IoResult、OpenOptions、
   DirEntry 候选布局与初始化函数。`sysresult` 断言已迁入 `libs/sys/tests.test.yh`，
   `os` 结果模型另见 `libs/os/tests.test.yh`；`osmodel` 仍作跨模块 smoke。
-  迁移记录见 [YT4-P5](../01-finished/archive/2026-10/yh-YT4-P5-os-sys-time迁移-2026-10-25.md)。
+  迁移记录见 YT4-P5。
 - **OS1 首片已实现**：`libs/sys/constants.linux.{arm64,x64}.yh`、
   `raw.linux.yh`、`file.linux.yh` 提供 raw6 与文件/目录原语；
   `libs/os/file.linux.yh` 提供 `open_path/read_some/write_some/close_file/`

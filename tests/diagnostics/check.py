@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """tests/diagnostics —— 编译诊断基线扫描与 V 风格片段夹具校验。
 
-本工具是「V 风格编译诊断」D0/D1/D2 的观测门（方案见
-docs/01-finished/yh-V风格诊断-D0-D2-2026-11-15.md）。它只读编译器的 stderr，
+本工具是「V 风格编译诊断」D0/D1/D2 的观测门（方案见 git 历史记录）。它只读编译器的 stderr，
 不改编译器，也不接入 `just test` 的阻断链（方案 §6 D0 的要求）。
 
 两种模式：

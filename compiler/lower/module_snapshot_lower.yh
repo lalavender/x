@@ -376,6 +376,9 @@ fn checked_lower_function(l *CheckedLower, symbol int, ir_types *ir.IRType) int 
     // goto/label：函数内存在即全部绑定内存驻留，跨任意跳转不做 SSA 合流。
     l.label_count = 0
     l.has_goto = 0
+    // defer 按作用域登记；函数体入口的语句表会压入第 0 层作用域。
+    l.deferred_count = 0
+    l.scope_depth = 0
     let scan int = ctx.stmt_first
     for scan < ctx.stmt_after && scan < l.store.statement_n {
         let scan_kind int = l.store.statements[scan].kind
@@ -386,6 +389,17 @@ fn checked_lower_function(l *CheckedLower, symbol int, ir_types *ir.IRType) int 
         scan += 1
     }
     if (l.has_goto != 0) {
+        // defer 的实参快照以「函数体顶层顺序执行」为前提；goto/label 可绕行
+        // 或回跳，首片直接拒绝组合，避免静默执行未到达的延迟调用。
+        scan = ctx.stmt_first
+        for scan < ctx.stmt_after && scan < l.store.statement_n {
+            if (l.store.statements[scan].kind == ast.AST_STMT_DEFER) {
+                l.last_token = l.store.statements[scan].first
+                l.reason = "defer 与 goto/label 不能出现在同一函数"
+                ast_ir_b_release(b); return -2
+            }
+            scan += 1
+        }
         i = 0
         for i < count { l.taken[l.function_binding_first + i] = 1; i += 1 }
         // 预分配全部标签块：发现趟回滚不会丢块，goto 也能稳定复用同一目标。
@@ -482,8 +496,16 @@ fn checked_lower_function(l *CheckedLower, symbol int, ir_types *ir.IRType) int 
     }
     let status int = checked_lower_stmts(l, l.flow, l.store.statements[ctx.body_stmt].first_child)
     if (status < 0) { ast_ir_b_release(b); return status }
-    if (status == 1 && (ret != ir.IR_TY_VOID || aggregate_return != 0)) { ast_ir_b_release(b); return -2 }
-    if (status == 1 && ast_ir_b_term_ret(b, -1) != 0) { ast_ir_b_release(b); return -1 }
+    if (status == 1 && (ret != ir.IR_TY_VOID || aggregate_return != 0)) {
+        // 落空收尾是源级缺 return，不是「不支持的语句」：定位到函数体右花括号。
+        if (l.function.token_after > 0) { l.last_token = l.function.token_after - 1 }
+        l.reason = "非 void 函数末尾缺少 return"
+        ast_ir_b_release(b); return -2
+    }
+    if (status == 1) {
+        // 函数体语句表在正常收尾时已执行第 0 层作用域的延迟语句。
+        if (ast_ir_b_term_ret(b, -1) != 0) { ast_ir_b_release(b); return -1 }
+    }
     let body ir.IRFunction
     body.abi = l.store.sig_abi[sig] == support.ABI_YH ?
         ir.IR_ABI_YH_LLVM_V1 : l.store.sig_abi[sig]; body.target_id = l.output.target.key
@@ -685,6 +707,10 @@ fn checked_lower_release(l *CheckedLower) void {
     free(l.slice_storage.to_type(*void)); l.slice_storage = 0.to_type(*int)
     free(l.labels.to_type(*void)); l.labels = 0.to_type(*CheckedLabel)
     l.label_count = 0; l.label_cap = 0
+    free(l.deferred.to_type(*void)); l.deferred = 0.to_type(*int)
+    l.deferred_count = 0; l.deferred_cap = 0
+    free(l.scope_first.to_type(*void)); l.scope_first = 0.to_type(*int)
+    l.scope_depth = 0; l.scope_cap = 0
     if (l.flow != 0) {
         free(l.flow.loops.to_type(*void))
         l.flow.loops = 0.to_type(*CheckedLoop)
@@ -740,6 +766,8 @@ fn lower_module_impl(unit *check.CheckedModule, out *ir.IRModule,
     l.storage = check.checked_zero_rows(l.store.binding_n, sizeof(int)).to_type(*int)
     l.slice_storage = check.checked_zero_rows(l.store.expression_n, sizeof(int)).to_type(*int)
     l.labels = 0; l.label_count = 0; l.label_cap = 0; l.has_goto = 0
+    l.deferred = 0; l.deferred_count = 0; l.deferred_cap = 0
+    l.scope_first = 0; l.scope_depth = 0; l.scope_cap = 0
     let tables_ok int = 1
     if (l.store.type_n > 0 && (l.source_type_map == 0 || l.function_type_map == 0)) { tables_ok = 0 }
     if (l.store.binding_n > 0 && (l.taken == 0 || l.storage == 0)) { tables_ok = 0 }

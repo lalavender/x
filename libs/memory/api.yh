@@ -1,12 +1,59 @@
 module memory
 
 // ============================================================================
-// api.yh —— memory 模块公开面（pub 函数/结构体与 @[extern] 声明）
+// api.yh —— memory 模块公开面（pub 函数/结构体与固定常量）
 //
 // 公开声明的实现集中在本文件；私有辅助留在各自主题文件。模块内按文件名
 // 字节序处理、本文件排在最前，函数可前向调用、类型在模块内统一登记，
 // 因此实现细节仍可留在后续文件。
+//
+// 本文件负责堆层（alloc/release/copy/reallocate）与公开类型。类型放在这里
+// 是因为 arena.yh 按字节序排在 base.yh 之前：共享类型必须写在最早的文件，
+// 否则 arena.yh 看到的 Arena 尚未定义。
 // ============================================================================
+
+// MEMORY_ALIGNMENT 是 alloc 与两个分配器的默认对齐字节数；prelude 堆的
+// 返回值也按这个粒度对齐，因此默认对齐的分配不需要额外填充。
+const MEMORY_ALIGNMENT u64 = 16
+
+// ARENA_DEFAULT_BLOCK_SIZE 是 arena_init(0) 使用的默认块容量（64 KiB）。
+const ARENA_DEFAULT_BLOCK_SIZE u64 = 65536
+
+// ARENA_MAX_BLOCK_SIZE 是单块 payload 的字节上界；取 2^63-16，保证向上取整
+// 到 16 时不会溢出。只用于拒绝明显越界的请求，不宣称这么大的内存可分配。
+const ARENA_MAX_BLOCK_SIZE u64 = 9223372036854775792
+
+// FixedBuffer 在调用方提供的连续缓冲区上线性分配，全程零系统调用。
+//
+// buffer 由调用方保管，FixedBuffer 不拥有也不释放它；零值（buffer == 0 或
+// capacity == 0）无效，所有分配返回 0。free/resize 只对最近一次分配生效，
+// reset 之后此前返回的地址全部失效。字段顺序是布局，不许重排。
+//
+// buffer   —— 调用方缓冲区起始地址
+// capacity —— 缓冲区总字节数
+// used     —— 已线性分配到的偏移（不是已用对象个数）
+pub struct FixedBuffer {
+    buffer *u8
+    capacity u64
+    used u64
+}
+
+// Arena 是批量分配器：块按需映射，分配线性推进，reset/release 整批回收。
+//
+// 零值等价默认块大小且尚未映射（可以直接 arena_alloc）；head 指向最新块，
+// 模块私有 arena_block 布局，0 表示无块；block_size 只由 arena_init 设置，
+// 0 表示使用 ARENA_DEFAULT_BLOCK_SIZE。Arena 拥有块、不拥有块内对象，
+// 也不调用任何析构。复制句柄不新增所有者，只能 release 其中一个。
+pub struct Arena {
+    head *void
+    block_size u64
+}
+
+// ArenaResetMode 选择 arena_reset 的回收方式；枚举成员经模块限定名使用。
+pub enum ArenaResetMode {
+    arena_reset_free_all // 释放全部块，head 归零
+    arena_reset_retain   // 保留最新块并把 used 清零，释放其余块
+}
 
 // alloc 按字节数显式申请内存；申请失败返回空指针，零长度行为由运行时决定。
 pub fn alloc(byte_count u64) *void {
@@ -23,4 +70,30 @@ pub fn release(data *void) {
 // copy 复制指定字节数并返回目标地址；源与目标区域不得重叠。
 pub fn copy(destination *void, source *void, byte_count u64) *void {
     return memcpy(destination, source, byte_count)
+}
+
+// reallocate 把 old_size 字节的旧块调整到 new_size 字节，返回新块地址。
+// data == 0 时等价 alloc(new_size)（old_size 忽略）；new_size == 0 时释放
+// data 并返回 0；否则先分配新块，复制 min(old_size, new_size) 字节，成功
+// 后才释放旧块。新分配失败返回 0，旧块与内容保持不变，释放责任仍在调用方。
+// old_size 必须与分配时一致，传错是未定义行为（可能少复制，但不会越界读）。
+pub fn reallocate(data *void, old_size u64, new_size u64) *void {
+    if (data == 0) {
+        return alloc(new_size)
+    }
+    if (new_size == 0) {
+        release(data)
+        return 0
+    }
+    let grown *void = alloc(new_size)
+    if (grown == 0) {
+        return 0
+    }
+    let copy_count u64 = old_size
+    if (new_size < copy_count) {
+        copy_count = new_size
+    }
+    copy(grown, data, copy_count)
+    release(data)
+    return grown
 }

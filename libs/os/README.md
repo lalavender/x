@@ -5,7 +5,7 @@
 
 - 完整 API 清单与契约：[doc.yh](doc.yh)
 - 分层与交付顺序：[联合设计](../../docs/03-design/yh-os与sys标准库设计.md)、
-  [联合实施方案](../../docs/02-plan/yh-os与sys标准库实施方案.md)
+  联合实施方案
 - 底层原语：[sys 标准库](../sys/README.md)
 
 ## 加载

@@ -6,7 +6,7 @@ libSystem 桥；文件/目录/进程/内存/时间原语与默认标准库发现
 
 - 完整 API 清单与契约：[doc.yh](doc.yh)
 - 分层与交付顺序：[联合设计](../../docs/03-design/yh-os与sys标准库设计.md)、
-  [联合实施方案](../../docs/02-plan/yh-os与sys标准库实施方案.md)
+  联合实施方案
 - 底层 ABI 细节：[系统调用封装设计](../../docs/03-design/yh-sys系统调用封装设计.md)
 
 ## 加载
@@ -231,5 +231,5 @@ duplicate_fd/fd_flags 与编译器迁移（OS7）仍待后续；旧 os/io/time �
 保持原契约。Darwin 的变参入口（openat/fcntl 第三实参）要等 C ABI 支持
 变参后再补齐，当前按上面的限制显式报错。网络的上层（net 的
 `Endpoint`/TCP 封装、http 的消息模型与两端）按
-[HTTP 标准库设计](../../docs/03-design/yh-http标准库设计.md) 的
+[ADR-0018](../../docs/adr/0018-yh网络与HTTP标准库分层.md) 的
 M1–M7 推进，本层只到 NET0。

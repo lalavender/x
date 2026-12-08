@@ -214,7 +214,11 @@ fn sem_unary(op int, operand *support.Res) int {
             return 0
         }
         let unary_type int = operand.type_id
-        if (table.ms().types[unary_type].kind == types.TY_BOOL) { unary_type = types.TY_I32 }
+        // `!bool` 结果仍是 bool（`let c bool = !flag` 是语法规范用例）；
+        // 其余一元运算沿用「bool 升 int」的既有规则。
+        if (table.ms().types[unary_type].kind == types.TY_BOOL && op != token.TK_BANG) {
+            unary_type = types.TY_I32
+        }
         if (table.ty_is_integer(operand.type_id) != 0) {
             // 超出当前整数宽度的负数字面量先提升为 i64，保留完整值供赋值与二元运算适配。
             if (op == token.TK_MINUS && operand.is_lit != 0 && operand.ival >= 0) {
@@ -250,7 +254,7 @@ fn sem_unary(op int, operand *support.Res) int {
         }
         return token.err_tok("浮点只支持一元 +/-")
     }
-    if (table.ms().types[tid].kind == types.TY_BOOL) {
+    if (table.ms().types[tid].kind == types.TY_BOOL && op != token.TK_BANG) {
         tid = types.TY_I32
     }
     if (table.ty_is_scalar(tid) == 0) {
@@ -259,6 +263,13 @@ fn sem_unary(op int, operand *support.Res) int {
     sem_res_reset(operand, tid)
     support.fc_at(psession()).c_res_is_addr = 0
     return 0
+}
+
+// eval_runtime_ctx：普通运行期语义上下文（非折叠、非 CT 捕获/目标）才做
+// 静态范围检查；编译期与 CT 阶段有各自的诊断口径。
+fn eval_runtime_ctx() int {
+    let fc *support.FrontCtx = support.fc_at(psession())
+    return (fc.c_fold == 0 && fc.c_ct_prepare_active == 0 && fc.c_ct_target_ctx == 0).to_type(int)
 }
 
 fn sem_index(base *support.Res, idx *support.Res) int {
@@ -282,6 +293,14 @@ fn sem_index(base *support.Res, idx *support.Res) int {
     }
     if (support.fc_at(psession()).c_fold != 0) {
         return token.err_tok("下标访问不是编译期常量")
+    }
+    // 常量下标对定长数组做静态越界检查；切片长度运行期才确定，不在此判定。
+    // 编译期/CT 上下文由各自阶段给出专属诊断，这里不抢先报。
+    if (bk == types.TY_ARRAY && idx.is_const != 0 && eval_runtime_ctx() != 0) {
+        let n int = table.ms().types[base.type_id].len
+        if (n >= 0 && (idx.ival < 0 || idx.ival >= n.to_type(i64))) {
+            return token.err_tok("常量下标超出数组范围")
+        }
     }
     // lvalue 模式下指针变量的基址是「变量的地址」——先装入指针值
     if (bk == types.TY_PTR && support.fc_at(psession()).c_lvalue != 0) {
@@ -330,6 +349,20 @@ fn sem_slice(base *support.Res, sres *support.Res, eres *support.Res) int {
     }
     if (table.ty_is_integer(sres.type_id) == 0 || table.ty_is_integer(eres.type_id) == 0) {
         return token.err_tok("切片下标必须是整数")
+    }
+    // 定长数组上的常量端点做静态范围检查；切片基址长度运行期才确定。
+    // 端点倒序是合法空切片（`values[3..1]`），只查越界；编译期/CT 不抢先报。
+    if (bk == types.TY_ARRAY && eval_runtime_ctx() != 0) {
+        let n int = table.ms().types[base.type_id].len
+        if (n >= 0) {
+            let bound i64 = n.to_type(i64)
+            if (sres.is_const != 0 && (sres.ival < 0 || sres.ival > bound)) {
+                return token.err_tok("常量切片范围超出数组范围")
+            }
+            if (eres.is_const != 0 && (eres.ival < 0 || eres.ival > bound)) {
+                return token.err_tok("常量切片范围超出数组范围")
+            }
+        }
     }
     let elem int = table.ms().types[base.type_id].elem
     let esz int = table.ms().types[elem].size

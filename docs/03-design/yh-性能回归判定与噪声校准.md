@@ -2,10 +2,8 @@
 
 修改时间：2026-11-06
 
-状态：**已落地**，对应 [性能测试方案](../02-plan/yh-编译器性能测试方案-2026-10-23.md)
-的 PF4「持续回归」。基线数据见
-[PF1b 基线](../01-finished/archive/2026-10/yh-编译器性能基线PF1b-2026-10-26.md) 与
-[PF2 归因](../01-finished/archive/2026-10/yh-编译器性能归因与失效矩阵PF2-2026-10-26.md)。
+状态：**已落地**，对应性能测试方案的 PF4「持续回归」。
+基线数据见 git 历史里的 PF1b/PF2 报告。
 
 ## 1. 已知噪声（本机 Darwin/arm64，8 核）
 
@@ -56,7 +54,7 @@
 
 - 每次运行产出 `tmp/perf/<run-id>/{raw.json,report.md,product.json,product.md,bin/}`；
   `tools/perf-batch-check.py <run-id|--latest>` 给出一句话结论（CI 用它区分无效批次）。
-- CI 资产保留 30 天；**趋势结论**只在 `docs/01-finished/` 的基线报告里更新，
+- CI 资产保留 30 天；**趋势结论**只在 CI 产物与 git 历史里更新，
   不把 CI 资产当作长期存储。
 - 语料/编译器身份：报告里写完整 SHA-256；语料可从仓库重算，编译器二进制不入库，
   因此归档报告同时记录编译器大小与 `raw.json` 中的 `compiler_a.sha256`。

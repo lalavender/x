@@ -5,7 +5,7 @@
     python3 tools/cli-golden.py --old tmp/cli-migration/yh-old --new ./yh
     python3 tools/cli-golden.py --old A --new B --filter build --keep
 
-设计（见 docs/02-plan/yh-CLI用cli标准库重写实施方案-2026-10-27.md §7）：
+设计说明（见 git 历史）：
 - 每个用例在独立的 fixture 副本里运行，保证两个二进制看到相同的冷缓存状态；
 - 严格等价：退出码 + 归一化后的 stdout/stderr；
 - 归一化：仓库根/工作目录/binary 路径替换为占位符，

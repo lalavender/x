@@ -34,5 +34,5 @@ struct/union 字段中的函数类型默认 C ABI。普通上下文以
 extern 推断。普通 yh ABI 与运行时 printf 保持既有规则。
 
 详细规则和验收见[设计](../03-design/yh-extern自动C-ABI设计.md)与
-[实施方案](../02-plan/yh-extern自动C-ABI实施方案.md)。本决策扩展 ADR-0010
+实施方案。本决策扩展 ADR-0010
 的固定参数边界，不改变其声明属性、符号可见性和 noreturn 契约。

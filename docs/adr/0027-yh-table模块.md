@@ -2,8 +2,8 @@
 
 日期：2026-11-11。状态：**已实施（worktree 验证中）**。
 
-关联：[ADR-0021](0021-yh-gen职责拆分.md)、[ADR-0024](0024-yh-support再收缩.md)、
-[ADR-0026](0026-yh-clock删除.md)；方案 [yh-table模块实施方案](../02-plan/yh-table模块实施方案-2026-11-11.md)。
+关联：[架构设计 §6.7](../03-design/yh-架构设计.md)、[ADR-0024](0024-yh-support再收缩.md)、
+[ADR-0026](0026-yh-clock删除.md)；方案 yh-table模块实施方案。
 
 ## 背景
 

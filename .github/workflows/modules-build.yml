@@ -1,0 +1,124 @@
+name: modules-build
+# 项目级验收（just test-modules-build）：128 个真实项目 fixture 的构建/运行/
+# 链接/缓存回归。该门约 30–40s，且每个 fixture 都会启动完整编译器；它不再
+# 进入 ci-gate / full 的日常门禁，改为本 workflow 每日定时 + 手动触发。
+#
+# 平台、runner、种子、闭包缓存 key 与 ci.yml/stdlib.yml 保持一致，保证同一
+# actions/cache 存储可以互相命中；本文件只编排环境，门禁定义仍在 justfile。
+#
+# 触发：
+#   * schedule：每天 18:00 UTC（次日 02:00 Asia/Shanghai）；
+#   * workflow_dispatch：手动运行四个平台。
+on:
+  schedule:
+    - cron: '0 18 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  PYTHONUTF8: "1"
+  PYTHONIOENCODING: utf-8
+  # 参考语法层需要 Java + antlr venv；项目级验收不跑它。
+  YH_ANTLR: "0"
+
+jobs:
+  project-cases:
+    name: ${{ matrix.platform }}
+    strategy:
+      # 任一平台失败即取消其余平台；单个平台内的 build-check.py 默认
+      # fail-fast（--keep-going 可跑完 128 个 fixture）。
+      fail-fast: true
+      matrix:
+        include:
+          - platform: linux-x64
+            runner: ubuntu-24.04
+            timeout: 120
+            llvm_jobs: "4"
+            seed: linux-x86_64
+            python: python3
+            cache: none
+          - platform: linux-arm64
+            runner: ubuntu-24.04-arm
+            timeout: 120
+            llvm_jobs: "4"
+            seed: linux-arm64
+            python: python3
+            cache: none
+          - platform: darwin-arm64
+            runner: macos-15
+            timeout: 360
+            llvm_jobs: "2"
+            seed: darwin-arm64
+            python: python3
+            cache: darwin
+          - platform: windows-x64
+            runner: windows-2022
+            timeout: 360
+            llvm_jobs: "4"
+            seed: windows-x64
+            python: python
+            cache: windows
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: ${{ matrix.timeout }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      LLVM_JOBS: ${{ matrix.llvm_jobs }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: extractions/setup-just@v2
+      - name: 安装 Linux 构建依赖
+        if: startsWith(matrix.runner, 'ubuntu')
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            build-essential binutils libxml2-dev zlib1g-dev libzstd-dev
+      - name: 取种子
+        run: ${{ matrix.python }} tools/fetch-release-seed.py --platform ${{ matrix.seed }}
+      # 闭包缓存 key/path 与 ci.yml、stdlib.yml 完全一致；缓存不承担正确性，
+      # 失效判定仍由 just llvm-host 的身份检查负责。
+      - name: 恢复 Darwin 闭包缓存
+        if: matrix.cache == 'darwin'
+        id: darwin-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: tmp/llvm-migration
+          key: llvm-darwin-${{ hashFiles('tools/llvm-darwin-sdk.py', 'tools/llvm-darwin-host.py', 'compiler/llvm/bridge.c', 'compiler/llvm/bridge.h', 'compiler/llvm/lld_bridge.cpp') }}
+          restore-keys: |
+            llvm-darwin-
+      - name: 恢复 Windows 闭包缓存
+        if: matrix.cache == 'windows'
+        id: windows-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            tmp/llvm-migration/windows-llvm-closure
+            tmp/llvm-migration/llvm-host-windows-x86_64
+            tmp/llvm-migration/windows-sdk
+          key: llvm-windows-${{ hashFiles('tools/llvm-windows-closure.py', 'tools/llvm-windows-host.py', 'compiler/llvm/bridge.c', 'compiler/llvm/bridge.h', 'compiler/llvm/lld_bridge.cpp', 'compiler/llvm/windows_shim.c', 'compiler/project.toml') }}
+          restore-keys: |
+            llvm-windows-
+      - name: 准备闭包
+        run: just llvm-host
+      - name: 保存 Darwin 闭包缓存
+        if: success() && matrix.cache == 'darwin' && steps.darwin-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: tmp/llvm-migration
+          key: ${{ steps.darwin-cache.outputs.cache-primary-key }}
+      - name: 保存 Windows 闭包缓存
+        if: success() && matrix.cache == 'windows' && steps.windows-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            tmp/llvm-migration/windows-llvm-closure
+            tmp/llvm-migration/llvm-host-windows-x86_64
+            tmp/llvm-migration/windows-sdk
+          key: ${{ steps.windows-cache.outputs.cache-primary-key }}
+      - name: 项目级验收（128 个 fixture）
+        run: just test-modules-build

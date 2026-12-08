@@ -5,7 +5,7 @@
 状态：**J0–J3 与 J6 已实现**（reader、writer、查询、文件
 读写；一致性语料与注入门待做，见 §9）。取舍见
 [ADR-0019](../adr/0019-yh-JSON标准库独立文档模型与词素保真数字.md)，
-分期与验收见[实施方案](../02-plan/yh-JSON标准库实施方案-2026-10-24.md)。
+分期与验收见实施方案。
 
 ## 1. 目标与范围
 
@@ -405,7 +405,7 @@ libs/json/surface.yh    parse/parse_text/root/release、诊断
 - **验收**：六组 API/文件断言已迁入 `libs/json/json.test.yh`（12 test / 127
   断言，`yh test json`），`jsonmodel` 保留为 `build-check.py` 的公开面 smoke；
   原 `tests/json/run.py` 与 `make test-json` 已删除。迁移记录见
-  [YT4-P1](../01-finished/archive/2026-10/yh-YT4-P1-json迁移-2026-10-25.md)。
+  YT4-P1。
 - **未完成**：JSONTestSuite 一致性语料（J5）、Python 差分、分配失败注入与低
   预算门（J4）、`test-json-install`（J7）。
 - **实现约束记录**：当前后端（种子与 HEAD 均有）对超长函数体、部分调用语句

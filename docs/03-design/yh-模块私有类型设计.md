@@ -4,7 +4,7 @@
 
 状态：**已实施**（Linux/WSL 上 `make`、`make test`、
 `make selfhost-native` 全绿并滚种子，见
-[完成报告](../01-finished/archive/2026-10/yh-模块私有类型-2026-10-12.md)）。
+完成报告）。
 本文取代 2026-10-02「pub struct/union/enum 一等化」中"必须写 pub"的部分，
 其余两条（字段一律公开、类型声明禁止嵌套）不变。
 

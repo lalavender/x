@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """检查当前状态文档中的相对 Markdown 链接是否指向存在的文件。
 
-历史归档（docs/finish.md、docs/01-finished、docs/02-plan）允许指向已删除的
-旧文件，不在本门禁范围；当前设计文档、ADR 与根/编译器 README 必须可导航。
+滚动日志 docs/finish.md 允许指向已删除的旧文件，不在本门禁范围；
+当前设计文档、ADR 与根/编译器 README 必须可导航。
 """
 
 from __future__ import annotations

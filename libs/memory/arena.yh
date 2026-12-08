@@ -1,0 +1,274 @@
+module memory
+
+// ============================================================================
+// arena.yh —— Arena 的块映射、线性分配、LIFO 回收与整批 reset
+//
+// 块统一取自 prelude 堆（alloc/release），不直接使用 sys 页映射；每次映射
+// 一块「块头 + payload」，最新块挂在链头。分配只推进当前块游标，空间不足
+// 时按 block_size / 1.5 倍 / 请求最小值三者取大映射新块。失败保留已有块与
+// 内容。Arena 不拥有块内对象，也不调用析构。
+// ============================================================================
+
+// ARENA_PAYLOAD_OFFSET 是 payload 相对块起始地址的偏移；arena_block 的
+// sizeof 为 32 字节（末尾 reserved 补齐），payload 因此也按 16 字节对齐。
+const ARENA_PAYLOAD_OFFSET u64 = 32
+
+// arena_block 是映射块的前置头；payload 从块起始 + ARENA_PAYLOAD_OFFSET
+// 开始。字段顺序是布局，不许重排；reserved 只为把块头补齐到对齐边界，
+// 使 payload 在块按 16 字节对齐时同样 16 字节对齐。
+//
+// next     —— 下一块；最新块在链头
+// size     —— payload 容量（不含块头），16 的倍数
+// used     —— payload 已用字节数
+// reserved —— 补齐到 32 字节
+struct arena_block {
+    next *arena_block
+    size u64
+    used u64
+    reserved u64
+}
+
+// memory_test_fail_after / memory_test_map_count 是测试注入点：-1 关闭；
+// >= 0 时允许该次数的块映射，下一次映射返回失败。普通构建保持 -1，测试在
+// 同模块的 memory.test.yh 里改写这两个私有变量，不向接口文件导出 test_*。
+let memory_test_fail_after int = -1
+let memory_test_map_count int = 0
+
+// arena_init 返回尚未映射块的空 Arena；block_size 为 0 表示使用默认块容量，
+// 非 0 向上取整到 16，超过 ARENA_MAX_BLOCK_SIZE 时钳到上界（映射阶段失败）。
+// 只记录容量，不分配；block_size 保留给后续重新映射复用。
+pub fn arena_init(block_size u64) Arena {
+    let result Arena
+    if (block_size == 0) {
+        return result
+    }
+    let rounded u64 = arena_round_size(block_size)
+    if (rounded == 0) {
+        result.block_size = ARENA_MAX_BLOCK_SIZE
+        return result
+    }
+    result.block_size = rounded
+    return result
+}
+
+// arena_alloc 从 Arena 线性分配 byte_count 字节，按 16 字节绝对地址对齐。
+// 返回 0 表示对齐非法、超出上界或映射失败，此时已有块与内容不变；
+// byte_count == 0 返回当前对齐地址、不推进游标。
+pub fn arena_alloc(arena *Arena, byte_count u64) *void {
+    return arena_alloc_aligned(arena, byte_count, MEMORY_ALIGNMENT)
+}
+
+// arena_alloc_aligned 按 alignment 的绝对地址对齐分配。
+// alignment 必须是 2 的幂且非 0，否则返回 0；当前块放不下时映射新块，
+// 新块容量包含最坏对齐余量。失败语义同 arena_alloc。
+pub fn arena_alloc_aligned(arena *Arena, byte_count u64, alignment u64) *void {
+    $assert(sizeof(arena_block) == 32, "arena_block 必须补齐到 32 字节")
+    $assert(ARENA_PAYLOAD_OFFSET == sizeof(arena_block).to_type(u64),
+        "payload 偏移必须等于块头大小")
+    $assert(ARENA_PAYLOAD_OFFSET % MEMORY_ALIGNMENT == 0, "payload 必须 16 字节对齐")
+    if (alignment == 0 || (alignment & (alignment - 1)) != 0) {
+        return 0
+    }
+    let block *arena_block = arena.head.to_type(*arena_block)
+    if (block == 0) {
+        block = arena_map_block(arena, byte_count, alignment)
+        if (block == 0) {
+            return 0
+        }
+    }
+    let payload *u8 = block.to_type(*u8) + ARENA_PAYLOAD_OFFSET
+    let padding u64 = arena_padding(payload.to_type(u64) + block.used, alignment)
+    let room u64 = block.size - block.used
+    if (padding > room || byte_count > room - padding) {
+        block = arena_map_block(arena, byte_count, alignment)
+        if (block == 0) {
+            return 0
+        }
+        payload = block.to_type(*u8) + ARENA_PAYLOAD_OFFSET
+        padding = arena_padding(payload.to_type(u64) + block.used, alignment)
+    }
+    let result *u8 = payload + block.used + padding
+    if (byte_count == 0) {
+        return result.to_type(*void)
+    }
+    block.used = block.used + padding + byte_count
+    return result.to_type(*void)
+}
+
+// arena_resize 原地调整最近一次分配的大小。
+// data + old_size 必须等于当前块游标；最近分配可在剩余容量内扩大或任意缩小，
+// 成功返回 1。非最近分配只允许逻辑缩小（返回 1，不回收）；data == 0 或
+// new_size == 0 返回 0。失败时块游标与内容不变。
+pub fn arena_resize(arena *Arena, data *void, old_size u64, new_size u64) int {
+    if (data == 0 || new_size == 0) {
+        return 0
+    }
+    let block *arena_block = arena.head.to_type(*arena_block)
+    if (block == 0) {
+        return 0
+    }
+    let payload *u8 = block.to_type(*u8) + ARENA_PAYLOAD_OFFSET
+    let latest u64 = payload.to_type(u64) + block.used
+    let end u64 = data.to_type(u64) + old_size
+    if (end != latest) {
+        if (new_size < old_size) {
+            return 1
+        }
+        return 0
+    }
+    if (new_size <= old_size) {
+        block.used = block.used - old_size + new_size
+        return 1
+    }
+    let growth u64 = new_size - old_size
+    if (growth > block.size - block.used) {
+        return 0
+    }
+    block.used = block.used + growth
+    return 1
+}
+
+// arena_free 回收最近一次分配，成功返回 1 并回退当前块游标。
+// 非最近分配返回 0（空间交给 reset 整批回收）且游标不变；data == 0 无操作。
+pub fn arena_free(arena *Arena, data *void, byte_count u64) int {
+    if (data == 0) {
+        return 0
+    }
+    let block *arena_block = arena.head.to_type(*arena_block)
+    if (block == 0) {
+        return 0
+    }
+    let payload *u8 = block.to_type(*u8) + ARENA_PAYLOAD_OFFSET
+    let latest u64 = payload.to_type(u64) + block.used
+    let end u64 = data.to_type(u64) + byte_count
+    if (end != latest) {
+        return 0
+    }
+    block.used = block.used - byte_count
+    return 1
+}
+
+// arena_reset 按 mode 整批回收：free_all 释放全部块并把 head 归零；retain
+// 保留最新块、释放其余块并把它的游标清零。block_size 保留以便复用。
+// 之前返回的所有地址立即失效，不调用析构。
+pub fn arena_reset(arena *Arena, mode ArenaResetMode) void {
+    let block *arena_block = arena.head.to_type(*arena_block)
+    if (mode == arena_reset_retain && block != 0) {
+        let older *arena_block = block.next
+        block.next = 0
+        block.used = 0
+        arena.head = block.to_type(*void)
+        arena_release_blocks(older)
+        return
+    }
+    arena_release_blocks(block)
+    arena.head = 0
+}
+
+// arena_release 释放全部块并把 head 归零；block_size 保留以便再次使用。
+// 之前返回的所有地址立即失效；空 Arena 上是无操作。
+pub fn arena_release(arena *Arena) void {
+    arena_release_blocks(arena.head.to_type(*arena_block))
+    arena.head = 0
+}
+
+// arena_capacity 返回所有块 payload 容量之和（不含块头），单位字节。
+// 遍历块链，不修改 Arena；失败或空 Arena 返回 0。
+pub fn arena_capacity(arena *Arena) u64 {
+    let total u64 = 0
+    let block *arena_block = arena.head.to_type(*arena_block)
+    for block != 0 {
+        total = total + block.size
+        block = block.next
+    }
+    return total
+}
+
+// arena_round_size 把字节数向上取整到 16；超过 ARENA_MAX_BLOCK_SIZE 返回 0。
+fn arena_round_size(byte_count u64) u64 {
+    if (byte_count > ARENA_MAX_BLOCK_SIZE) {
+        return 0
+    }
+    return (byte_count + MEMORY_ALIGNMENT - 1) / MEMORY_ALIGNMENT * MEMORY_ALIGNMENT
+}
+
+// arena_padding 返回把绝对地址对齐到 alignment 需要的填充字节数。
+// alignment 必须是 2 的幂；调用方已校验，本函数不做参数检查。
+fn arena_padding(address u64, alignment u64) u64 {
+    let remainder u64 = address % alignment
+    if (remainder == 0) {
+        return 0
+    }
+    return alignment - remainder
+}
+
+// arena_initial_size 返回新块的基础容量；block_size 为 0 时取默认值。
+fn arena_initial_size(arena *Arena) u64 {
+    if (arena.block_size == 0) {
+        return ARENA_DEFAULT_BLOCK_SIZE
+    }
+    return arena.block_size
+}
+
+// arena_map_block 映射一块足以容纳「最坏对齐余量 + byte_count」的新块，
+// 挂到链头并返回块头；失败返回 0，旧链与内容不变。
+// 新块容量取 block_size、当前块 1.5 倍、请求最小值三者最大，向上取整到 16。
+fn arena_map_block(arena *Arena, byte_count u64, alignment u64) *arena_block {
+    let overhead u64 = ARENA_PAYLOAD_OFFSET
+    if (alignment - 1 > ARENA_MAX_BLOCK_SIZE - overhead) {
+        return 0
+    }
+    overhead = overhead + (alignment - 1)
+    if (byte_count > ARENA_MAX_BLOCK_SIZE - overhead) {
+        return 0
+    }
+    let needed u64 = arena_round_size(overhead + byte_count)
+    if (needed == 0) {
+        return 0
+    }
+    let size u64 = arena_initial_size(arena)
+    let current *arena_block = arena.head.to_type(*arena_block)
+    if (current != 0) {
+        let grown u64 = arena_round_size(current.size + current.size / 2)
+        if (grown > size) {
+            size = grown
+        }
+    }
+    if (size < needed) {
+        size = needed
+    }
+    let raw *void = arena_map_bytes(ARENA_PAYLOAD_OFFSET + size)
+    if (raw == 0) {
+        return 0
+    }
+    let block *arena_block = raw.to_type(*arena_block)
+    block.next = current
+    block.size = size
+    block.used = 0
+    block.reserved = 0
+    arena.head = raw
+    return block
+}
+
+// arena_map_bytes 是唯一的块映射接缝；测试注入点在这里生效。
+// 返回映射到的块起始地址，失败返回 0。
+fn arena_map_bytes(byte_count u64) *void {
+    if (memory_test_fail_after >= 0 && memory_test_map_count >= memory_test_fail_after) {
+        return 0
+    }
+    let mapped *void = alloc(byte_count)
+    if (mapped != 0) {
+        memory_test_map_count += 1
+    }
+    return mapped
+}
+
+// arena_release_blocks 从 first 起沿链释放全部块；first 为 0 时无操作。
+fn arena_release_blocks(first *arena_block) void {
+    let block *arena_block = first
+    for block != 0 {
+        let next *arena_block = block.next
+        release(block.to_type(*void))
+        block = next
+    }
+}

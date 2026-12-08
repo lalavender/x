@@ -2,8 +2,7 @@
 
 yh 标准库的格式化运行时。设计见
 [`docs/03-design/yh-fmt标准库设计.md`](../../docs/03-design/yh-fmt标准库设计.md)，
-分期见
-[`docs/02-plan/yh-fmt标准库实施方案-2026-10-23.md`](../../docs/02-plan/yh-fmt标准库实施方案-2026-10-23.md)。
+分期见 git 历史记录。
 
 当前是 **R3 + 插值叶 API**：Value/构造器、V 格式说明符、追加、
 print/sprint/render，以及编译器降级用的 `text`/`value`/`value_spec`/

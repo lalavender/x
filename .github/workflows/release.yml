@@ -1,8 +1,9 @@
 name: release
 # 版本 tag 发布（GitHub Actions，四平台原生托管 runner）。
 #
-# 结构：prepare 校验 tag → 四个平台 job 并行「取种 → 闭包 → 门禁 → 打包资产」
-# → publish 汇总发布 GitHub Release。
+# 结构：prepare 校验 tag → 四端 matrix job 并行「取种 → 闭包 → 门禁 → 打包资产」
+# → publish 汇总发布 GitHub Release。matrix 使用 fail-fast=true：任一平台失败
+# 即取消其余平台，publish 依赖整个矩阵，不会发布半套资产。
 #
 # 门禁与分支门是同一份定义：`KEEP=1 just ci-gate`（test 三层 → 平台专项门 →
 # 自举两代固定点，并保留 cc4），打包用 `just release-asset`。两边都只调 justfile，
@@ -137,75 +138,83 @@ jobs:
   # `windows` 标记、`*.windows.*.yh` 变体与 `.test.yh` 排序，故直接 `just build`。
   # ------------------------------------------------------------------------
 
-  linux-x64:
+  platforms:
+    name: ${{ matrix.platform }}
     needs: prepare
     if: needs.prepare.outputs.ok == '1'
-    # 固定 24.04，与 ci.yml 同一个 pin（理由见 ci.yml 的平台矩阵说明）。
-    runs-on: ubuntu-24.04
-    timeout-minutes: 240
+    # fail-fast：任一平台失败，GitHub 取消矩阵内其余运行中/排队 job；
+    # publish 依赖整个矩阵，失败时不会发布半套资产。
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          # runner pin 与 ci.yml 一致（理由见 ci.yml 的平台矩阵说明）。
+          - platform: linux-x64
+            runner: ubuntu-24.04
+            timeout: 240
+            llvm_jobs: "4"
+            seed: linux-x86_64
+            python: python3
+            cache: none
+            asset: linux-x86_64
+            artifact: release-linux-x64
+          - platform: linux-arm64
+            runner: ubuntu-24.04-arm
+            timeout: 240
+            llvm_jobs: "4"
+            seed: linux-arm64
+            python: python3
+            cache: none
+            asset: linux-arm64
+            artifact: release-linux-arm64
+          - platform: darwin-arm64
+            runner: macos-15
+            timeout: 360
+            llvm_jobs: "2"
+            seed: darwin-arm64
+            python: python3
+            cache: darwin
+            asset: darwin-arm64
+            artifact: release-darwin-arm64
+          - platform: windows-x64
+            runner: windows-2022
+            timeout: 360
+            llvm_jobs: "4"
+            seed: windows-x64
+            python: python
+            cache: windows
+            asset: windows-x64
+            artifact: release-windows-x64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: ${{ matrix.timeout }}
+    defaults:
+      run:
+        # Windows 也走 Git Bash：just 配方本身就是 bash；python 命令是 python。
+        shell: bash
     env:
       TAG: ${{ needs.prepare.outputs.tag }}
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      LLVM_JOBS: "4"
+      LLVM_JOBS: ${{ matrix.llvm_jobs }}
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.prepare.outputs.tag }}
       - uses: extractions/setup-just@v2
 
-      - name: 安装构建依赖
-        # libxml2/zlib/zstd：种子与内嵌宿主按动态库链接，缺 runtime 会 127。
+      - name: 安装 Linux 构建依赖
+        if: startsWith(matrix.runner, 'ubuntu')
         run: |
           set -euo pipefail
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends \
             build-essential binutils libxml2-dev zlib1g-dev libzstd-dev
 
-      - name: 取上一版种子
+      - name: 安装 Linux/AArch64 Windows 目标工具
+        if: matrix.platform == 'linux-arm64'
         run: |
           set -euo pipefail
-          python3 tools/fetch-release-seed.py --platform linux-x86_64 --exclude-tag "$TAG"
-
-      - name: 准备闭包
-        run: just llvm-host
-
-      - name: 门禁（与分支门同一份 ci-gate，保留自举候选）
-        run: KEEP=1 just ci-gate
-
-      - name: 打包发布资产
-        run: just release-asset "$TAG" linux-x86_64
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: release-linux-x64
-          path: |
-            dist/yh-${{ needs.prepare.outputs.tag }}-linux-x86_64.tar.gz
-            dist/yh-${{ needs.prepare.outputs.tag }}-linux-x86_64.sha256
-          if-no-files-found: error
-          retention-days: 7
-
-  linux-arm64:
-    needs: prepare
-    if: needs.prepare.outputs.ok == '1'
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 240
-    env:
-      TAG: ${{ needs.prepare.outputs.tag }}
-      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      LLVM_JOBS: "4"
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ needs.prepare.outputs.tag }}
-      - uses: extractions/setup-just@v2
-
-      - name: 安装构建依赖（含 Windows 目标门所需的 llvm-18 工具）
-        run: |
-          set -euo pipefail
-          sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends \
-            build-essential binutils clang llvm-18 lld-18 \
-            libxml2-dev zlib1g-dev libzstd-dev
+            clang llvm-18 lld-18
           for tool in llvm-dlltool llvm-readobj llvm-nm llvm-ar llvm-lib lld-link; do
             if [ -x "/usr/bin/$tool-18" ]; then sudo ln -sf "/usr/bin/$tool-18" "/usr/local/bin/$tool"; fi
           done
@@ -213,50 +222,13 @@ jobs:
       - name: 取上一版种子
         run: |
           set -euo pipefail
-          python3 tools/fetch-release-seed.py --platform linux-arm64 --exclude-tag "$TAG"
+          ${{ matrix.python }} tools/fetch-release-seed.py --platform ${{ matrix.seed }} --exclude-tag "$TAG"
 
-      - name: 准备闭包
-        run: just llvm-host
-
-      - name: 门禁（与分支门同一份 ci-gate，保留自举候选）
-        run: KEEP=1 just ci-gate
-
-      - name: 打包发布资产
-        run: just release-asset "$TAG" linux-arm64
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: release-linux-arm64
-          path: |
-            dist/yh-${{ needs.prepare.outputs.tag }}-linux-arm64.tar.gz
-            dist/yh-${{ needs.prepare.outputs.tag }}-linux-arm64.sha256
-          if-no-files-found: error
-          retention-days: 7
-
-  darwin-arm64:
-    needs: prepare
-    if: needs.prepare.outputs.ok == '1'
-    runs-on: macos-15
-    timeout-minutes: 360
-    env:
-      TAG: ${{ needs.prepare.outputs.tag }}
-      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      LLVM_JOBS: "2"
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ needs.prepare.outputs.tag }}
-      - uses: extractions/setup-just@v2
-
-      - name: 取上一版种子
-        run: |
-          set -euo pipefail
-          python3 tools/fetch-release-seed.py --platform darwin-arm64 --exclude-tag "$TAG"
-
-      # 缓存 key/restore-keys 与 ci.yml 完全一致：缓存条目不承担正确性，失效
-      # 判定交给 just llvm-host 的身份 check，这里只承担命中率。
+      # 闭包缓存 key/restore-keys 与 ci.yml 完全一致：缓存条目是同一个存储，
+      # 只承担命中率；失效判定由 just llvm-host 的身份 check 负责。
       - name: 恢复 Darwin 闭包缓存
-        id: closure-cache
+        if: matrix.cache == 'darwin'
+        id: darwin-cache
         uses: actions/cache/restore@v4
         with:
           path: tmp/llvm-migration
@@ -264,62 +236,9 @@ jobs:
           restore-keys: |
             llvm-darwin-
 
-      - name: 准备 Darwin 闭包（缓存未命中时源码构建 LLVM）
-        run: just llvm-host
-
-      - name: 保存 Darwin 闭包缓存
-        if: success() && steps.closure-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: tmp/llvm-migration
-          key: ${{ steps.closure-cache.outputs.cache-primary-key }}
-
-      - name: 门禁（与分支门同一份 ci-gate，保留自举候选）
-        run: KEEP=1 just ci-gate
-
-      - name: 打包发布资产
-        run: just release-asset "$TAG" darwin-arm64
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: release-darwin-arm64
-          path: |
-            dist/yh-${{ needs.prepare.outputs.tag }}-darwin-arm64.tar.gz
-            dist/yh-${{ needs.prepare.outputs.tag }}-darwin-arm64.sha256
-          if-no-files-found: error
-          retention-days: 7
-
-  windows-x64:
-    needs: prepare
-    if: needs.prepare.outputs.ok == '1'
-    # pin 2022，与 ci.yml 一致：windows-latest（VS 18）下闭包 CMake 生成器写死的
-    # 「Visual Studio 17 2022」找不到实例，缓存 miss 时闭包会建不起来。
-    runs-on: windows-2022
-    timeout-minutes: 360
-    defaults:
-      run:
-        # Windows 上统一用 Git Bash（just 配方本身就是 bash；python 命令是 python）。
-        shell: bash
-    env:
-      TAG: ${{ needs.prepare.outputs.tag }}
-      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      LLVM_JOBS: "4"
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ needs.prepare.outputs.tag }}
-      # 托管 runner 没有预装 just，由 action 装到 PATH（与 ci.yml 同版本）。
-      - uses: extractions/setup-just@v2
-
-      - name: 取上一版种子
-        run: |
-          set -euo pipefail
-          python tools/fetch-release-seed.py --platform windows-x64 --exclude-tag "$TAG"
-
-      # 缓存 key/restore-keys 与 ci.yml 完全一致（三个目录：闭包归档、身份记录、
-      # Windows SDK 导入库）。
       - name: 恢复 Windows 闭包缓存
-        id: closure-cache
+        if: matrix.cache == 'windows'
+        id: windows-cache
         uses: actions/cache/restore@v4
         with:
           path: |
@@ -330,31 +249,38 @@ jobs:
           restore-keys: |
             llvm-windows-
 
-      - name: 准备 Windows 闭包（缓存未命中时 MSVC 源码构建 LLVM/lld）
+      - name: 准备闭包
         run: just llvm-host
 
+      - name: 保存 Darwin 闭包缓存
+        if: success() && matrix.cache == 'darwin' && steps.darwin-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: tmp/llvm-migration
+          key: ${{ steps.darwin-cache.outputs.cache-primary-key }}
+
       - name: 保存 Windows 闭包缓存
-        if: success() && steps.closure-cache.outputs.cache-hit != 'true'
+        if: success() && matrix.cache == 'windows' && steps.windows-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: |
             tmp/llvm-migration/windows-llvm-closure
             tmp/llvm-migration/llvm-host-windows-x86_64
             tmp/llvm-migration/windows-sdk
-          key: ${{ steps.closure-cache.outputs.cache-primary-key }}
+          key: ${{ steps.windows-cache.outputs.cache-primary-key }}
 
       - name: 门禁（与分支门同一份 ci-gate，保留自举候选）
         run: KEEP=1 just ci-gate
 
       - name: 打包发布资产
-        run: just release-asset "$TAG" windows-x64
+        run: just release-asset "$TAG" ${{ matrix.asset }}
 
       - uses: actions/upload-artifact@v4
         with:
-          name: release-windows-x64
+          name: ${{ matrix.artifact }}
           path: |
-            dist/yh-${{ needs.prepare.outputs.tag }}-windows-x64.tar.gz
-            dist/yh-${{ needs.prepare.outputs.tag }}-windows-x64.sha256
+            dist/yh-${{ needs.prepare.outputs.tag }}-${{ matrix.asset }}.tar.gz
+            dist/yh-${{ needs.prepare.outputs.tag }}-${{ matrix.asset }}.sha256
           if-no-files-found: error
           retention-days: 7
 
@@ -362,7 +288,7 @@ jobs:
   # 汇总发布：四个 artifact 齐了才发布；缺 release 说明文件直接失败。
   # ------------------------------------------------------------------------
   publish:
-    needs: [prepare, linux-x64, linux-arm64, darwin-arm64, windows-x64]
+    needs: [prepare, platforms]
     # dry_run（演练）只到四端构建与 artifact 为止，不写 Release。
     if: needs.prepare.outputs.dry != '1'
     runs-on: ubuntu-24.04
@@ -409,7 +335,7 @@ jobs:
             ( cd dist && sha256sum -c "yh-$TAG-$platform.sha256" )
           done
           # 种子规则：rc 与正式版都要写发布说明，缺失即失败（不允许静默兜底）。
-          notes="docs/01-finished/release-$TAG.md"
+          notes="docs/release-$TAG.md"
           if [ ! -s "$notes" ]; then
             echo "FAIL 缺少发布说明：$notes（rc 与正式版都必须写）" >&2
             exit 1
@@ -423,4 +349,4 @@ jobs:
           python3 tools/publish-release.py \
             --tag "$TAG" \
             --dist dist \
-            --notes "docs/01-finished/release-$TAG.md"
+            --notes "docs/release-$TAG.md"

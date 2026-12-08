@@ -1,6 +1,7 @@
 module check
 import ast
 import support
+import token
 // ============================================================================
 // check/stmt_eval.yh —— 语句层驱动入口（S4-2 语句侧，2026-11-11）
 //
@@ -39,6 +40,37 @@ pub fn sem_eval_assign(op int, lhs_ast int, rhs_ast int, lres *support.Res,
     if (sem_assign(op, &l, &r) != 0) { return -1 }
     support.res_copy(lres, &l)
     support.res_copy(rres, &r)
+    return 0
+}
+
+// sem_defer_stmt_ok：延迟语句必须能原地重放——允许调用/赋值/块/if/switch/for，
+// 不允许声明局部变量（出口重放会打乱绑定顺序）或转移控制（return/break/continue/
+// goto/label/内层 defer 会破坏作用域退栈顺序）。
+fn sem_defer_stmt_ok(id int) int {
+    let kind int = ast.ast_stmt_node_kind_of(id)
+    if (kind != ast.AST_STMT_EXPR && kind != ast.AST_STMT_ASSIGN
+        && kind != ast.AST_STMT_BLOCK && kind != ast.AST_STMT_IF
+        && kind != ast.AST_STMT_SWITCH && kind != ast.AST_STMT_FOR
+        && kind != ast.AST_STMT_CASE && kind != ast.AST_STMT_DECL) {
+        return 0
+    }
+    let child int = ast.ast_stmt_node_first_child_of(id)
+    for child >= 0 {
+        if (sem_defer_stmt_ok(child) == 0) { return 0 }
+        child = ast.ast_stmt_node_next_sibling_of(child)
+    }
+    return 1
+}
+
+// sem_eval_defer：`defer` 语句——只校验被延迟语句的形态；语义检查已随语句本体完成。
+pub fn sem_eval_defer(kw int, stmt_id int) int {
+    if (support.session_at(psession()).compile == 0) { return 0 }
+    if (stmt_id < 0 || stmt_id >= ast.ast_stmt_count_now()) {
+        return token.err_at(kw, "内部错误：defer 语句节点无效")
+    }
+    if (sem_defer_stmt_ok(stmt_id) == 0) {
+        return token.err_at(kw, "defer 的语句不能转移控制（return/break/continue/goto/label/defer）")
+    }
     return 0
 }
 

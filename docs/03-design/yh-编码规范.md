@@ -422,7 +422,7 @@ pub fn buf_write(b *Buf, text *char) int {
 - [ ] 没有新增未判空的 `malloc`、没有不校验容量的写入。
 - [ ] 没有新增 `goto`、`while`、尾分号、tab、行首运算符续行。
 - [ ] `just arch-check` 通过（依赖环/越界边/目录归位/pub、let、大文件预算）。
-- [ ] 计划记入 `docs/todo.md`，完成后记入 `docs/finish.md`（临时产物只在 `tmp/`）。
+- [ ] 新工作先立方案并提交入库，完成后记入 `docs/finish.md`（临时产物只在 `tmp/`）。
 
 ## 附录 A：规则来源
 

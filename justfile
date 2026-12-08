@@ -13,9 +13,9 @@
 #   just test            三层回归（ANTLR + 编译器语法 + 运行语义）
 #   just quick           日常迭代门（ANTLR + 编译器语法语料，约 20s）
 #   just test-libs       全部标准库测试（test 块 + 外部 runner + 专项/安装）
-#   just test-modules-build 项目级验收（build-check；约 30–40s，按需运行）
+#   just test-modules-build 项目级验收（build-check；独立 CI 每日/手动，不随 full/ci-gate）
 #   just selfhost-native 本机全套门（候选两代固定点 + 全量语料，无需容器）
-#   just full            滚种子前的全量门（= test + test-modules-build + selfhost-native）
+#   just full            滚种子前的全量门（= test + selfhost-native）
 #   just ci-gate         分支门与 tag 发布共用的唯一四端门禁（CI 调这一条）
 #   just release-asset   把 ci-gate KEEP=1 留下的 cc4 冒烟并打包成发布资产
 #   just install         安装到 PREFIX（默认 /usr/local；DESTDIR 用作打包根）
@@ -31,7 +31,7 @@
 #   just install DESTDIR=/tmp/root PREFIX=/usr
 # 环境变量形式同样生效（SKIP_CORPUS=1 just selfhost-native）。
 #
-# 内嵌静态 LLVM（LL3，见 docs/02-plan/yh-LLVM后端替换实施方案.md）：
+# 内嵌静态 LLVM（LL3，见 git 历史）：
 # 根目录 yh 由种子冷编，最终链接发生在编译器内部（compiler/cmd/link_cache.yh
 # 的 mb_link），按目标平台使用 clang/gcc。因此这里让 tools/seed-build.py 调宿主
 # 驱动生成链接包装器目录，并**只对种子构建子进程**前置 PATH/YH_CC：编译
@@ -137,6 +137,13 @@ build_cache := if BUILD_CACHE == "" { "" } else { absolute_path(BUILD_CACHE) }
 # 用 `export … := ""` 而不是裸 `unexport`：空值对编译器等价于未设置（olen==0 走缺省），
 # 而容器内的 Ubuntu just 不认裸 `unexport`（release rc.2 的 linux job 就死在这一行）。
 export YH_BUILD_CACHE := ""
+
+# COMPILER_OPT：编译器自身的 LLVM 优化级（0/2）。默认 2 是 2026-12-05 的实测选择：
+# 同一份源码的 O2 候选在 4.39 MB 语法语料上 1.03 s（O0 2.56–3.01 s），
+# yh-run 全量 4.95 s（O0 12.24 s）；代价是冷编 7.7 s → 15 s。
+# 发布候选的 O2 固定点由 tests/selfhost/bootstrap/native-selfhost.py 单独验证。
+COMPILER_OPT := env("YH_COMPILER_OPT", "2")
+compiler_opt := if COMPILER_OPT == "" { "2" } else { COMPILER_OPT }
 
 # SELFHOST_WORKDIR/SELFHOST_KEEP 供 Release CI 保留 cc4 自举候选：
 #   just selfhost-native SELFHOST_KEEP=1 SELFHOST_WORKDIR=dist/selfhost
@@ -283,13 +290,13 @@ _prepare_windows_sdk:
 build: _prepare_windows_sdk
     rm -rf "{{ root }}/compiler/.build"
     @if [ -n "{{ build_cache }}" ]; then rm -rf "{{ build_cache }}"; fi
-    YH_BUILD_CACHE="{{ build_cache }}" {{ py }} "{{ root }}/tools/seed-build.py" --compiler "{{ seed_abs }}" --project "{{ root }}/compiler" --output "{{ yh }}" {{ llvm_host_flags }}
+    YH_BUILD_CACHE="{{ build_cache }}" {{ py }} "{{ root }}/tools/seed-build.py" --compiler "{{ seed_abs }}" --project "{{ root }}/compiler" --output "{{ yh }}" --opt-level {{ compiler_opt }} {{ llvm_host_flags }}
 
 # dev：开发迭代用增量构建。与 build 的差别是不删除 .build / BUILD_CACHE，
 # 让编译器自己的对象/IR 缓存命中未变模块；只用于本地迭代，
 # 不用于种子候选与固定点验收（那些必须冷编）。
 dev: _prepare_windows_sdk
-    YH_BUILD_CACHE="{{ build_cache }}" {{ py }} "{{ root }}/tools/seed-build.py" --compiler "{{ seed_abs }}" --project "{{ root }}/compiler" --output "{{ yh }}" {{ llvm_host_flags }}
+    YH_BUILD_CACHE="{{ build_cache }}" {{ py }} "{{ root }}/tools/seed-build.py" --compiler "{{ seed_abs }}" --project "{{ root }}/compiler" --output "{{ yh }}" --opt-level {{ compiler_opt }} {{ llvm_host_flags }}
 
 # fetch-seed：从最新 GitHub Release 下载当前平台种子（写入 bin/...）。
 # 私有仓库需要 GITHUB_REPOSITORY 与 GH_TOKEN/GITHUB_TOKEN；
@@ -445,8 +452,10 @@ test: stage-yh
     YH_CACHE=off {{ py }} "{{ root }}/tests/tools/arch-audit/check.py"
     {{ py }} "{{ root }}/tests/tools/docs-links/check.py"
     {{ py }} "{{ root }}/tests/tools/version-check/check.py"
-    {{ py }} "{{ root }}/tests/tools/docs-archive/check.py"
+    {{ py }} "{{ root }}/tests/tools/agent-text-audit/check.py"
+    {{ py }} "{{ root }}/tests/tools/doc-comment-check/check.py"
     {{ py }} "{{ root }}/tests/tools/front-coupling/check.py"
+    {{ py }} "{{ root }}/tests/tools/parallel-gates/check.py"
     YH_CACHE=off {{ py }} "{{ root }}/tests/tools/front-syntax/check.py" --compiler "{{ yh_run }}"
     YH_CACHE=off {{ py }} "{{ root }}/tests/tools/front-full/check.py" --compiler "{{ yh_run }}"
 
@@ -517,14 +526,16 @@ test-stdlib-windows: test-libs-core test-sync-stress
 
 # test-modules-build：项目级验收（tests/modules/build-check.py，128 项）。
 # 每个用例复制 fixture 后真实 build/run，覆盖模块解析、接口、链接与缓存；
-# 约 30–40s。已从 selfhost-native 默认门移出，改动项目/模块/链接/缓存时
-# 单独运行；full 与 ci-gate 仍会执行它。
+# 约 30–40s。已从 selfhost-native/full/ci-gate 移出，由独立 workflow
+# `.github/workflows/modules-build.yml` 每日定时或手动触发；本地按需运行。
 test-modules-build: stage-yh
     YH_CACHE=off {{ py }} "{{ root }}/tests/modules/build-check.py" --compiler-path "{{ yh_run }}" {{ modcheck_flags }} {{ modcheck_work_flag }}
 
 # selfhost-native：本机全套门（无需容器、无 stage0）。
 # 旧种子迁移代 + 候选两代固定点 + 自解析/语法/运行语料 + 模块/test 门。
 # 项目级 build-check 已移出，按需运行 `just test-modules-build`。
+# parallel-gates.py 默认 fail-fast：任一门失败即终止运行中门并跳过排队门；
+# 局部排查可直接跑该脚本并加 --keep-going。
 # link-cache 探针需要观测编译器调用的外部汇编/链接工具，因此它继续用
 # 仓库根 yh，不能用暂存副本。
 selfhost-native: stage-yh
@@ -545,21 +556,21 @@ selfhost-native: stage-yh
         --gate libs-test --env YH_CACHE=off --cwd "{{ root }}/libs" -- "{{ yh_run }}" test --timeout 60 \
         --gate compiler-tests --env YH_CACHE=off -- {{ py }} "{{ root }}/tools/compiler-tests.py" --compiler-path "{{ yh_run }}"
 
-# full：滚种子前的全量门（test + test-modules-build + selfhost-native）。
+# full：滚种子前的全量门（test + selfhost-native）。
 # test 已用等价编译器跑过一遍语料，selfhost-native 里重复的那遍用
-# SKIP_CORPUS=1 省掉（约 1 分钟）。
-full: test test-modules-build
+# SKIP_CORPUS=1 省掉（约 1 分钟）。项目级 build-check 由独立 CI 覆盖。
+full: test
     @SKIP_CORPUS=1 SEED="{{ seed_abs }}" SEED_DEST="{{ seed_dest_abs }}" just selfhost-native
 
 # ci-gate：分支门（ci.yml）与 tag 发布（release.yml）共用的唯一门禁定义。
-# 顺序：三层回归 test（含 libs 与工具门）→ 项目级 build-check → 平台专项门
-# → 自举两代固定点。
+# 顺序：三层回归 test（含 libs 与工具门）→ 平台专项门 → 自举两代固定点。
+# 项目级 build-check 不在这里：由 modules-build.yml 每日/手动独立执行。
 # 语料只留 test 那一遍（自举门的用 SKIP_CORPUS=1 关掉），与 just full 口径一致。
 # CI 里必须配 YH_ANTLR=0（参考语法层要 Java + antlr venv，runner 没有）；
 # 本机直接跑则按缺省执行 ANTLR 层，比 CI 更严。
 # KEEP=1 保留 tmp/selfhost-dist 里的 cc4，供 release-asset 打包。
 # 新增测试或改门禁只改这里——两个 workflow 都只调这一条。
-ci-gate: test test-modules-build
+ci-gate: test
     @if [ -n "{{ platform_gate }}" ]; then just -d "{{ root }}" {{ platform_gate }}; fi
     @just -d "{{ root }}" SEED="{{ seed_abs }}" SKIP_CORPUS=1 SELFHOST_KEEP="{{ keep }}" SELFHOST_WORKDIR="{{ selfhost_dist }}" selfhost-native
 
@@ -684,10 +695,6 @@ run-windows-corpus:
 explorer:
     {{ py }} "{{ root }}/tools/yh-explorer.py"
 
-# docs-archive：检查 02-plan 无未引用计划（归档策略守卫）。
-docs-archive:
-    {{ py }} "{{ root }}/tools/docs-archive.py" --check
-
 # version-check：检查版本号三处来源一致。
 version-check:
     {{ py }} "{{ root }}/tools/version-check.py"
@@ -695,6 +702,14 @@ version-check:
 # docs-check：检查当前设计文档/README 的相对链接。
 docs-check:
     {{ py }} "{{ root }}/tools/docs-links.py" --check
+
+# agent-check：根指令预算 + 指令里可机器验证的 just 目标/路径。
+agent-check:
+    {{ py }} "{{ root }}/tools/agent-text-audit.py" --check
+
+# doc-comment-check：声明注释欠账不增长（存量见 tools/doc-comment-baseline.json）。
+doc-comment-check:
+    {{ py }} "{{ root }}/tools/doc-comment-check.py"
 
 # libs-audit：打印标准库规模/依赖/目录报告。
 libs-audit:

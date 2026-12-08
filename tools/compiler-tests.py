@@ -13,6 +13,7 @@ compiler/ 项目在 `[link-*]` 里声明了内嵌 LLVM 桥/lld 闭包，测试�
     python3 tools/compiler-tests.py --compiler-path ./yh
     python3 tools/compiler-tests.py --compiler-path ./yh --modules support token check lex parse
 
+默认 fail-fast：首个模块失败即停止；`--keep-going` 可跑完其余模块。
 退出码：全部通过 0；任一模块失败或被跳过 1；环境准备失败时按提示处理。
 """
 
@@ -151,6 +152,8 @@ def main() -> int:
     ap.add_argument("--modules", nargs="+", default=DEFAULT_MODULES,
                     help=f"要运行的模块（缺省 {' '.join(DEFAULT_MODULES)}）")
     ap.add_argument("--timeout", type=int, default=120, help="单例超时秒数")
+    ap.add_argument("--keep-going", action="store_true",
+                    help="某个模块失败后继续跑其余模块（默认 fail-fast）")
     args = ap.parse_args()
     compiler = Path(args.compiler_path).resolve()
     if not compiler.exists():
@@ -158,10 +161,18 @@ def main() -> int:
         return 1
     env = prepare_env(host_key())
     failed = 0
+    ran = 0
     for module in args.modules:
-        failed += run_module(compiler, module, args.timeout, env)
+        ran += 1
+        rc = run_module(compiler, module, args.timeout, env)
+        failed += rc
+        if rc != 0 and not args.keep_going:
+            print("compiler-tests: fail-fast（首个失败即停止；"
+                  "--keep-going 可跑完其余模块）")
+            break
     total = len(args.modules)
-    print(f"compiler-tests: 通过 {total - failed}/{total}")
+    suffix = f"（共 {total} 个模块，已跑 {ran} 个）" if ran < total else ""
+    print(f"compiler-tests: 通过 {ran - failed}/{ran}{suffix}")
     return 1 if failed else 0
 
 
