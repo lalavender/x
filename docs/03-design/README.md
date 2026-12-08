@@ -30,6 +30,7 @@
 - [project.toml 清单设计](yh-project.toml-清单设计.md)
 - [CLI 与 argparse 差异](yh-cli与argparse差异.md)
 - [性能回归判定与噪声校准](yh-性能回归判定与噪声校准.md)
+- [编译性能收紧（2026-12-08）](yh-编译性能收紧-2026-12-08.md)
 
 ## 标准库
 
