@@ -45,11 +45,12 @@ C 仅根指令的自动探测与盲评全部满分，三个条件中位数均为
   test+model 1 / gap 4（新增结构布局失效缺口；scope 栈增长已由行为测试守住）。
 - 删除审计：源码 66,881 + 35,484 行、目标文件 4.7 MiB、二进制 61.7 MiB、
   函数级 IR 缓存 `.fir` 及其 lower 键/合并代码已删除；`YH_LINK_MANIFEST_ONLY` 有 C++ 消费者，不是死配置。
-- 性能以整个编译器为 workload：cold build 中位约 2.8 s；no-change
+- 性能以整个编译器为 workload：cold build 约 2.6–2.9 s；no-change
   0.51 s vs stamp 0.17 s，3 轮中位约 3.0×，产物 SHA-256 一致。Darwin
   运行时已改用 libc malloc/free：3000 函数 RSS 434→142 MB（3.06×）、
   6000 函数 828→253 MB（3.27×），墙钟约 1.2–1.5×；深嵌套暴露的 scope 栈
-  容量不足已改为按需增长。Linux/Windows 分配器不变；冷编 100× 仍不可达。
+  容量不足已改为按需增长。Linux 也改为 libc malloc/free，Windows 保持
+  HeapAlloc；冷编 100× 仍不可达。
 - 用户决定并已执行：删除空开关 `--legacy-system`（CLI/会话位/三处缓存键/
   测试 fixture 与 golden 用例）；删除验收口径是源码 LOC，不删除功能；性能
   优先级为内存 > 冷编时间 > 产物体积。删除后 `just build`、`verify`、

@@ -5,7 +5,7 @@
 开发期只调用 gcc/readelf/nm 做 C 侧与对象检查，编译器本身仍只经内嵌桥。
 
 覆盖：
-  * 运行时：malloc/free/printf/memcpy/memset/strlen、AArch64 syscall 与 va_list；
+  * 运行时：libc malloc/free、自有 printf/memcpy/memset/strlen、AArch64 syscall 与 va_list；
   * C ABI：窄整数、_Bool、混合整浮、HFA2/HFA3、16 字节聚合、24 字节聚合、
     C→YH→C 函数指针回调；
   * 对象：O0/O2 均为 ELF64 AArch64，运行时符号不得留成未定义导入；
@@ -30,7 +30,9 @@ RUNTIME = ROOT / "tests" / "selfhost" / "linux-arm64" / "llvm-linux-arm64-runtim
 RUNTIME_FULL = ROOT / "tests" / "yh-run" / "run" / "llvm-runtime-complete.yh"
 ABI_SOURCE = ROOT / "tests" / "selfhost" / "linux-arm64" / "llvm-linux-arm64-abi.yh"
 ABI_BRIDGE = ROOT / "tests" / "selfhost" / "linux-arm64" / "llvm-linux-arm64-abi.c"
-RUNTIME_IMPORTS = {"malloc", "free", "memcpy", "memmove", "memset", "strlen",
+# 分配器现在走平台 libc，允许 malloc/free 未定义；格式/字符串/syscall 入口
+# 仍必须由模块自带弱定义满足，不能留给 libc。
+RUNTIME_IMPORTS = {"memcpy", "memmove", "memset", "strlen",
                    "printf", "linux_syscall6", "__divti3", "__modti3",
                    "__udivti3", "__umodti3", "__multi3", "__stack_chk_fail"}
 
@@ -118,8 +120,8 @@ def check_llvm_text(compiler, level):
             f"O{level} LLVM 文本缺少 AArch64 syscall")
     require('define weak i32 @printf(ptr %fmt, ...)' in text,
             f"O{level} LLVM 文本缺少 printf 弱定义")
-    require('call i64 @linux_syscall6(i64 222' in text,
-            f"O{level} LLVM 文本未使用 AArch64 mmap 号 222")
+    require('call ptr @malloc' in text,
+            f"O{level} LLVM 文本未使用平台 malloc")
     require('call i64 @linux_syscall6(i64 64' in text,
             f"O{level} LLVM 文本未使用 AArch64 write 号 64")
 

@@ -179,31 +179,18 @@ fn llvm_runtime_write_syscall(out *LLVMOutput, arm64 int) void {
     llvm_text(out, "  ret i64 %result\n}\n\n")
 }
 
-// llvm_runtime_write_malloc：映射 payload+16 字节，前 8 字节记录 munmap 长度，用户指针保持 16 字节对齐。
-// mmap 号在 x86_64 为 9、AArch64 为 222，其余 PROT/MAP 常量一致。
-fn llvm_runtime_write_malloc(out *LLVMOutput, arm64 int) void {
+// llvm_runtime_write_malloc：转发 libSystem/glibc malloc；0 字节按 1 字节处理。
+// Linux 与 Darwin 现在都使用平台 libc 分配器，Windows 使用 HeapAlloc。
+fn llvm_runtime_write_malloc(out *LLVMOutput) void {
     llvm_text(out, "define weak ptr @__yh_runtime_malloc(i64 %size) noinline nounwind optnone nobuiltin {\nentry:\n")
-    llvm_text(out, "  %overflow = icmp ugt i64 %size, -17\n  br i1 %overflow, label %fail, label %prepare\nprepare:\n")
     llvm_text(out, "  %zero = icmp eq i64 %size, 0\n  %payload = select i1 %zero, i64 1, i64 %size\n")
-    llvm_text(out, "  %total = add i64 %payload, 16\n  %raw = call i64 @linux_syscall6(i64 ")
-    llvm_number(out, arm64 != 0 ? 222 : 9)
-    llvm_text(out, ", i64 0, i64 %total, i64 3, i64 34, i64 -1, i64 0)\n")
-    llvm_text(out, "  %error = icmp slt i64 %raw, 0\n  br i1 %error, label %fail, label %success\nsuccess:\n")
-    llvm_text(out, "  %base = inttoptr i64 %raw to ptr\n  store i64 %total, ptr %base, align 8\n")
-    llvm_text(out, "  %user = getelementptr i8, ptr %base, i64 16\n  ret ptr %user\nfail:\n  ret ptr null\n}\n\n")
+    llvm_text(out, "  %user = call ptr @malloc(i64 %payload)\n  ret ptr %user\n}\n\n")
 }
 
-// llvm_runtime_write_free：NULL 无操作；其他指针回到 16 字节头部并解除映射。
-// munmap 号在 x86_64 为 11、AArch64 为 215。
-fn llvm_runtime_write_free(out *LLVMOutput, arm64 int) void {
+// llvm_runtime_write_free：转发平台 libc free；NULL 由 libc 自己处理。
+fn llvm_runtime_write_free(out *LLVMOutput) void {
     llvm_text(out, "define weak void @__yh_runtime_free(ptr %user) noinline nounwind optnone nobuiltin {\nentry:\n")
-    llvm_text(out, "  %null = icmp eq ptr %user, null\n  br i1 %null, label %done, label %release\nrelease:\n")
-    llvm_text(out, "  %base = getelementptr i8, ptr %user, i64 -16\n  %size = load i64, ptr %base, align 8\n")
-    llvm_text(out, "  %address = ptrtoint ptr %base to i64\n")
-    llvm_text(out, "  %ignored = call i64 @linux_syscall6(i64 ")
-    llvm_number(out, arm64 != 0 ? 215 : 11)
-    llvm_text(out, ", i64 %address, i64 %size, i64 0, i64 0, i64 0, i64 0)\n  br label %done\n")
-    llvm_text(out, "done:\n  ret void\n}\n\n")
+    llvm_text(out, "  call void @free(ptr %user)\n  ret void\n}\n\n")
 }
 
 // llvm_runtime_write_printf_support：Linux/Darwin 的 printf 辅助（syscall 短写循环 +

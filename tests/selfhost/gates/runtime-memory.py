@@ -75,15 +75,15 @@ def check_llvm_x64_imports(compiler):
         names = {line.split()[-1] for line in imports.stdout.splitlines()
                  if line.split()}
         forbidden = sorted(names.intersection(
-            {"malloc", "free", "memcpy", "memmove", "memset", "strlen",
+            {"memcpy", "memmove", "memset", "strlen",
              "printf", "linux_syscall6", "__divti3", "__modti3", "__udivti3",
              "__umodti3", "__multi3", "__stack_chk_fail"}))
-        unexpected = sorted(names - {"close"})
+        unexpected = sorted(names - {"close", "malloc", "free"})
         if forbidden or unexpected:
             print(f"FAIL LLVM x64 O{level} 导入越界: runtime={forbidden}, "
                   f"unexpected={unexpected}")
             return 1
-    print("LLVM x64 runtime-memory 导入审计通过：自有 malloc/free/memcpy/memmove/memset/strlen/printf/syscall，无 libcall 泄漏")
+    print("LLVM x64 runtime-memory 导入审计通过：平台 malloc/free，自有 memcpy/memmove/memset/strlen/printf/syscall，无 libcall 泄漏")
     return 0
 
 
@@ -135,17 +135,16 @@ def main():
     names = {line.split()[-1].lstrip("_") for line in imports.stdout.splitlines()
              if line.split()}
     forbidden = sorted(names.intersection(
-        {"malloc", "free", "memcpy", "strlen", "printf"}))
+        {"memcpy", "strlen", "printf"}))
     if forbidden:
         print(f"FAIL 产物仍从 C runtime 导入: {', '.join(forbidden)}")
         return 1
-    # 宿主产物导入边界：Darwin（Mach-O）经 libSystem 显式导入
-    # mmap/munmap/write；Linux（ELF）的 yh 运行时用 svc 直调，`nm -u`
-    # 只余 gcc/glibc 起动辅助（版本化 GLIBC 符号与 libgcc/起动别名），
-    # 显式 C 运行库导入已在上方拒绝。
+    # 宿主产物导入边界：Darwin/Linux 都允许平台 libc malloc/free；Darwin
+    # 还必须有 write，Linux 的 yh 自有 printf/字符串/syscall 入口仍由弱定义
+    # 满足。`nm -u` 只余起动辅助与显式允许的分配器。
     darwin_host = sys.platform == "darwin"
     # 集合元素与上方 lstrip("_") 后的名字一致（nm 的 _ 前缀已被剥除）。
-    aux_ok = {"gmon_start__", "libc_start_main",
+    aux_ok = {"gmon_start__", "libc_start_main", "malloc", "free",
               "ITM_deregisterTMCloneTable", "ITM_registerTMCloneTable"}
     # 链入内嵌 LLVM 桥时，编译器自身会带上 LLVM/zstd 的静态运行时导入
     # （ITM_* 仪器桩、ZSTD_*、以及少数 C++ 内部符号）。这些是桥的运行时依赖，
@@ -153,8 +152,10 @@ def main():
     bridge_ok = ("ITM_", "ZSTD_", "ZGTt", "__gmon", "__cxa_", "_Unwind_", "pthread_",
                  "dl", "GCC_")
     if darwin_host:
-        if not {"mmap", "munmap", "write"}.issubset(names):
-            print(f"FAIL Darwin 可执行文件未显式导入映射/输出 OS API: {sorted(names)}")
+        allocator = ({"malloc", "free"}.issubset(names)
+                     or {"mmap", "munmap"}.issubset(names))
+        if not allocator or "write" not in names:
+            print(f"FAIL Darwin 可执行文件分配器/输出边界错误: {sorted(names)}")
             return 1
     else:
         unexpected = sorted(n for n in names
@@ -186,13 +187,15 @@ def main():
         and fields[-1].removeprefix("_") == "yh_llvm_emit"
         for fields in (line.split() for line in bridge_symbols.splitlines()))
     compiler_forbidden = sorted(compiler_names.intersection(
-        {"malloc", "free", "memcpy", "strlen", "printf"}))
+        {"memcpy", "strlen", "printf"}))
     if compiler_forbidden and not bridge_linked:
         print(f"FAIL 自编译器仍从 C runtime 导入: {', '.join(compiler_forbidden)}")
         return 1
     if darwin_host:
-        if not {"mmap", "munmap"}.issubset(compiler_names):
-            print(f"FAIL 自编译器未导入审核后的映射 OS API: {sorted(compiler_names)}")
+        allocator = ({"malloc", "free"}.issubset(compiler_names)
+                     or {"mmap", "munmap"}.issubset(compiler_names))
+        if not allocator:
+            print(f"FAIL 自编译器分配器边界错误: {sorted(compiler_names)}")
             return 1
     else:
         unexpected_c = sorted(n for n in compiler_names

@@ -203,8 +203,8 @@ pub fn chan_closed(ch *Chan) int
 - 数据竞争（无上述边的并发读写）= **未定义行为**，不是「结果不确定」。
 - 通过 `*void` 传入的聚合、指针、切片：参数本身按值传递，**元素/后备存储共享**。
   join 之前的读写在竞争意义下都不安全；要把结果读回来就 join。
-- `memory.alloc` 在 Linux 是每次 mmap/munmap、在 Darwin/Windows 是 libc 堆，
-  都是线程安全的；这个不变量写进 `memory` 文档。
+- `memory.alloc` 在 Darwin/Linux 转发 libc malloc/free，在 Windows 用
+  HeapAlloc，都是线程安全的；这个不变量写进 `memory` 文档。
 - 不提供隐式顺序保证：spawn 之后不 join 就读共享数据，等于竞争。
 
 ## 5. 实现

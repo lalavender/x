@@ -36,6 +36,10 @@
 | `malloc(0)` 返回非空；`size > 2^64-17` 返回 0；`free(0)` 无操作 | 实测（见 §11 验证记录） |
 | 重复 `free` 直接 SIGSEGV（无任何检测） | 实测：同地址二次 `free` 后进程退出码 139 |
 | 无 `realloc`/`calloc`/对齐分配/容量统计 | `libs/memory` 与 prelude 均无 |
+
+2026-12-10 后续：Darwin 与 Linux 的运行时都转发平台 libc `malloc`/`free`，
+Windows 保持 `HeapAlloc`/`HeapFree`。上面 Linux mmap 行是 2026-11-08 基线，
+不再代表当前实现。
 | 消费者：`libs/string/owned.yh`、`libs/string/transform.yh`、`libs/json/serialize.yh` 各 `import memory` | `grep -rn "import memory" libs` |
 | `libs/toml` 私有池直接调裸 `malloc`，不经 `memory` | `libs/toml/document.yh` 的 `pool_node` |
 | `libs/sys` 有 `map_memory`/`unmap_memory`，`memory` 不使用 | `libs/sys/memory.{linux,darwin}.yh` |
