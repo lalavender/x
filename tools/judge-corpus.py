@@ -71,7 +71,8 @@ def split_subject(subject: str) -> tuple[str, str]:
 
 def changed_files(commit: str) -> list[str]:
     """列出提交改动的文件（merge 提交按第一父比较）。"""
-    output = git("show", "--name-only", "--format=", commit)
+    output = git("-c", "core.quotePath=false", "show", "--name-only",
+                 "--format=", commit)
     return [line for line in output.splitlines() if line]
 
 
@@ -80,11 +81,24 @@ def test_files(files: list[str]) -> list[str]:
     return [path for path in files if TEST_FILE_RE.search(path)]
 
 
-def classify(scope: str, files: list[str]) -> str:
+def classify(scope: str, files: list[str], subject: str = "") -> str:
     """把修复提交归类为 compiler / tooling / platform。"""
+    lowered = subject.lower()
+    if subject.startswith(("debug", "merge", "docs", "release")):
+        return "tooling"
     if scope in PLATFORM_SCOPES:
         return "platform"
+    if ("windows" in lowered or "win32" in lowered or "coff" in lowered
+            or ".exe" in lowered
+            or any("windows" in path.lower() or "win32" in path.lower()
+                   or "coff" in path.lower() or ".linux." in path.lower()
+                   or ".windows." in path.lower() for path in files)):
+        return "platform"
     if scope in TOOLING_SCOPES:
+        return "tooling"
+    if files and all(path.startswith(("tools/", "tests/", "docs/", ".github/", ".gitea/"))
+                     or path in ("justfile", "README.md", "Makefile", ".gitignore")
+                     for path in files):
         return "tooling"
     compiler_paths = ("compiler/", "libs/")
     if any(path.startswith(compiler_paths) for path in files):
@@ -124,7 +138,8 @@ def scan(baseline: str) -> dict:
         scope, reason = split_subject(subject)
         files = changed_files(commit)
         tests = test_files(files)
-        category = classify(scope, files)
+        body = git("show", "-s", "--format=%B", commit)
+        category = classify(scope, files, subject + "\n" + body)
         matched = by_commit.get(commit, [])
         if matched and all(case.get("verified") for case in matched):
             status = "covered"

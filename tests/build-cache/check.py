@@ -35,13 +35,16 @@ def copy_fixture(dst: Path) -> None:
                     ignore=shutil.ignore_patterns(".build", "tmp"))
 
 
-def run_build(compiler: Path, project: Path, cache: Path | None):
+def run_build(compiler: Path, project: Path, cache: Path | None,
+              extra_env: dict | None = None):
     """在项目里执行 yh build；cache 非空时经 YH_BUILD_CACHE 指定缓存根。"""
     env = dict(os.environ)
     env.pop("YH_BUILD_CACHE", None)
     env.setdefault("YH_STDLIB", str(ROOT / "libs"))
     if cache is not None:
         env["YH_BUILD_CACHE"] = str(cache)
+    if extra_env:
+        env.update(extra_env)
     return subprocess.run([str(compiler), "build"], cwd=project,
                           capture_output=True, text=True, env=env, timeout=300)
 
@@ -174,6 +177,119 @@ def main() -> int:
           f"首次 {first_lit.returncode}，改后 {rebuilt.returncode}，"
           f"运行 {None if run is None else run.returncode}，struct 对象 {objects_ok}，"
           f"stderr={rebuilt.stderr[-400:]!r}")
+
+
+    # 5：命中/未命中可观测。YH_CACHE_DEBUG=1 必须给出 action 与 local hit/miss，
+    # 不能只能靠时间差猜。
+    debug = WORK / "debug-observable"
+    debug_cache = WORK / "debug-cache"
+    shutil.rmtree(debug, ignore_errors=True)
+    shutil.rmtree(debug_cache, ignore_errors=True)
+    copy_fixture(debug)
+    debug_env = {"YH_CACHE_DEBUG": "1", "YH_BUILD_STAMP": "0"}
+    debug_first = run_build(compiler, debug, debug_cache, debug_env)
+    debug_second = run_build(compiler, debug, debug_cache, debug_env)
+    first_text = debug_first.stdout + debug_first.stderr
+    second_text = debug_second.stdout + debug_second.stderr
+    check("cache-debug-observable",
+          debug_first.returncode == 0 and debug_second.returncode == 0
+          and "module local miss" in first_text
+          and "module local hit" in second_text,
+          f"首次 {debug_first.returncode}，二次 {debug_second.returncode}，"
+          f"first={first_text[-400:]!r} second={second_text[-400:]!r}")
+
+    # 6：结构体布局变化必须让依赖函数的缓存记录失效。
+    layout = WORK / "struct-layout"
+    layout_cache = WORK / "struct-layout-cache"
+    shutil.rmtree(layout, ignore_errors=True)
+    shutil.rmtree(layout_cache, ignore_errors=True)
+    layout.mkdir(parents=True)
+    (layout / "project.toml").write_text(
+        '[project]\nos = "host"\narch = "host"\nname = "layout_demo"\nsource = "."\n')
+    layout_a = layout / "a.yh"
+    layout_a.write_text(
+        'module main\n\npub struct S {\n    x int\n}\n\n'
+        'pub fn make() S {\n    let s S = S{x: 7}\n    return s\n}\n')
+    (layout / "main.yh").write_text(
+        'module main\n\nfn main() int {\n    let s S = make()\n'
+        '    return s.x - 7\n}\n')
+    layout_first = run_build(compiler, layout, layout_cache)
+    run_build(compiler, layout, layout_cache)
+    layout_a.write_text(
+        'module main\n\npub struct S {\n    x int\n    y int\n}\n\n'
+        'pub fn make() S {\n    let s S = S{x: 7, y: 1}\n    return s\n}\n')
+    layout_rebuilt = run_build(compiler, layout, layout_cache)
+    layout_run = subprocess.run([str(layout / ".build" / "layout_demo")],
+                                 cwd=layout, capture_output=True, text=True,
+                                 timeout=60)
+    check("cache-struct-layout-incremental",
+          layout_first.returncode == 0 and layout_rebuilt.returncode == 0
+          and layout_run.returncode == 0,
+          f"首次 {layout_first.returncode}，改后 {layout_rebuilt.returncode}，"
+          f"运行 {layout_run.returncode}，stderr={layout_rebuilt.stderr[-400:]!r}")
+
+
+    # 7：临时文件不跟随符号链接。接口 ready 由 worker 用临时文件原子发布；
+    # 在其临时路径放 symlink，构建必须 unlink 链接，不能覆盖 victim。
+    sym = WORK / "temp-symlink"
+    sym_cache = WORK / "temp-symlink-cache"
+    shutil.rmtree(sym, ignore_errors=True)
+    shutil.rmtree(sym_cache, ignore_errors=True)
+    copy_fixture(sym)
+    sym_build = run_build(compiler, sym, sym_cache,
+                          {"YH_BUILD_STAMP": "0", "YH_CACHE": "off"})
+    sym_objects = objects(sym_cache)
+    manifests = sorted(p for p in sym_cache.rglob("manifest/*.manifest")
+                       if not p.name.startswith("link.")) if sym_build.returncode == 0 else []
+    if os.name == "nt":
+        print("SKIP cache-temp-symlink（Windows 创建符号链接需要额外权限）")
+    elif sym_build.returncode != 0 or not sym_objects or not manifests:
+        check("cache-temp-symlink", False,
+              f"冷编 {sym_build.returncode}，对象 {len(sym_objects)}，manifest {len(manifests)}")
+    else:
+        victim = WORK / "temp-symlink-victim"
+        victim.write_text("VICTIM", encoding="utf-8")
+        sym_obj = sym_objects[0]
+        sym_manifest = manifests[0]
+        sym_obj.unlink()
+        sym_manifest.unlink()
+        env = dict(os.environ)
+        env.pop("YH_BUILD_CACHE", None)
+        env.setdefault("YH_STDLIB", str(ROOT / "libs"))
+        env["YH_BUILD_CACHE"] = str(sym_cache)
+        env["YH_BUILD_STAMP"] = "0"
+        env["YH_CACHE"] = "off"
+        proc = subprocess.Popen([str(compiler), "build"], cwd=sym, env=env,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                text=True)
+        links = []
+        try:
+            # manifest 由模块 worker 写入，pid 不是编译器主进程。覆盖一段连续
+            # pid，确保 worker 的 <manifest>.tmp.<pid> 在构建前是符号链接。
+            for offset in range(0, 512):
+                link = Path(str(sym_manifest) + ".tmp." + str(proc.pid + offset))
+                try:
+                    os.symlink(victim, link)
+                    links.append(link)
+                except FileExistsError:
+                    links.append(link)
+        except OSError as error:
+            proc.kill()
+            proc.communicate()
+            check("cache-temp-symlink", False, f"创建 symlink 失败: {error}")
+        else:
+            out, err = proc.communicate(timeout=300)
+            used = any(not link.is_symlink() for link in links)
+            victim_ok = victim.read_text(encoding="utf-8") == "VICTIM"
+            for link in links:
+                if link.is_symlink():
+                    link.unlink(missing_ok=True)
+            check("cache-temp-symlink",
+                  proc.returncode == 0 and used and sym_manifest.exists()
+                  and sym_obj.exists() and victim_ok,
+                  f"rc={proc.returncode} used={used} manifest={sym_manifest.exists()} "
+                  f"obj={sym_obj.exists()} victim={victim.read_text(errors='replace')[:20]!r} "
+                  f"stderr={(out + err)[-400:]!r}")
 
     if failed:
         print(f"总计：失败 {failed}")
