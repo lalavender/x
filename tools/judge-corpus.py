@@ -86,10 +86,12 @@ def classify(scope: str, files: list[str], subject: str = "") -> str:
     lowered = subject.lower()
     if subject.startswith(("debug", "merge", "docs", "release")):
         return "tooling"
+    if "未使用 import" in subject:
+        return "tooling"
     if scope in PLATFORM_SCOPES:
         return "platform"
     if ("windows" in lowered or "win32" in lowered or "coff" in lowered
-            or ".exe" in lowered
+            or "elf 函数" in lowered or ".exe" in lowered
             or any("windows" in path.lower() or "win32" in path.lower()
                    or "coff" in path.lower() or ".linux." in path.lower()
                    or ".windows." in path.lower() for path in files)):

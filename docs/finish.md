@@ -33,13 +33,13 @@ C 仅根指令的自动探测与盲评全部满分，三个条件中位数均为
 
 **结果**：新增 [判据与验证闭环](03-design/yh-判据与验证-2026-12-09.md)。
 
-- 扫全部 130 条修复提交：covered 2、test-only 14、gap 11、exempt 103；
+- 扫全部 130 条修复提交：covered 4、test-only 14、gap 7、exempt 105；
   机器清单 `tests/judge/corpus.json`，`just judge-audit` 拦基线后的新缺口。
 - 不变量 gap 清零：`tests/build-cache/check.py` 增加命中观测、结构布局增量与
-  临时文件 symlink 三项；`fc6f25c` 增加历史父红/修复绿判据，covered 升到 2。
+  临时文件 symlink 三项；`fc6f25c` 增加历史父红/修复绿判据，covered 升到 4。
 - 纵切面 `2a371f0` 缓存标签漂移：父 `608bd46` 的 `yh-lex.o` 丢 `struct`、
   新编译器拒绝 `struct`；修复提交通过。原 `tests/build-cache/check.py` 在父提交
-  也 5/5 全绿，保留为弱者审计；当前 `just judge` 统计 3/3 强判据杀死变异。
+  也 5/5 全绿，保留为弱者审计；当前 `just judge` 统计 4/4 强判据杀死变异。
 - 第二条判据 `b6346ea` build stamp：父红/修复绿。
 - 缓存提交/发布状态机：Z3 不安全实现找到反例，安全实现有界 8 步 + 归纳步
   均 unsat；TLA+ 同构规格保留。parser/类型核心用显式状态穷举（安全闭包 41/72
