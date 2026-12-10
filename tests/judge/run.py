@@ -96,6 +96,8 @@ def worktree(commit: str) -> Path:
         link_closure(path)
         return path
     path.parent.mkdir(parents=True, exist_ok=True)
+    # 清理被删除目录留下的注册项，避免 add 因 stale worktree 失败。
+    run(["git", "worktree", "prune"], cwd=ROOT, timeout=60)
     result = run(["git", "-c", "core.hooksPath=/dev/null", "worktree",
                   "add", "--detach", str(path), commit], cwd=ROOT, timeout=120)
     if result.returncode != 0:

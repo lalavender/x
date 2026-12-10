@@ -253,6 +253,11 @@ pub fn llvm_check_single_file(source_path *char, require_main int,
     return 0
 }
 
+// SINGLE_FILE_MEMORY_FUNCTIONS：单文件超过此函数数时默认用 O0 代码生成，
+// 把 LLVM O2 的 per-function 机器码分析内存换成更低的峰值；显式
+// YH_SINGLE_FILE_O2=1 可恢复 O2。
+const SINGLE_FILE_MEMORY_FUNCTIONS int = 2000
+
 // llvm_emit_single_file：单文件入口（--emit-asm / -o）在 LLVM 模式下的实现。
 // 调用方必须已完成会话初始化（state_init + 读源 + 语义表）；
 // 受检前端由 llvm_check_single_file 建立，本函数只负责 CLI 形态与产物发布。
@@ -266,6 +271,14 @@ pub fn llvm_emit_single_file(source_path *char, out_path *char, kind int,
     let checked check.CheckedModule
     let checked_status int = llvm_check_single_file(source_path, 1, &checked)
     if (checked_status != 0) { return checked_status }
+    let effective_opt int = proj.cfg().opt_level
+    if (effective_opt != 0
+        && check.checked_module_function_count(&checked) > SINGLE_FILE_MEMORY_FUNCTIONS) {
+        let envbuf [8]u8
+        if (mb_env_to_buf("YH_SINGLE_FILE_O2", &envbuf[0], 8) <= 0) {
+            effective_opt = 0
+        }
+    }
     // 链接形态先把对象写到 <out>.yh-tmp.o，避免与最终可执行文件同名。
     let object [620]u8
     let on int = 0
@@ -308,7 +321,7 @@ pub fn llvm_emit_single_file(source_path *char, out_path *char, kind int,
         tn = support.append_str(&temporary[0], tn, ".s")
         temporary[tn] = 0
         let asm int = llvm_emit_module_to(&checked, kind, support.arr_cstr(&temporary[0]),
-            text_path, 0.to_type(*char), &stats, proj.cfg().opt_level)
+            text_path, 0.to_type(*char), &stats, effective_opt)
         if (asm != 0) {
             // 首选目录不可写：换兜底目录重试一次（诊断随失败路径打印，成功静默）。
             rt_os.remove_path(support.arr_cstr(&temporary[0]))
@@ -329,7 +342,7 @@ pub fn llvm_emit_single_file(source_path *char, out_path *char, kind int,
             tn = support.append_str(&temporary[0], tn, ".s")
             temporary[tn] = 0
             asm = llvm_emit_module_to(&checked, kind, support.arr_cstr(&temporary[0]),
-                text_path, 0.to_type(*char), &stats, proj.cfg().opt_level)
+                text_path, 0.to_type(*char), &stats, effective_opt)
         }
         check.checked_module_release(&checked)
         if (asm != 0) {
@@ -356,7 +369,7 @@ pub fn llvm_emit_single_file(source_path *char, out_path *char, kind int,
         return 0
     }
     let emitted int = llvm_emit_module_to(&checked, kind, emit_path, text_path,
-        0.to_type(*char), &stats, proj.cfg().opt_level)
+        0.to_type(*char), &stats, effective_opt)
     check.checked_module_release(&checked)
     if (emitted != 0) {
         if (do_link != 0) { rt_os.remove_path(support.arr_cstr(&object[0])) }

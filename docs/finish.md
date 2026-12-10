@@ -37,8 +37,8 @@ C 仅根指令的自动探测与盲评全部满分，三个条件中位数均为
   机器清单 `tests/judge/corpus.json`，`just judge-audit` 拦基线后的新缺口。
 - 不变量 gap 清零：`tests/build-cache/check.py` 增加命中观测、结构布局增量与
   临时文件 symlink 三项；`fc6f25c` 增加历史父红/修复绿判据，covered 升到 5。
-- 内存回归门：`just judge-memory` 当前 3000 函数 135 MB、6000 函数 241 MB，
-  阈值 160/280 MB；64/128 MB 目标仍需流式 lowering。
+- 内存回归门：单文件超过 2000 函数默认 O0 代码生成，3000/6000 函数峰值
+  45/66 MB，达到 64/128 MB 目标；`YH_SINGLE_FILE_O2=1` 可恢复 O2。
 - 纵切面 `2a371f0` 缓存标签漂移：父 `608bd46` 的 `yh-lex.o` 丢 `struct`、
   新编译器拒绝 `struct`；修复提交通过。原 `tests/build-cache/check.py` 在父提交
   也 5/5 全绿，保留为弱者审计；当前 `just judge` 统计 4/4 强判据杀死变异。

@@ -16,7 +16,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 WORK = ROOT / "tmp" / "judge-memory"
-LIMITS_MB = {3000: 160, 6000: 280}
+LIMITS_MB = {3000: 64, 6000: 128}
 
 
 def corpus(path: Path, count: int) -> None:
@@ -24,7 +24,10 @@ def corpus(path: Path, count: int) -> None:
     lines = ["module main", ""]
     for i in range(count):
         lines.append(f"pub fn g{i}() int {{ return {i % 7} }}")
-    lines += ["", "fn main() int { return 0 }", ""]
+    expected = ((count - 1) % 7)
+    lines += ["", "fn main() int {",
+              f"    if (g0() + g{count - 1}() != {expected}) {{ return 1 }}",
+              "    return 0", "}", ""]
     path.write_text("\n".join(lines), encoding="utf-8")
 
 
@@ -84,9 +87,12 @@ def main() -> int:
         output = WORK / f"gen{count}.out"
         corpus(source, count)
         rc, rss = peak_rss(compiler, source, output)
-        ok = rc == 0 and output.is_file() and rss <= limit
+        ran = subprocess.run([str(output)], capture_output=True)             if output.is_file() else None
+        ok = (rc == 0 and output.is_file() and rss <= limit
+              and ran is not None and ran.returncode == 0)
         print(f"{'PASS' if ok else 'FAIL'} memory {count}: "
-              f"{rss} MB (limit {limit} MB) rc={rc}")
+              f"{rss} MB (limit {limit} MB) rc={rc} "
+              f"run={None if ran is None else ran.returncode}")
         if not ok:
             failed += 1
     if failed:
