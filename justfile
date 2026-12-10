@@ -492,11 +492,17 @@ judge-deletion:
 judge-perf:
     {{ py }} "{{ root }}/tools/judge-perf.py" --workload all --rounds 3
 
+# judge-memory：3000/6000 函数峰值 RSS 回归门。
+judge-memory:
+    {{ py }} "{{ root }}/tests/judge/memory.py" --compiler "{{ root }}/yh"
+
+
 # verify：判据闭环 + 三层回归 + 性能 A/B。
 verify: judge-audit judge-invariants judge-model judge
     @just -d "{{ root }}" test
     @just -d "{{ root }}" judge-perf
-    @echo "verify: 判据闭环、回归与性能 A/B 全绿"
+    @just -d "{{ root }}" judge-memory
+    @echo "verify: 判据闭环、回归、性能 A/B 与内存门全绿"
 
 # verify-full：verify + 自举两代固定点。
 verify-full: verify
