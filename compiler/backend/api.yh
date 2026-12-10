@@ -1,4 +1,5 @@
 module backend
+import libs.rt_abi
 
 import errors
 import support
@@ -42,11 +43,11 @@ pub const LLVM_LLD_DIAG int = 4096
 fn llvm_apple_runtime_write_support(unit *ir.IRModule, out *LLVMOutput,
     emit_malloc int, emit_free int, emit_printf int) void {
     if (emit_malloc != 0 || emit_free != 0) {
-        if (llvm_runtime_named(unit, "mmap") == 0) {
-            llvm_text(out, "declare ptr @mmap(ptr, i64, i32, i32, i32, i64)\n")
+        if (llvm_runtime_named(unit, "malloc") == 0) {
+            llvm_text(out, "declare ptr @malloc(i64)\n")
         }
-        if (llvm_runtime_named(unit, "munmap") == 0) {
-            llvm_text(out, "declare i32 @munmap(ptr, i64)\n")
+        if (llvm_runtime_named(unit, "free") == 0) {
+            llvm_text(out, "declare void @free(ptr)\n")
         }
     }
     if (emit_printf != 0 && llvm_runtime_named(unit, "write") == 0) {
@@ -157,8 +158,8 @@ pub fn llvm_lld_link_driver(output *char, objects **char, object_count int,
 // llvm_output_release：释放输出独占的两个缓冲并归零，允许空指针及重复释放。
 pub fn llvm_output_release(out *LLVMOutput) void {
     if (out == 0) { return }
-    if (out.text != 0) { free(out.text) }
-    if (out.maps != 0) { free(out.maps) }
+    if (out.text != 0) { rt_abi.release(out.text) }
+    if (out.maps != 0) { rt_abi.release(out.maps) }
     let empty LLVMOutput
     out[0] = empty
 }
@@ -198,14 +199,14 @@ pub fn llvm_emit_module(unit *ir.IRModule, target *support.TargetInfo, out *LLVM
     llvm_text(&temporary, "\ntarget triple = "); llvm_string(&temporary, target.triple)
     llvm_text(&temporary, "\n\n"); llvm_map_end(&temporary, header)
     let live_size int = unit.symbol_count > 0 ? unit.symbol_count : 1
-    let live *u8 = malloc(live_size.to_type(u64)).to_type(*u8)
+    let live *u8 = rt_abi.alloc(live_size.to_type(u64)).to_type(*u8)
     if (live == 0) {
         llvm_output_release(&temporary)
         return errors.fail("LLVM 全局可达性缓冲分配失败")
     }
     llvm_mark_global_usage(unit, live)
     llvm_globals(unit, &temporary, live)
-    free(live.to_type(*void))
+    rt_abi.release(live.to_type(*void))
     // MSVC ABI：x86 后端在 COFF 对象里引用 _fltused（CRT 的浮点使用标记）。
     // 零 CRT 下没有 CRT 定义它，lld-link 会报 undefined symbol: _fltused；
     // 自举时静态 CRT 也提供它。这里发 linkonce_odr + comdat：多模块只保留一份，

@@ -1,4 +1,6 @@
 module table
+import libs.rt_abi
+import libs.rt
 
 import types
 import support
@@ -29,6 +31,9 @@ pub struct CSym {
     def_line int       // 声明点行号（模块模式重复声明诊断用）
     def_col int        // 声明点列号
     ast_binding_row int // check AST 中对应的函数内绑定行；普通构建或全局为 -1
+    vararg_pos int     // 类型化变参在源参数表里的下标；无变参为 -1
+    link_off int       // @[extern "name"] 链接名池偏移；-1 = 用源名
+    link_len int
 }
 // ModelStore：前端语义表的全部存储。
 // 生命周期 = 一个编译任务（support.session_reset 时整体清零，释放旧缓冲）。
@@ -73,8 +78,9 @@ pub struct ModelStore {
     syms *CSym
     sym_n int
     sym_cap int
-    scope_start *int // 每层作用域进入时的符号表下标（64 层）
+    scope_start *int // 每层作用域进入时的符号表下标；容量随嵌套增长
     scope_n int
+    scope_cap int
     tables *void     // 字符串/枚举定长表（tables.yh 私有类型，惰性分配）
     static_data *void // 静态数据对象目录（本文件私有类型，惰性分配）
     session *errors.SessionRoot // 显式 Session 根
@@ -88,21 +94,28 @@ fn iv_grow(vec **int, n int, cap *int) int {
     if (n < *cap) { return 0 }
     let ncap int = *cap * 2
     if (ncap == 0) { ncap = 64 }
-    let nd *int = malloc((ncap * sizeof(int)).to_type(u64)).to_type(*int)
+    let nd *int = rt_abi.alloc((ncap * sizeof(int)).to_type(u64)).to_type(*int)
     if (nd == 0) { return errors.fail("内存分配失败") }
-    if (n > 0) { memcpy(nd, *vec, (n * sizeof(int)).to_type(u64)) }
-    free(*vec)
+    if (n > 0) { rt.copy(nd, *vec, (n * sizeof(int)).to_type(u64)) }
+    rt_abi.release(*vec)
     *vec = nd
     *cap = ncap
     return 0
 }
 
-// scope_push：开一层词法作用域（记录当前符号表长度）；scope_pop 收尾时把
-// 作用域内登记的符号整体丢弃。两者是纯表操作，因此与 support.res_reset 同层，
-// parse 侧开合作用域不必反向依赖 check。
+// scope_push：开一层作用域并记录符号表长度；容量随块嵌套增长，
+// 固定 64 层会被 512 层块上限写穿。scope_pop 收尾时整体丢弃。
 pub fn scope_push() int {
-    ms().scope_start[ms().scope_n] = ms().sym_n
-    ms().scope_n += 1
+    if (ms().scope_n >= ms().scope_cap) {
+        let ncap int = ms().scope_cap * 2
+        if (ncap == 0) { ncap = 64 }
+        let next *int = rt_abi.alloc((ncap * sizeof(int)).to_type(u64)).to_type(*int)
+        if (next == 0) { return errors.fail("内存分配失败") }
+        if (ms().scope_n > 0) { rt.copy(next, ms().scope_start, (ms().scope_n * sizeof(int)).to_type(u64)) }
+        rt_abi.release(ms().scope_start)
+        ms().scope_start = next; ms().scope_cap = ncap
+    }
+    ms().scope_start[ms().scope_n] = ms().sym_n; ms().scope_n += 1
     return 0
 }
 
@@ -224,6 +237,7 @@ pub fn mstore_reset() void {
     ms().sym_cap = 0
     ms().scope_start = 0
     ms().scope_n = 0
+    ms().scope_cap = 0
 }
 
 // model_type_push：追加一行类型（必要时扩容类型表与归属表），返回新行号。
@@ -234,19 +248,19 @@ pub fn model_type_push(kind int, size int, align int, elem int, n int, sub int) 
     if (m.type_n == m.type_cap) {
         let ncap int = m.type_cap * 2
         if (ncap == 0) { ncap = 64 }
-        let nd *types.CType = malloc((ncap * sizeof(types.CType)).to_type(u64)).to_type(*types.CType)
+        let nd *types.CType = rt_abi.alloc((ncap * sizeof(types.CType)).to_type(u64)).to_type(*types.CType)
         if (nd == 0) { return errors.fail("内存分配失败") }
         if (m.type_n > 0) {
-            memcpy(nd, m.types, (m.type_n * sizeof(types.CType)).to_type(u64))
+            rt.copy(nd, m.types, (m.type_n * sizeof(types.CType)).to_type(u64))
         }
-        free(m.types)
+        rt_abi.release(m.types)
         m.types = nd
-        let nh *int = malloc((ncap * sizeof(int)).to_type(u64)).to_type(*int)
+        let nh *int = rt_abi.alloc((ncap * sizeof(int)).to_type(u64)).to_type(*int)
         if (nh == 0) { return errors.fail("内存分配失败") }
         if (m.home_cap > 0) {
-            memcpy(nh, m.home, (m.home_cap * sizeof(int)).to_type(u64))
+            rt.copy(nh, m.home, (m.home_cap * sizeof(int)).to_type(u64))
         }
-        if (m.home_cap > 0) { free(m.home) }
+        if (m.home_cap > 0) { rt_abi.release(m.home) }
         m.home = nh
         let hi int = m.home_cap
         for hi < ncap {
@@ -711,7 +725,7 @@ pub fn static_data_add(sym_id int, label int, type_id int, elem_type int,
     object.sym_id = sym_id; object.label = label; object.type_id = type_id
     object.elem_type = elem_type; object.count = count; object.size = size; object.align = align
     if (size > 0) {
-        object.data = malloc(size.to_type(u64)).to_type(*u8)
+        object.data = rt_abi.alloc(size.to_type(u64)).to_type(*u8)
         if (object.data == 0) { return errors.fail("静态数据字节分配失败") }
         i = 0
         for i < size { object.data[i] = 0; i += 1 }
@@ -721,13 +735,13 @@ pub fn static_data_add(sym_id int, label int, type_id int, elem_type int,
         if (capacity > STATIC_DATA_LIMIT / sizeof(StaticDataObject)) {
             static_data_drop(&object); return errors.fail("静态数据目录过大")
         }
-        let next *StaticDataObject = malloc((capacity * sizeof(StaticDataObject)).to_type(u64)) .
+        let next *StaticDataObject = rt_abi.alloc((capacity * sizeof(StaticDataObject)).to_type(u64)) .
             to_type(*StaticDataObject)
         if (next == 0) { static_data_drop(&object); return errors.fail("静态数据目录分配失败") }
         if (static_state().n > 0) {
-            memcpy(next, static_state().objects, (static_state().n * sizeof(StaticDataObject)).to_type(u64))
+            rt.copy(next, static_state().objects, (static_state().n * sizeof(StaticDataObject)).to_type(u64))
         }
-        free(static_state().objects.to_type(*void)); static_state().objects = next; static_state().cap = capacity
+        rt_abi.release(static_state().objects.to_type(*void)); static_state().objects = next; static_state().cap = capacity
     }
     if (row < 0) { row = static_state().n; static_state().n += 1 }
     else { static_data_drop(&static_state().objects[row]) }
@@ -782,16 +796,16 @@ pub fn static_data_reloc(row int, offset int, target_sym int, target_label int, 
     if (object.reloc_n >= STATIC_DATA_LIMIT / sizeof(StaticDataReloc)) {
         return errors.fail("静态数据重定位过多")
     }
-    let next *StaticDataReloc = malloc(((object.reloc_n + 1) * sizeof(StaticDataReloc)).to_type(u64)) .
+    let next *StaticDataReloc = rt_abi.alloc(((object.reloc_n + 1) * sizeof(StaticDataReloc)).to_type(u64)) .
         to_type(*StaticDataReloc)
     if (next == 0) { return errors.fail("静态数据重定位分配失败") }
     if (object.reloc_n > 0) {
-        memcpy(next, object.relocs, (object.reloc_n * sizeof(StaticDataReloc)).to_type(u64))
+        rt.copy(next, object.relocs, (object.reloc_n * sizeof(StaticDataReloc)).to_type(u64))
     }
     next[object.reloc_n].offset = offset; next[object.reloc_n].width = 8
     next[object.reloc_n].target_sym = target_sym; next[object.reloc_n].target_label = target_label
     next[object.reloc_n].addend = addend
-    free(object.relocs.to_type(*void)); object.relocs = next; object.reloc_n += 1
+    rt_abi.release(object.relocs.to_type(*void)); object.relocs = next; object.reloc_n += 1
     return 0
 }
 
@@ -810,7 +824,7 @@ pub fn static_data_at(row int, out *StaticDataObject) int {
 pub fn static_data_reset() void {
     let i int = 0
     for i < static_state().n { static_data_drop(&static_state().objects[i]); i += 1 }
-    free(static_state().objects.to_type(*void)); static_state().objects = 0; static_state().n = 0; static_state().cap = 0
+    rt_abi.release(static_state().objects.to_type(*void)); static_state().objects = 0; static_state().n = 0; static_state().cap = 0
 }
 
 // static_data_rows_slot：静态数据目录首址的槽（CT 镜像用，不复制）。
@@ -843,8 +857,8 @@ const STATIC_DATA_LIMIT int = 67108864
 
 // static_data_drop：释放一行独占缓冲；行自身由目录表拥有，调用者负责清零或覆盖。
 fn static_data_drop(object *StaticDataObject) void {
-    free(object.data.to_type(*void))
-    free(object.relocs.to_type(*void))
+    rt_abi.release(object.data.to_type(*void))
+    rt_abi.release(object.relocs.to_type(*void))
 }
 
 // ============================================================================

@@ -1,4 +1,5 @@
 module lower
+import libs.rt_abi
 import check
 import types
 import support
@@ -12,40 +13,39 @@ import ir
 // 临时表与 ABI 事实都来自 CheckedStorage 和既有 AstIRBuilder。
 
 // checked_lower_call_args：按源码顺序降低实参；递归沿 child0 保持左到右求值。
+// vpos 是类型化变参在源参数表里的下标，source_count 是源码实参总数。
+// 实参先按源码顺序暂存到 values，物理顺序由 checked_lower_arrange_varargs 重排。
 fn checked_lower_call_args(l *CheckedLower, flow *CheckedFlow, link int, sig int,
-    values *ir.IRCallArg, next *int) int {
+    values *ir.IRCallArg, next *int, vpos int, source_count int) int {
     if (link < 0) { return 0 }
     if (link >= l.store.expression_n) { return -1 }
     let item ast.AstExpr = l.store.expressions[link]
     if (item.kind != ast.AST_EXPR_ARG_LIST) { return -1 }
-    let previous int = checked_lower_call_args(l, flow, item.child0, sig, values, next)
+    let previous int = checked_lower_call_args(l, flow, item.child0, sig, values,
+        next, vpos, source_count)
     if (previous != 0) { return previous }
     if (item.child1 < 0 || item.child1 >= l.store.expression_n) { return -1 }
     let fixed_count int = l.store.sig_np[sig]
+    let vararg int = l.store.sig_vararg[sig]
     let result_shift int = checked_lower_is_aggregate(l.store, l.store.sig_ret[sig])
-    if (next[0] >= fixed_count) {
-        if (l.store.sig_vararg[sig] == 1) {
-            let value int = checked_lower_expr_inner(l, flow, item.child1)
-            if (value == -2) { return -2 }
-            if (value < 0) { return -1 }
-            let kind int = l.builder.types[l.builder.insts[value].result_type].kind
-            if (ir.ir_scalar_type(kind) == 0
-                && (kind < ir.IR_TY_PTR || kind > ir.IR_TY_PTR_LAST)
-                && kind != ir.IR_TY_FN_PTR) { return -2 }
-            let promoted int = value
-            if (kind == ir.IR_TY_BOOL || kind == ir.IR_TY_I8 || kind == ir.IR_TY_U8
-                || kind == ir.IR_TY_I16 || kind == ir.IR_TY_U16) {
-                promoted = checked_lower_adjust(l, value, ir.IR_TY_I32)
-            } else if (kind == ir.IR_TY_F32) {
-                promoted = checked_lower_adjust(l, value, ir.IR_TY_F64)
-            }
-            if (promoted < 0) { return -2 }
-            values[next[0] + result_shift].value = promoted
-            values[next[0] + result_shift].type_id = l.builder.insts[promoted].result_type
-            next[0] += 1
-            return 0
+    let i int = next[0]
+    let extra int = source_count - fixed_count
+    let source_type int = -1
+    let middle int = 0
+    if (vararg == 2) {
+        let after_start int = vpos + extra
+        if (i < vpos) {
+            source_type = l.store.sig_params[l.store.sig_first[sig] + i]
+        } else if (i >= after_start) {
+            source_type = l.store.sig_params[l.store.sig_first[sig] + vpos
+                + (i - after_start)]
+        } else {
+            middle = 1
         }
-        if (l.store.sig_vararg[sig] != 2 || l.store.sig_abi[sig] != support.ABI_YH) { return -1 }
+    } else if (i < fixed_count) {
+        source_type = l.store.sig_params[l.store.sig_first[sig] + i]
+    }
+    if (middle != 0) {
         let slice_type int = l.store.sig_params[l.store.sig_first[sig] + fixed_count]
         if (slice_type < 0 || slice_type >= l.store.type_n
             || l.store.types[slice_type].kind != types.TY_SLICE) { return -1 }
@@ -59,7 +59,7 @@ fn checked_lower_call_args(l *CheckedLower, flow *CheckedFlow, link int, sig int
             if (value < 0) { return -1 }
             let copied int = checked_lower_aggregate_store(l, flow, value, elem_type, item.child1)
             if (copied != 0) { return copied }
-            values[next[0] + result_shift].type_id = ir.IR_TY_PTR
+            values[i + result_shift].type_id = ir.IR_TY_PTR
         } else {
             if (value_kind < 0) { return -2 }
             value = checked_lower_expr_inner(l, flow, item.child1)
@@ -67,21 +67,42 @@ fn checked_lower_call_args(l *CheckedLower, flow *CheckedFlow, link int, sig int
             if (value < 0) { return -1 }
             value = checked_lower_adjust(l, value, value_kind)
             if (value < 0) { return -2 }
-            values[next[0] + result_shift].type_id = value_kind
+            values[i + result_shift].type_id = value_kind
         }
-        values[next[0] + result_shift].value = value
+        values[i + result_shift].value = value
         next[0] += 1
         return 0
     }
-    let source_type int = l.store.sig_params[l.store.sig_first[sig] + next[0]]
+    if (source_type < 0) {
+        // 裸 C 变参位置：整数/指针按 C 提升进寄存器
+        let value int = checked_lower_expr_inner(l, flow, item.child1)
+        if (value == -2) { return -2 }
+        if (value < 0) { return -1 }
+        let kind int = l.builder.types[l.builder.insts[value].result_type].kind
+        if (ir.ir_scalar_type(kind) == 0
+            && (kind < ir.IR_TY_PTR || kind > ir.IR_TY_PTR_LAST)
+            && kind != ir.IR_TY_FN_PTR) { return -2 }
+        let promoted int = value
+        if (kind == ir.IR_TY_BOOL || kind == ir.IR_TY_I8 || kind == ir.IR_TY_U8
+            || kind == ir.IR_TY_I16 || kind == ir.IR_TY_U16) {
+            promoted = checked_lower_adjust(l, value, ir.IR_TY_I32)
+        } else if (kind == ir.IR_TY_F32) {
+            promoted = checked_lower_adjust(l, value, ir.IR_TY_F64)
+        }
+        if (promoted < 0) { return -2 }
+        values[i + result_shift].value = promoted
+        values[i + result_shift].type_id = l.builder.insts[promoted].result_type
+        next[0] += 1
+        return 0
+    }
     if (checked_lower_is_aggregate(l.store, source_type) != 0) {
         let ty types.CType = l.store.types[source_type]
         let copy int = ast_ir_b_add_alloca(&l.builder, ty.size, ty.align)
         if (copy < 0) { return -1 }
         let copied int = checked_lower_aggregate_store(l, flow, copy, source_type, item.child1)
         if (copied != 0) { return copied }
-        values[next[0] + result_shift].value = copy
-        values[next[0] + result_shift].type_id = ir.IR_TY_PTR
+        values[i + result_shift].value = copy
+        values[i + result_shift].type_id = ir.IR_TY_PTR
     } else {
         let arg ast.AstExpr = l.store.expressions[item.child1]
         let value int = -1
@@ -104,8 +125,8 @@ fn checked_lower_call_args(l *CheckedLower, flow *CheckedFlow, link int, sig int
             adjusted = checked_lower_adjust(l, value, want)
         }
         if (adjusted < 0) { return -1 }
-        values[next[0] + result_shift].value = adjusted
-        values[next[0] + result_shift].type_id = want
+        values[i + result_shift].value = adjusted
+        values[i + result_shift].type_id = want
     }
     next[0] += 1
     return 0
@@ -124,10 +145,12 @@ fn checked_lower_call_arg_count(l *CheckedLower, link int) int {
     return count
 }
 
-// checked_lower_pack_call_varargs：将类型化变参尾项按源码顺序打包为一个 YH 切片参数。
-fn checked_lower_pack_call_varargs(l *CheckedLower, values *ir.IRCallArg,
-    fixed_count int, tail_count int, result_shift int, slice_type int) int {
+// checked_lower_pack_call_varargs：把源暂存区 [start, start+tail_count) 打包为
+// 一个 YH 切片，写入 dest[dest_index]。元素已由调用方适配到元素 IR 类型。
+fn checked_lower_pack_call_varargs(l *CheckedLower, sources *ir.IRCallArg,
+    start int, dest *ir.IRCallArg, dest_index int, tail_count int, slice_type int) int {
     if (slice_type < 0 || slice_type >= l.store.type_n || tail_count < 0
+        || start < 0 || dest_index < 0
         || l.store.types[slice_type].kind != types.TY_SLICE) { return -2 }
     let b *AstIRBuilder = &l.builder
     let slice types.CType = l.store.types[slice_type]
@@ -145,13 +168,13 @@ fn checked_lower_pack_call_varargs(l *CheckedLower, values *ir.IRCallArg,
     if (pointer_kind < 0) { return -2 }
     let i int = 0
     for i < tail_count {
-        let source ir.IRCallArg = values[fixed_count + result_shift + i]
-        let dest int = ast_ir_b_add_gep_const(b, backing, i * elem.size, pointer_kind)
-        if (dest < 0) { return -1 }
+        let source ir.IRCallArg = sources[start + i]
+        let slot int = ast_ir_b_add_gep_const(b, backing, i * elem.size, pointer_kind)
+        if (slot < 0) { return -1 }
         if (checked_lower_is_aggregate(l.store, elem_type) != 0) {
-            if (ast_ir_b_add_memcpy(b, dest, source.value, elem.size) < 0) { return -1 }
+            if (ast_ir_b_add_memcpy(b, slot, source.value, elem.size) < 0) { return -1 }
         } else {
-            if (source.type_id != elem_kind || ast_ir_b_add_store(b, dest, source.value) < 0) { return -1 }
+            if (source.type_id != elem_kind || ast_ir_b_add_store(b, slot, source.value) < 0) { return -1 }
         }
         i += 1
     }
@@ -166,8 +189,30 @@ fn checked_lower_pack_call_varargs(l *CheckedLower, values *ir.IRCallArg,
     if (length_ptr < 0 || pointer_ptr < 0 || length < 0 || data < 0
         || ast_ir_b_add_store(b, length_ptr, length) < 0
         || ast_ir_b_add_store(b, pointer_ptr, data) < 0) { return -1 }
-    values[fixed_count + result_shift].value = descriptor
-    values[fixed_count + result_shift].type_id = ir.IR_TY_PTR
+    dest[dest_index].value = descriptor
+    dest[dest_index].type_id = ir.IR_TY_PTR
+    return 0
+}
+
+// checked_lower_arrange_varargs：把源顺序暂存区重排成物理参数表
+// [变参前固定..., 变参后固定..., 切片]。
+fn checked_lower_arrange_varargs(l *CheckedLower, sources *ir.IRCallArg,
+    physical *ir.IRCallArg, shift int, vpos int, extra int, fixed_count int,
+    slice_type int) int {
+    if (shift != 0) { physical[0] = sources[0] }
+    let i int = 0
+    for i < vpos {
+        physical[i + shift] = sources[i + shift]
+        i += 1
+    }
+    let packed int = checked_lower_pack_call_varargs(l, sources, vpos + shift,
+        physical, fixed_count + shift, extra, slice_type)
+    if (packed != 0) { return packed }
+    let j int = 0
+    for j < fixed_count - vpos {
+        physical[vpos + j + shift] = sources[vpos + extra + j + shift]
+        j += 1
+    }
     return 0
 }
 
@@ -230,7 +275,7 @@ fn checked_lower_call(l *CheckedLower, flow *CheckedFlow, expr_id int) int {
     let values *ir.IRCallArg = &inline_values[0]
     let heap_values int = 0
     if (storage_count > 8) {
-        values = malloc((storage_count * sizeof(ir.IRCallArg)).to_type(u64)).to_type(*ir.IRCallArg)
+        values = rt_abi.alloc((storage_count * sizeof(ir.IRCallArg)).to_type(u64)).to_type(*ir.IRCallArg)
         if (values == 0) { return -1 }
         heap_values = 1
     }
@@ -239,49 +284,73 @@ fn checked_lower_call(l *CheckedLower, flow *CheckedFlow, expr_id int) int {
         let layout types.CType = l.store.types[l.store.sig_ret[sig]]
         aggregate_buffer = ast_ir_b_add_alloca(b, layout.size, layout.align)
         if (aggregate_buffer < 0) {
-            if (heap_values != 0) { free(values.to_type(*void)) }
+            if (heap_values != 0) { rt_abi.release(values.to_type(*void)) }
             return -1
         }
         values[0].value = aggregate_buffer
         values[0].type_id = ir.IR_TY_PTR
     }
+    let vpos int = -1
+    if (packed_tail != 0) {
+        if (direct == 0 || base.sym_id < 0 || base.sym_id >= l.store.symbol_n) { return -2 }
+        vpos = l.store.symbols[base.sym_id].vararg_pos
+        if (vpos < 0 || vpos > count) { return -2 }
+    }
     let next int = 0
-    let status int = checked_lower_call_args(l, flow, node.child1, sig, values, &next)
+    let status int = checked_lower_call_args(l, flow, node.child1, sig, values,
+        &next, vpos, source_arg_count)
     if (status != 0 || next != source_arg_count) {
-        if (heap_values != 0) { free(values.to_type(*void)) }
+        if (heap_values != 0) { rt_abi.release(values.to_type(*void)) }
         return status == -2 ? -2 : -1
     }
+    let physical *ir.IRCallArg = values
+    let heap_physical int = 0
     if (packed_tail != 0) {
         let slice_type int = l.store.sig_params[l.store.sig_first[sig] + count]
-        let packed int = checked_lower_pack_call_varargs(l, values, count,
-            source_arg_count - count, aggregate_result, slice_type)
-        if (packed != 0) {
-            if (heap_values != 0) { free(values.to_type(*void)) }
-            return packed
+        physical = rt_abi.alloc((physical_count * sizeof(ir.IRCallArg)).to_type(u64)).to_type(*ir.IRCallArg)
+        if (physical == 0) {
+            if (heap_values != 0) { rt_abi.release(values.to_type(*void)) }
+            return -1
+        }
+        heap_physical = 1
+        let arranged int = checked_lower_arrange_varargs(l, values, physical,
+            aggregate_result, vpos, source_arg_count - count, count, slice_type)
+        if (arranged != 0) {
+            if (heap_values != 0) { rt_abi.release(values.to_type(*void)) }
+            rt_abi.release(physical.to_type(*void))
+            return arranged
         }
     }
     let call_id int = -1
     if (direct != 0) {
+        let link_off int = -1
+        let link_len int = 0
+        if (base.sym_id >= 0 && base.sym_id < l.store.symbol_n) {
+            link_off = l.store.symbols[base.sym_id].link_off
+            link_len = l.store.symbols[base.sym_id].link_len
+        }
         let name *char = checked_lower_name(l, base.sym_name_off, base.sym_name_len,
-            base.sym_flags, base.sym_type_id)
+            link_off, link_len, base.sym_flags, base.sym_type_id)
         if (name == 0) {
-            if (heap_values != 0) { free(values.to_type(*void)) }
+            if (heap_values != 0) { rt_abi.release(values.to_type(*void)) }
             return -1
         }
         let callee int = checked_lower_symbol(l, name, base.sym_type_id, result, sig,
             base.sym_flags, base.file_id, base.first)
-        free(name.to_type(*void))
+        rt_abi.release(name.to_type(*void))
         if (callee < 0) {
-            if (heap_values != 0) { free(values.to_type(*void)) }
+            if (heap_values != 0) { rt_abi.release(values.to_type(*void)) }
             return callee
         }
         call_id = checked_lower_call_append(l, flow, base.sym_name_off,
-            base.sym_name_len, base.sym_flags, sig, values, physical_count)
+            base.sym_name_len, link_off, link_len, base.sym_flags, sig,
+            physical, physical_count)
     } else {
         call_id = checked_lower_call_append_indirect(l, callee_value,
-            indirect_signature, sig, values, physical_count)
+            indirect_signature, sig, physical, physical_count)
     }
-    if (heap_values != 0) { free(values.to_type(*void)) }
+    if (heap_values != 0) { rt_abi.release(values.to_type(*void)) }
+    if (heap_physical != 0) { rt_abi.release(physical.to_type(*void)) }
     if (call_id < 0) { return -1 }
     if (no_return != 0) {
         let call_inst int = ast_ir_b_add_call(b, call_id, -1)
@@ -308,7 +377,8 @@ fn checked_lower_call(l *CheckedLower, flow *CheckedFlow, expr_id int) int {
 }
 
 // checked_lower_call_append：追加独立调用记录与逻辑符号字节，不使用旧汇编前缀。
-fn checked_lower_call_append(l *CheckedLower, flow *CheckedFlow, off int, length int, flags int,
+fn checked_lower_call_append(l *CheckedLower, flow *CheckedFlow, off int, length int,
+    link_off int, link_len int, flags int,
     sig int, values *ir.IRCallArg, count int) int {
     let b *AstIRBuilder = &l.builder
     let suffix int = l.store.suffix_len
@@ -318,8 +388,10 @@ fn checked_lower_call_append(l *CheckedLower, flow *CheckedFlow, off int, length
         || entry_main != 0) { suffix = 0 }
     let runtime_name_len int = 0
     let runtime_name *char = checked_lower_runtime_name(flags, &runtime_name_len)
-    let name_len int = runtime_name != 0 ? runtime_name_len : length
-    let versioned int = l.store.sig_abi[sig] == support.ABI_YH &&
+    let linked int = (link_off >= 0 && link_len > 0).to_type(int)
+    let name_len int = linked != 0 ? link_len : runtime_name != 0 ? runtime_name_len : length
+    let name_off int = linked != 0 ? link_off : off
+    let versioned int = linked == 0 && l.store.sig_abi[sig] == support.ABI_YH &&
         ((flags & table.F_EXTERN) == 0 || (flags & table.F_MODULE_IMPORT) != 0) &&
         (flags & (table.F_CABI | table.F_INTRINSIC | table.F_LINUX_SYSCALL)) == 0 &&
         entry_main == 0 ? 1 : 0
@@ -340,8 +412,8 @@ fn checked_lower_call_append(l *CheckedLower, flow *CheckedFlow, off int, length
     b.calls.calls[id].signature_type = -1
     let i int = 0
     for i < name_len {
-        b.calls.symbols[b.calls.symbol_size] = runtime_name != 0 ?
-            runtime_name[i].to_type(u8) : l.store.names[off + i]
+        b.calls.symbols[b.calls.symbol_size] = linked == 0 && runtime_name != 0 ?
+            runtime_name[i].to_type(u8) : l.store.names[name_off + i]
         b.calls.symbol_size += 1
         i += 1
     }

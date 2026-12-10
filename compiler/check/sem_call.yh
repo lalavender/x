@@ -99,9 +99,19 @@ fn sem_call(callee *support.Res, r *support.Res) int {
         && (table.ms().syms[callee.sym].flags & table.F_NORETURN) != 0) {
         noreturn = 1
     }
-    // vararg==2：类型化变参（末尾打包为切片）；==1：裸 C 变参（仅 prelude）
-    // 多行跨度：从本层调用的 '(' 到 ')'（`c_call_lparen` 由 parse 在调用点记录）。
+    // vararg == 1：裸 C 变参（仅 prelude）；vararg == 2：类型化变参。
+    // 类型化变参的源位置记在被调符号的 vararg_pos；物理签名仍是固定参数 + 末尾切片。
     let lparen int = support.fc_at(psession()).c_call_lparen[support.fc_at(psession()).c_call_depth]
+    let vpos int = -1
+    if (vararg == 2) {
+        if (direct == 0 || callee.sym < 0) {
+            return token.err_tok("变参函数不能通过函数指针调用")
+        }
+        vpos = table.ms().syms[callee.sym].vararg_pos
+        if (vpos < 0 || vpos > np) {
+            return token.err_tok("内部错误：变参位置无效")
+        }
+    }
     if (vararg == 2) {
         if (na < np) {
             return token.err_call_span(lparen, token.ctx().pos + 1,
@@ -116,7 +126,17 @@ fn sem_call(callee *support.Res, r *support.Res) int {
     let i int = 0
     for i < na {
         let want int = 0
-        if (i < np) {
+        if (vararg == 2) {
+            let extra int = na - np
+            let after_start int = vpos + extra
+            if (i < vpos) {
+                want = table.ms().sig_params[first + i]
+            } else if (i >= after_start) {
+                want = table.ms().sig_params[first + vpos + (i - after_start)]
+            } else {
+                want = -1
+            }
+        } else if (i < np) {
             want = table.ms().sig_params[first + i]
         } else {
             want = -1
@@ -194,20 +214,23 @@ fn sem_call(callee *support.Res, r *support.Res) int {
     }
     // 类型化变参：尾部实参打包为切片参数（数据由 lowering 生成）。
     let na2 int = na
-    if (vararg == 2) {
-        let vslice int = table.ms().sig_params[first + np]
-        // 尾部已变成切片参数，后续分类不能沿用第一个浮点变参的类型。
-        support.fc_at(psession()).c_args[base + np].type_id = vslice
-        na2 = np + 1
-    }
+    if (vararg == 2) { na2 = np + 1 }
     // LL12：寄存器/栈实参与调用指令由 lowering 生成，这里保留浮点上限诊断。
     let regn int = na2
     if (support.tg_darwin() != 0 && vararg == 1 && na2 > np) { regn = np }
     let nfp int = 0
-    let k int = base
-    for k < base + regn {
-        if (table.ty_is_float(support.fc_at(psession()).c_args[k].type_id) != 0) { nfp += 1 }
-        k += 1
+    if (vararg == 2) {
+        let kp int = 0
+        for kp < np + 1 {
+            if (table.ty_is_float(table.ms().sig_params[first + kp]) != 0) { nfp += 1 }
+            kp += 1
+        }
+    } else {
+        let k int = base
+        for k < base + regn {
+            if (table.ty_is_float(support.fc_at(psession()).c_args[k].type_id) != 0) { nfp += 1 }
+            k += 1
+        }
     }
     if (nfp > support.TG_ARG_REGS) {
         return token.err_tok("过多的浮点参数暂不支持")

@@ -4,7 +4,6 @@
 import argparse
 import json
 import os
-import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -66,12 +65,16 @@ def main():
                 f"{opt} Darwin runtime 输出/退出码错误：{executed.returncode} {executed.stdout!r}")
         imports = run(f"imports-{opt[2:]}", ["nm", "-u", str(executable)], environment)
         require(imports.returncode == 0, f"{opt} 无法检查 Darwin runtime 导入：{imports.stderr}")
-        require(re.search(r"(?m)^_?(?:malloc|free|printf|strlen|memcpy|memmove|memset)$",
-                          imports.stdout) is None,
-                f"{opt} Darwin runtime 导入了 libc allocator/format/string helper")
-        for name in ("mmap", "munmap", "write"):
-            require(re.search(rf"(?m)^_?{name}$", imports.stdout) is not None,
-                    f"{opt} Darwin runtime 没有经 libSystem 使用 {name}")
+        names = {line.split()[-1].lstrip("_") for line in imports.stdout.splitlines()
+                 if line.split()}
+        helpers = sorted(names.intersection(
+            {"printf", "strlen", "memcpy", "memmove", "memset"}))
+        require(not helpers,
+                f"{opt} Darwin runtime 导入了 libc format/string helper：{helpers}")
+        allocator = ({"malloc", "free"}.issubset(names)
+                     or {"mmap", "munmap"}.issubset(names))
+        require(allocator and "write" in names,
+                f"{opt} Darwin runtime 分配器/写入边界错误：{sorted(names)}")
 
     # 用标准 runtimebytes 项目覆盖 UTF-8 字节长度、函数值、零长度复制与格式化。
     project = WORK / "runtimebytes-project"
@@ -96,10 +99,12 @@ def main():
         names = {line.split()[-1].lstrip("_") for line in imports.stdout.splitlines()
                  if line.split()}
         forbidden = sorted(names.intersection(
-            {"malloc", "free", "printf", "strlen", "memcpy", "memmove", "memset"}))
-        require(not forbidden and {"mmap", "munmap", "write"}.issubset(names),
+            {"printf", "strlen", "memcpy", "memmove", "memset"}))
+        allocator = ({"malloc", "free"}.issubset(names)
+                     or {"mmap", "munmap"}.issubset(names))
+        require(not forbidden and allocator and "write" in names,
                 f"{opt} runtimebytes Darwin 导入边界错误："
-                f"forbidden={forbidden}, imports={sorted(names)}")
+                f"forbidden={forbidden}, allocator={allocator}, imports={sorted(names)}")
 
     # libsbase 经 yh 标准库覆盖 time、内存与 Darwin 文件/目录 OS API。
     libsbase = WORK / "libsbase-project"

@@ -29,7 +29,7 @@ pub struct CHandle {
 
 | 属性 | 适用声明 | 含义 |
 | --- | --- | --- |
-| `extern` | fn / struct / union / enum | 函数选择 C ABI；无体函数引用 C 符号，有体函数以 C ABI 定义；数据类型共享 C 布局或是不透明类型 |
+| `extern` | fn / struct / union / enum | 函数选择 C ABI；无体函数引用 C 符号，有体函数以 C ABI 定义；`extern "name"` 可指定链接名；数据类型共享 C 布局或是不透明类型 |
 | `inline` | fn | 内联提示；未满足内联条件时保留普通调用 |
 | `noreturn` | fn | 声明函数正常执行不会返回；语义和后端须落实终止控制流 |
 
@@ -53,6 +53,18 @@ pub fn yh_add(a int, b int) int {
 无体声明必须有 `extern`，以分号结束；普通 yh 函数仍须有函数体。带体的
 `extern` 函数生成 C 可见的裸符号；`pub` 继续独立控制 yh 模块可见性。当前
 实现用单独的 C ABI 符号标记与模块接口元数据区分 C 符号和 yh 模块导入。
+
+### 显式链接名
+
+```yh
+@[extern "getenv"]
+fn yh_getenv(name *char) *char;
+```
+
+`extern` 后跟一个字符串字面量时，它成为链接名。yh 侧名字与 C 符号解耦，
+用于 prelude 已占用同名、而模块仍需要声明 C 入口的场景。链接名原样发射，
+不加模块后缀或版本后缀。只支持字母、数字、下划线、点与 `$`，不允许转义与引号；非 `@[extern]`
+声明带链接名报错。接口文件按 `@[extern "name"]` 重放。
 
 固定参数 C ABI 已支持定宽整数、bool、f32/f64、指针、C 函数指针和非空
 extern struct/union 的参数与返回值。编译器共享分类器自动完成入口、调用及

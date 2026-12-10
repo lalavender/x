@@ -1,4 +1,7 @@
 module cache
+import libs.rt_os
+import libs.rt_abi
+import libs.rt
 
 import token
 import hash
@@ -113,7 +116,7 @@ pub fn key_mix_bytes(key *Key, data *u8, count int) int {
 // key_mix_text：混入 NUL 结尾文本（不含结尾零）；空指针返回 -1。
 pub fn key_mix_text(key *Key, text *char) int {
     if (key == 0 || text == 0) { return -1 }
-    return key_mix_bytes(key, text.to_type(*u8), strlen(text).to_type(int))
+    return key_mix_bytes(key, text.to_type(*u8), rt.length(text).to_type(int))
 }
 
 // key_init：写入统一 schema 前缀；0 = 成功。
@@ -229,7 +232,7 @@ pub fn key_finish_hex(key *Key, out *u8) int {
 // store_init：设置缓存根与开关；root 末尾斜杠会被去掉。0 = 成功。
 pub fn store_init(store *CacheStore, root *char, enabled int, max_size u64) int {
     if (store == 0 || root == 0) { return -1 }
-    let n int = strlen(root).to_type(int)
+    let n int = rt.length(root).to_type(int)
     if (n <= 0 || n + 1 > CACHE_ROOT_MAX) { return -1 }
     for n > 1 && root[n - 1] == '/' { n -= 1 }
     let i int = 0
@@ -381,7 +384,7 @@ pub fn store_put_bytes(store *CacheStore, data *u8, size int, out_id *u8,
     let name [128]u8
     let n int = 0
     n = support.append_str(&name[0], n, "put-")
-    n = support.append_int(&name[0], n, getpid())
+    n = support.append_int(&name[0], n, rt_os.process_id())
     n = support.append_byte(&name[0], n, '-')
     let hex [CACHE_ID_TEXT]u8
     hash.sha256_hex(&digest[0], &hex[0])
@@ -429,7 +432,7 @@ pub fn store_put_file(store *CacheStore, path *char, out_id *u8,
     let name [160]u8
     let n int = 0
     n = support.append_str(&name[0], n, "put-file-")
-    n = support.append_int(&name[0], n, getpid())
+    n = support.append_int(&name[0], n, rt_os.process_id())
     n = support.append_byte(&name[0], n, '-')
     let hex [CACHE_ID_TEXT]u8
     hash.sha256_hex(&digest[0], &hex[0])
@@ -448,46 +451,46 @@ pub fn store_put_file(store *CacheStore, path *char, out_id *u8,
     let fd_in int = open(path, 0)
     if (fd_in < 0) { store_unlock(lock_fd); return -1 }
     let fd_out int = cs_open_temp(support.arr_cstr(&tmp[0]))
-    if (fd_out < 0) { close(fd_in); store_unlock(lock_fd); return -1 }
-    let buffer *u8 = malloc(CACHE_IO_BUFFER.to_type(u64)).to_type(*u8)
+    if (fd_out < 0) { rt_os.close_fd(fd_in); store_unlock(lock_fd); return -1 }
+    let buffer *u8 = rt_abi.alloc(CACHE_IO_BUFFER.to_type(u64)).to_type(*u8)
     if (buffer == 0) {
-        close(fd_in)
-        close(fd_out)
-        unlink(support.arr_cstr(&tmp[0]))
+        rt_os.close_fd(fd_in)
+        rt_os.close_fd(fd_out)
+        rt_os.remove_path(support.arr_cstr(&tmp[0]))
         store_unlock(lock_fd)
         return -1
     }
     let total u64 = 0
     for 1 {
-        let got i64 = read(fd_in, buffer, CACHE_IO_BUFFER.to_type(u64))
+        let got i64 = rt_os.read_fd(fd_in, buffer, CACHE_IO_BUFFER.to_type(u64))
         if (got < 0) {
-            free(buffer.to_type(*void))
-            close(fd_in)
-            close(fd_out)
-            unlink(support.arr_cstr(&tmp[0]))
+            rt_abi.release(buffer.to_type(*void))
+            rt_os.close_fd(fd_in)
+            rt_os.close_fd(fd_out)
+            rt_os.remove_path(support.arr_cstr(&tmp[0]))
             store_unlock(lock_fd)
             return -1
         }
         if (got == 0) { break }
         if (support.write_all(fd_out, buffer, got.to_type(int)) != 0) {
-            free(buffer.to_type(*void))
-            close(fd_in)
-            close(fd_out)
-            unlink(support.arr_cstr(&tmp[0]))
+            rt_abi.release(buffer.to_type(*void))
+            rt_os.close_fd(fd_in)
+            rt_os.close_fd(fd_out)
+            rt_os.remove_path(support.arr_cstr(&tmp[0]))
             store_unlock(lock_fd)
             return -1
         }
         total += got.to_type(u64)
     }
-    free(buffer.to_type(*void))
-    close(fd_in)
-    if (close(fd_out) != 0) {
-        unlink(support.arr_cstr(&tmp[0]))
+    rt_abi.release(buffer.to_type(*void))
+    rt_os.close_fd(fd_in)
+    if (rt_os.close_fd(fd_out) != 0) {
+        rt_os.remove_path(support.arr_cstr(&tmp[0]))
         store_unlock(lock_fd)
         return -1
     }
-    if (rename(support.arr_cstr(&tmp[0]), support.arr_cstr(&opath[0])) != 0) {
-        unlink(support.arr_cstr(&tmp[0]))
+    if (rt_os.rename_path(support.arr_cstr(&tmp[0]), support.arr_cstr(&opath[0])) != 0) {
+        rt_os.remove_path(support.arr_cstr(&tmp[0]))
         store_unlock(lock_fd)
         return -1
     }
@@ -510,22 +513,22 @@ pub fn store_get_file(store *CacheStore, id *u8, dest *char) int {
     let tn int = 0
     tn = support.append_str(&tmp[0], 0, dest)
     tn = support.append_str(&tmp[0], tn, ".yh-cache-tmp.")
-    tn = support.append_int(&tmp[0], tn, getpid())
+    tn = support.append_int(&tmp[0], tn, rt_os.process_id())
     tmp[tn] = 0
     let fd_out int = cs_open_temp(support.arr_cstr(&tmp[0]))
-    if (fd_out < 0) { close(fd_in); return -1 }
-    let buffer *u8 = malloc(CACHE_IO_BUFFER.to_type(u64)).to_type(*u8)
+    if (fd_out < 0) { rt_os.close_fd(fd_in); return -1 }
+    let buffer *u8 = rt_abi.alloc(CACHE_IO_BUFFER.to_type(u64)).to_type(*u8)
     if (buffer == 0) {
-        close(fd_in)
-        close(fd_out)
-        unlink(support.arr_cstr(&tmp[0]))
+        rt_os.close_fd(fd_in)
+        rt_os.close_fd(fd_out)
+        rt_os.remove_path(support.arr_cstr(&tmp[0]))
         return -1
     }
     let sha hash.Sha256
     hash.sha256_init(&sha)
     let ok int = 1
     for 1 {
-        let got i64 = read(fd_in, buffer, CACHE_IO_BUFFER.to_type(u64))
+        let got i64 = rt_os.read_fd(fd_in, buffer, CACHE_IO_BUFFER.to_type(u64))
         if (got < 0) { ok = 0; break }
         if (got == 0) { break }
         if (hash.sha256_update(&sha, buffer, got.to_type(u64)) != 0
@@ -534,9 +537,9 @@ pub fn store_get_file(store *CacheStore, id *u8, dest *char) int {
             break
         }
     }
-    free(buffer.to_type(*void))
-    close(fd_in)
-    if (close(fd_out) != 0) { ok = 0 }
+    rt_abi.release(buffer.to_type(*void))
+    rt_os.close_fd(fd_in)
+    if (rt_os.close_fd(fd_out) != 0) { ok = 0 }
     let digest [CACHE_ID_SIZE]u8
     if (ok != 0 && hash.sha256_final(&sha, &digest[0]) != 0) { ok = 0 }
     if (ok != 0) {
@@ -547,11 +550,11 @@ pub fn store_get_file(store *CacheStore, id *u8, dest *char) int {
         }
     }
     if (ok == 0) {
-        unlink(support.arr_cstr(&tmp[0]))
+        rt_os.remove_path(support.arr_cstr(&tmp[0]))
         return 0
     }
-    if (rename(support.arr_cstr(&tmp[0]), dest) != 0) {
-        unlink(support.arr_cstr(&tmp[0]))
+    if (rt_os.rename_path(support.arr_cstr(&tmp[0]), dest) != 0) {
+        rt_os.remove_path(support.arr_cstr(&tmp[0]))
         return -1
     }
     return 1
@@ -590,7 +593,7 @@ pub fn store_action_put(store *CacheStore, action_id *u8,
     if (store_enabled(store) == 0 || action_id == 0 || entries == 0
         || count <= 0 || count > CACHE_ACTION_MAX_ENTRIES) { return -1 }
     let size int = CACHE_ACTION_HEAD_BYTES + count * CACHE_ACTION_ENTRY_BYTES
-    let data *u8 = malloc(size.to_type(u64)).to_type(*u8)
+    let data *u8 = rt_abi.alloc(size.to_type(u64)).to_type(*u8)
     if (data == 0) { return -1 }
     let cursor int = 0
     cs_put_u64(data, &cursor, CACHE_ACTION_MAGIC)
@@ -610,28 +613,28 @@ pub fn store_action_put(store *CacheStore, action_id *u8,
     }
     let path [CACHE_ROOT_MAX + 128]u8
     if (store_action_path(store, action_id, &path[0], CACHE_ROOT_MAX + 128) != 0) {
-        free(data.to_type(*void))
+        rt_abi.release(data.to_type(*void))
         return -1
     }
     let name [160]u8
     let n int = 0
     n = support.append_str(&name[0], n, "action-")
-    n = support.append_int(&name[0], n, getpid())
+    n = support.append_int(&name[0], n, rt_os.process_id())
     let tmp [CACHE_ROOT_MAX + 256]u8
     if (store_tmp_path(store, support.arr_cstr(&name[0]), &tmp[0],
             CACHE_ROOT_MAX + 256) != 0) {
-        free(data.to_type(*void))
+        rt_abi.release(data.to_type(*void))
         return -1
     }
     let lock_fd int = store_lock(store)
     if (lock_fd < 0) {
-        free(data.to_type(*void))
+        rt_abi.release(data.to_type(*void))
         return -1
     }
     let rc int = cs_write_atomic(support.arr_cstr(&tmp[0]),
         support.arr_cstr(&path[0]), data, size)
     store_unlock(lock_fd)
-    free(data.to_type(*void))
+    rt_abi.release(data.to_type(*void))
     return rc
 }
 

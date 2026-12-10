@@ -144,11 +144,17 @@ def generate_parser(tool, version, workdir=None):
     base.mkdir(parents=True, exist_ok=True)
     work = Path(tempfile.mkdtemp(prefix="yh-g4-", dir=base))
     shutil.copy(GRAMMAR, work / GRAMMAR.name)
+    # antlr4 包装脚本可能装在用户 site；调用方若设置了 PYTHONNOUSERSITE
+    # （某些 agent 环境会），脚本会找不到 antlr4_tool_runner。这里只对工具
+    # 子进程恢复用户 site，不改语料或生成结果。
+    tool_env = dict(os.environ)
+    tool_env.pop("PYTHONNOUSERSITE", None)
     proc = subprocess.run(
         [str(tool), "-v", version, "-Dlanguage=Python3", "-no-listener", GRAMMAR.name],
         cwd=work,
         capture_output=True,
         text=True,
+        env=tool_env,
     )
     output = (proc.stdout + proc.stderr).strip()
     if output:

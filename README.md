@@ -51,6 +51,8 @@ pub fn main() int {
 日常门禁：
 
 ```sh
+just verify            # 判据闭环：红/绿 + 弱者审计 + 模型 + 回归 + 性能 A/B
+just judge             # 历史父/修复二进制红绿判据
 just test              # 三层回归
 just selfhost-native   # 自举主门
 ```
@@ -72,38 +74,8 @@ source = "src"
 - `source` 指定源码目录。
 - 入口模块名必须是 `main`。
 
-常用命令：
-
-| 命令 | 作用 |
-| --- | --- |
-| `./yh build` | 构建项目。默认产物是 `<项目根>/.build/<name>` |
-| `./yh build -o out` | 指定产物路径 |
-| `./yh build --link core` | 只链接 `[link]` 中的组，可以重复 |
-| `./yh build <module>` | 指定构建根模块 |
-| `./yh check` | 只做语义检查，不产出后端产物 |
-| `./yh run` | 构建后运行入口模块 |
-| `./yh test` | 发现、构建并运行测试 |
-| `./yh version` | 显示项目名与版本 |
-| `./yh --version` | 显示编译器版本 |
-
-`yh test` 的选项：
-
-| 选项 | 作用 |
-| --- | --- |
-| `--list` | 只列出测试身份与声明位置 |
-| `--no-run` | 只构建测试对象，不生成入口，不链接，不执行 |
-| `--filter SUBSTR` | 只运行身份含该子串的用例 |
-| `--timeout SECS` | 单例超时秒数，默认 15 |
-
-通用选项：
-
-| 选项 | 作用 |
-| --- | --- |
-| `--target TRIPLE` | 选择完整输出目标 |
-| `-O0` / `-O2` | 优化级别，默认 `-O0` |
-| `--emit-llvm` | 只写 LLVM 文本，每模块一个 `.ll` |
-| `--legacy-system` | 启用兼容 `system(cmd)` 接口 |
-| `--backend llvm` | 代码生成后端，只接受 `llvm` |
+命令与选项以 `./yh --help` 与 `./yh <命令> --help` 为准；README 不复制 CLI
+帮助文本。
 
 目标 triple：
 
@@ -218,11 +190,18 @@ pub fn main() int {
 ## 测试
 
 ```sh
+just verify             # 判据闭环（推荐；本机无 ANTLR 时 YH_ANTLR=0）
+just judge              # 历史父/修复二进制红绿判据
+just judge-model        # 缓存状态机 Z3 模型
 just test               # 三层回归
 just test-libs          # 全部标准库测试
 just test-modules-build # 项目级验收（build-check，按需）
 just selfhost-native    # 自举主门
 ```
+
+- `just verify` 先跑修复语料结构门、不变量分级、缓存模型与父/修复红绿，
+  再跑三层回归和配对性能 A/B；`just verify-full` 追加自举两代固定点。
+  判据设计与存量缺口见 [判据与验证闭环](docs/03-design/yh-判据与验证-2026-12-09.md)。
 
 - `just test` 有三层：
   1. `tests/yh/check.py`：ANTLR 参考语法语料。正例接受，反例拒绝。
@@ -234,15 +213,6 @@ just selfhost-native    # 自举主门
   没有这些前置时用 `YH_ANTLR=0 just test` 跳过该层（CI 即此口径，Windows 宿主默认跳过）。
 - `just selfhost-native` 覆盖两代固定点、自解析、全量语料、模块与 test 门；项目级 build-check 已移出，由 `.github/workflows/modules-build.yml` 每日定时/手动执行，本地按需 `just test-modules-build`。
 - `just test-libs` 运行全部标准库测试：`libs/` 的 test 块（O0/O2）、cli/os/libc 外部 runner，以及 TOML/string/num/fmt 专项与安装后仓库外导入。
-
-专项门：
-
-| 门 | 范围 |
-| --- | --- |
-| `just test-llvm` | Linux/x86_64 的 LLVM 全门 |
-| `just test-llvm-linux-arm64` | Linux/AArch64 运行时与 C ABI（容器内） |
-| `just test-windows-sdk` | Windows 导入库与清单一致 |
-| `just test-windows-abi` | Win64 按值聚合的 C 互操作 |
 
 ## 构建缓存与种子
 
@@ -328,8 +298,7 @@ just selfhost-native    # 自举主门
 
 ## 当前状态与限制
 
-- 已完成：四个平台的编译、运行与自举。
-- 已验证：`0.0.12` 的发布流水线四端全绿（run `42081751704`）。见 0.0.12 发布说明。
+- 四个平台支持编译、运行与自举；当前发布状态见最新 release 说明。
 - 切片越界是未定义行为。见 [语义边界](docs/03-design/00-语义边界-0.0.1.md)。
 - 数组转切片不做生命周期证明。
 - C 互操作按值只接受标量、函数指针与非空 `extern` struct/union。见 [extern 自动 C ABI](docs/03-design/yh-extern自动C-ABI设计.md)。

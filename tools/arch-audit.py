@@ -43,8 +43,8 @@ MODULE_DIRS = {"main": Path("cmd/yh")}
 # 标准库模块（目录 libs/ 下）允许被编译器直接 import 的白名单。
 STDLIB_MODULES = {
     "cli", "fmt", "hash", "io", "json", "libc", "list", "math", "memory",
-    "net", "num", "os", "project", "string", "sync", "sys", "testing",
-    "time", "toml",
+    "net", "num", "os", "project", "rt", "rt_abi", "rt_os", "string", "sync", "sys",
+    "testing", "time", "toml",
 }
 
 # 允许依赖矩阵：只允许“向下”。errors 是诊断叶子，任何模块都可依赖。
@@ -56,7 +56,7 @@ ALLOWED = {
     "support": {"types", "errors"},
     "token": {"support", "errors"},
     "table": {"types", "support", "errors"},
-    "cache": {"support", "token", "errors", "hash", "list"},
+    "cache": {"support", "token", "errors", "hash", "list", "rt"},
     "lex": {"support", "token", "errors"},
     "proj": {"support", "token", "errors", "list"},
     "ast": {"types", "table", "support", "token", "errors", "proj", "comptime"},
@@ -69,14 +69,14 @@ ALLOWED = {
     "lower": {"types", "table", "support", "token", "errors", "proj", "ast",
               "check", "ir", "cache"},
     "backend": {"support", "ir", "errors"},
-    "link": {"support", "proj", "backend", "errors", "hash", "os"},
+    "link": {"support", "proj", "backend", "errors", "hash", "os", "rt"},
     "build": {"ast", "backend", "builtin", "cache", "check", "comptime",
               "errors", "hash", "ir", "lex", "link", "list", "lower", "os",
-              "parse", "proj", "support", "table", "token"},
+              "parse", "proj", "rt", "support", "table", "token"},
     "testkit": {"ast", "build", "errors", "link", "parse", "proj", "support",
                 "time", "token"},
     "main": {"build", "check", "cli", "errors", "lex", "link", "os", "parse",
-             "proj", "support", "testkit"},
+             "proj", "rt", "support", "testkit"},
 }
 
 # 未跨模块引用的 pub 声明预算（2026-11-29 基线，只减不增）。
@@ -384,6 +384,9 @@ def collect(compiler: Path = COMPILER) -> Audit:
     audit.cycles = find_cycles(edge_map)
 
     for src, dst in audit.edges:
+        # rt 是纯 yh 的字节/字符串叶模块，任何编译器模块都可用，与 errors 同级。
+        if dst == "rt" or dst == "rt_abi" or dst == "rt_os":
+            continue
         if src not in ALLOWED or dst not in ALLOWED[src]:
             audit.layer_violations.append((src, dst, ""))
 

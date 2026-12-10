@@ -11,6 +11,10 @@
 #   just dev             增量构建（保留 .build / BUILD_CACHE 缓存）
 #   just seed            滚种子：写入当前宿主平台种子并记录 SHA-256
 #   just test            三层回归（ANTLR + 编译器语法 + 运行语义）
+#   just judge           历史父/修复二进制红绿判据 + 弱者测试审计
+#   just judge-model     缓存状态机 + parser/类型核心的模型检查
+#   just verify          判据、语料结构门、不变量分级、模型与回归（轻量闭环）
+#   just verify-full     verify + 自举两代固定点（重）
 #   just quick           日常迭代门（ANTLR + 编译器语法语料，约 20s）
 #   just test-libs       全部标准库测试（test 块 + 外部 runner + 专项/安装）
 #   just test-modules-build 项目级验收（build-check；独立 CI 每日/手动，不随 full/ci-gate）
@@ -455,10 +459,48 @@ test: stage-yh
     {{ py }} "{{ root }}/tests/tools/version-check/check.py"
     {{ py }} "{{ root }}/tests/tools/agent-text-audit/check.py"
     {{ py }} "{{ root }}/tests/tools/doc-comment-check/check.py"
+    {{ py }} "{{ root }}/tests/tools/yh-style-check/check.py"
     {{ py }} "{{ root }}/tests/tools/front-coupling/check.py"
     {{ py }} "{{ root }}/tests/tools/parallel-gates/check.py"
+    {{ py }} "{{ root }}/tests/judge/check.py"
     YH_CACHE=off {{ py }} "{{ root }}/tests/tools/front-syntax/check.py" --compiler "{{ yh_run }}"
     YH_CACHE=off {{ py }} "{{ root }}/tests/tools/front-full/check.py" --compiler "{{ yh_run }}"
+
+# judge：第一次会建 worktree 并各编一次；之后复用 tmp/judge 缓存。
+# judge：历史父/修复二进制红绿判据（缺种子失败）。
+judge:
+    {{ py }} "{{ root }}/tests/judge/run.py" --all --require
+
+# judge-audit：基线之后的新 fix 必须有已验证判据。
+judge-audit:
+    {{ py }} "{{ root }}/tools/judge-corpus.py" --check
+
+# judge-invariants：11 条不变量的证据分级与 gap 审计。
+judge-invariants:
+    {{ py }} "{{ root }}/tools/judge-invariants.py" --check
+
+# judge-model：缓存状态机 + parser/类型核心的模型检查。
+judge-model:
+    {{ py }} "{{ root }}/tests/judge/model/cache_atomicity.py"
+    {{ py }} "{{ root }}/tests/judge/model/parser_type_core.py"
+
+# judge-deletion：删除候选与源码/对象/二进制三种大小的只读审计。
+judge-deletion:
+    {{ py }} "{{ root }}/tools/judge-deletion.py"
+
+# judge-perf：整个编译器 workload：no-change A/B + cold build。
+judge-perf:
+    {{ py }} "{{ root }}/tools/judge-perf.py" --workload all --rounds 3
+
+# verify：判据闭环 + 三层回归 + 性能 A/B。
+verify: judge-audit judge-invariants judge-model judge
+    @just -d "{{ root }}" test
+    @just -d "{{ root }}" judge-perf
+    @echo "verify: 判据闭环、回归与性能 A/B 全绿"
+
+# verify-full：verify + 自举两代固定点。
+verify-full: verify
+    @just -d "{{ root }}" selfhost-native
 
 # front-shadow：S4-2 影子门全语料——`check.full` 从语法节点重算表达式语义，
 # 与 parse 注解逐字段比对；不一致即构建失败。迁移期专用（`just test` 里的
@@ -568,18 +610,17 @@ selfhost-native: stage-yh
 # full：滚种子前的全量门（test + selfhost-native）。
 # test 已用等价编译器跑过一遍语料，selfhost-native 里重复的那遍用
 # SKIP_CORPUS=1 省掉（约 1 分钟）。项目级 build-check 由独立 CI 覆盖。
-full: test
+full: judge-audit test
     @SKIP_CORPUS=1 SEED="{{ seed_abs }}" SEED_DEST="{{ seed_dest_abs }}" just selfhost-native
 
-# ci-gate：分支门（ci.yml）与 tag 发布（release.yml）共用的唯一门禁定义。
-# 顺序：三层回归 test（含 libs 与工具门）→ 平台专项门 → 自举两代固定点。
+# ci-gate：顺序为修复语料结构门 → 三层回归 test → 平台专项门 → 自举两代。
+# ci-gate：judge-audit 拦「新 fix 没有已验证判据」。
 # 项目级 build-check 不在这里：由 modules-build.yml 每日/手动独立执行。
 # 语料只留 test 那一遍（自举门的用 SKIP_CORPUS=1 关掉），与 just full 口径一致。
 # CI 里必须配 YH_ANTLR=0（参考语法层要 Java + antlr venv，runner 没有）；
 # 本机直接跑则按缺省执行 ANTLR 层，比 CI 更严。
-# KEEP=1 保留 tmp/selfhost-dist 里的 cc4，供 release-asset 打包。
-# 新增测试或改门禁只改这里——两个 workflow 都只调这一条。
-ci-gate: test
+# KEEP=1 保留 tmp/selfhost-dist 里的 cc4；四端唯一门禁。
+ci-gate: judge-audit test
     @if [ -n "{{ platform_gate }}" ]; then just -d "{{ root }}" {{ platform_gate }}; fi
     @just -d "{{ root }}" SEED="{{ seed_abs }}" SKIP_CORPUS=1 SELFHOST_KEEP="{{ keep }}" SELFHOST_WORKDIR="{{ selfhost_dist }}" selfhost-native
 
@@ -719,6 +760,10 @@ agent-check:
 # doc-comment-check：声明注释欠账不增长（存量见 tools/doc-comment-baseline.json）。
 doc-comment-check:
     {{ py }} "{{ root }}/tools/doc-comment-check.py"
+
+# style-check：yh 源码排版（tab/行尾空白/CRLF/缺尾换行）。
+style-check:
+    {{ py }} "{{ root }}/tools/yh-style-check.py" --check
 
 # libs-audit：打印标准库规模/依赖/目录报告。
 libs-audit:

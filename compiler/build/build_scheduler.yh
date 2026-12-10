@@ -1,4 +1,6 @@
 module build
+import libs.rt_os
+import libs.rt_abi
 import errors
 import support
 import proj
@@ -171,7 +173,7 @@ fn mb_spawn_indexed_module(job *ModuleJob, root_off int, root_len int,
             return 0
         }
     }
-    let child int = fork()
+    let child int = rt_os.fork_process()
     if (child < 0) {
         return -1
     }
@@ -179,9 +181,9 @@ fn mb_spawn_indexed_module(job *ModuleJob, root_off int, root_len int,
         mb_worker_parent_set()
         let result int = mb_emit_job(job)
         if (result == 0) {
-            exit(0)
+            rt_abi.exit_now(0)
         }
-        exit(1)
+        rt_abi.exit_now(1)
     }
     pid_out[0] = child
     return 0
@@ -191,9 +193,9 @@ fn mb_spawn_indexed_module(job *ModuleJob, root_off int, root_len int,
 fn mb_sched_set_session() int {
     let text [40]u8
     let n int = support.append_str(text, 0, ".session-")
-    n = support.append_int(text, n, getpid())
+    n = support.append_int(text, n, rt_os.process_id())
     text[n] = 0
-    bc().iface_suffix = malloc((n + 1).to_type(u64)).to_type(*char)
+    bc().iface_suffix = rt_abi.alloc((n + 1).to_type(u64)).to_type(*char)
     if (bc().iface_suffix == 0) {
         return errors.fail("内存分配失败")
     }
@@ -289,7 +291,7 @@ fn mb_sched_cancel_workers(slots *WorkerSlot, count int) void {
         // 串行宿主的 pid 是 0：kill(0, sig) 会打到整个进程组，必须跳过。
         if ((slots[i].state == SLOT_RUNNING || slots[i].state == SLOT_IFACE_READY)
             && slots[i].pid != 0) {
-            kill(slots[i].pid, 15)
+            rt_os.send_signal(slots[i].pid, 15)
         }
         i += 1
     }
@@ -298,7 +300,7 @@ fn mb_sched_cancel_workers(slots *WorkerSlot, count int) void {
         if ((slots[i].state == SLOT_RUNNING || slots[i].state == SLOT_IFACE_READY)
             && slots[i].pid != 0) {
             let status int = 0
-            waitpid(slots[i].pid, &status, 0)
+            rt_os.wait_pid(slots[i].pid, &status, 0)
             slots[i].state = SLOT_FAILED
         }
         i += 1
@@ -351,15 +353,15 @@ fn mb_sched_clear_interfaces(count int, build_off int,build_len int) void {
     for i < count {
         let path [700]u8
         if (proj.module_iface_path(proj.order_at(i), build_off, build_len, bc().iface_suffix, path) == 0) {
-            unlink(support.arr_cstr(path))
+            rt_os.remove_path(support.arr_cstr(path))
         }
         if (proj.module_ctiface_path(proj.order_at(i), build_off, build_len, bc().iface_suffix,
             path) == 0) {
-            unlink(support.arr_cstr(path))
+            rt_os.remove_path(support.arr_cstr(path))
         }
         let ready [700]u8
         if (mb_module_ready_path(proj.order_at(i), build_off, build_len, &ready[0]) == 0) {
-            unlink(support.arr_cstr(&ready[0]))
+            rt_os.remove_path(support.arr_cstr(&ready[0]))
         }
         i += 1
     }
@@ -383,7 +385,7 @@ fn mb_schedule_modules_locked(count int, root_off int, root_len int,
     lmn = support.append_str(&link_manifest[0], lmn, "/manifest/link.manifest")
     link_manifest[lmn] = 0
     support.ctl_at(bsession()).firc_write_off = proj.file_exists(support.arr_cstr(&link_manifest[0])) == 0 ? 1 : 0
-    let slots *WorkerSlot = malloc((count * sizeof(WorkerSlot)).to_type(u64)).to_type(*WorkerSlot)
+    let slots *WorkerSlot = rt_abi.alloc((count * sizeof(WorkerSlot)).to_type(u64)).to_type(*WorkerSlot)
     if (slots == 0) {
         return errors.fail("内存分配失败")
     }
@@ -408,7 +410,7 @@ fn mb_schedule_modules_locked(count int, root_off int, root_len int,
                 let status int = 0
                 // 串行宿主（Windows）的模块在 mb_spawn_indexed_module 里同步完成，
                 // pid 为 0，不需要 waitpid —— 直接进入发布/提交分支。
-                let waited int = slots[i].pid == 0 ? 0 : waitpid(slots[i].pid, &status, 1)
+                let waited int = slots[i].pid == 0 ? 0 : rt_os.wait_pid(slots[i].pid, &status, 1)
                 if (waited == slots[i].pid) {
                     active -= 1
                     progress = 1
@@ -438,8 +440,8 @@ fn mb_schedule_modules_locked(count int, root_off int, root_len int,
                         proj.mod_at(proj.order_at(i)).name_len)
                     support.out_s("\n")
                 } else if (waited < 0) {
-                    kill(slots[i].pid, 15)
-                    waitpid(slots[i].pid, &status, 0)
+                    rt_os.send_signal(slots[i].pid, 15)
+                    rt_os.wait_pid(slots[i].pid, &status, 0)
                     active -= 1
                     slots[i].state = SLOT_FAILED
                     failed = 1
@@ -496,7 +498,7 @@ fn mb_schedule_modules_locked(count int, root_off int, root_len int,
             break
         }
         if (completed < count && progress == 0) {
-            usleep(1000)
+            rt_os.sleep_us(1000)
         }
     }
     if (failed != 0) {
@@ -508,7 +510,7 @@ fn mb_schedule_modules_locked(count int, root_off int, root_len int,
         }
     }
     mb_sched_clear_interfaces(count, build_off, build_len)
-    free(slots)
+    rt_abi.release(slots)
     if (failed != 0) {
         return -1
     }

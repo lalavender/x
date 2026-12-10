@@ -1,0 +1,163 @@
+{
+  "version": 1,
+  "source": "docs/03-design/yh-缓存设计.md §1 的 8 条硬不变量 + 历史修复语料",
+  "grades": [
+    "test",
+    "model",
+    "test+model",
+    "differential",
+    "gap",
+    "unknown"
+  ],
+  "invariants": [
+    {
+      "id": "miss-safety",
+      "text": "读不到、校验失败、版本不符、完成标记缺失都按 miss 处理，不得产出错误产物。",
+      "grade": "test",
+      "evidence": [
+        "tests/selfhost/cache/llvm-global-cache.py",
+        "tests/build-cache/check.py"
+      ],
+      "note": "已有损坏/缺失缓存回退用例；尚未把每种损坏形态逐一枚举。"
+    },
+    {
+      "id": "reproducible-key",
+      "text": "函数/模块/链接键只含可复现事实：源码、接口、目标、ABI、优化级别、工具身份；不混入 arena ID、调度顺序、进程地址。",
+      "grade": "gap",
+      "evidence": [
+        "tests/build-stamp/check.py",
+        "compiler/build/build_stamp.yh"
+      ],
+      "note": "stamp 覆盖影响输出的环境变量，但没有全键字段审计；这是结构门缺口。"
+    },
+    {
+      "id": "success-only-commit",
+      "text": "模块失败、中断、取消不发布成功 manifest/索引；失败构建的内容不得进入正式记录。",
+      "grade": "model",
+      "evidence": [
+        "tests/judge/model/cache_atomicity.py",
+        "tests/judge/model/CacheAtomicity.tla"
+      ],
+      "note": "Z3 不安全模型找到反例，安全模型归纳通过。"
+    },
+    {
+      "id": "manifest-digest",
+      "text": "只匹配键不够，还要校验对象/接口/产物的内容摘要。",
+      "grade": "test+model",
+      "evidence": [
+        "tests/judge/model/cache_atomicity.py",
+        "tests/selfhost/cache/llvm-global-cache.py"
+      ],
+      "note": "模型守住提交前摘要；全局缓存门覆盖读取时重算 OutputID。"
+    },
+    {
+      "id": "atomic-publish",
+      "text": "记录、索引、manifest、对象、最终程序都走临时文件 + rename，读者不能看到半成品。",
+      "grade": "model",
+      "evidence": [
+        "tests/judge/model/cache_atomicity.py",
+        "tests/judge/model/CacheAtomicity.tla"
+      ],
+      "note": "崩溃/恢复/写入交错在状态机里检查；真实 fsync 语义未建模。"
+    },
+    {
+      "id": "check-test-isolation",
+      "text": "yh check 不读写正式构建缓存；yh test 用 tmp/yh-test，不装载/提交函数缓存。",
+      "grade": "test",
+      "evidence": [
+        "tests/build-cache/check.py",
+        "tests/modules/check.py"
+      ],
+      "note": "现有门覆盖默认布局与 check 路径；缺一条「check 后正式缓存字节不变」的直接断言。"
+    },
+    {
+      "id": "version-reject",
+      "text": "格式变化必须换版本/键，旧记录按 miss 处理。",
+      "grade": "model",
+      "evidence": [
+        "tests/judge/model/cache_atomicity.py"
+      ],
+      "note": "模型有格式号漂移动作；真实缓存版本常量还没有专门的旧记录回放。"
+    },
+    {
+      "id": "hit-miss-observable",
+      "text": "命中/未命中可观测。",
+      "grade": "gap",
+      "evidence": [
+        "docs/03-design/yh-缓存设计.md"
+      ],
+      "note": "设计文档明确记录统计输出已于 2026-11-10 删除，现在只能从字节/时间差间接判断；不变量本身未实现。"
+    },
+    {
+      "id": "data-label-layout",
+      "text": "函数/检查切片键覆盖模块数据标签布局；字面量漂移后旧切片必须失效或逐项校验。",
+      "grade": "test",
+      "evidence": [
+        "tests/judge/cases/cache_label_drift.py",
+        "tests/judge/run.py"
+      ],
+      "note": "历史父红/修复绿；旧 tests/build-cache/check.py 在父提交也绿，单独作为弱者审计保留。"
+    },
+    {
+      "id": "stamp-miss-on-change",
+      "text": "build stamp 只在源文件、清单、C/链接输入、产物与影响输出的环境变量全部匹配时命中。",
+      "grade": "test",
+      "evidence": [
+        "tests/build-stamp/check.py"
+      ],
+      "note": "覆盖内容变化、touch、mtime 恢复后的 ctime、删产物、YH_CACHE=off 与显式 opt-out。"
+    },
+    {
+      "id": "temp-file-exclusive",
+      "text": "缓存临时文件独占创建且不跟随符号链接；写锁拒绝符号链接。",
+      "grade": "gap",
+      "evidence": [
+        "compiler/cache/cache_store.yh",
+        "compiler/proj/artifact_api.yh"
+      ],
+      "note": "修复 fc6f25c 没有回归测试；需要可预测临时路径的 symlink 攻击用例。"
+    },
+    {
+      "id": "struct-layout-in-function-key",
+      "text": "依赖模块的结构体布局变化必须让引用该布局的函数 IR/检查记录失效。",
+      "grade": "gap",
+      "evidence": [
+        "docs/03-design/yh-判据与验证-2026-12-09.md",
+        "compiler/build/module_emit.yh"
+      ],
+      "note": "2026-12-09 删除 SessionCtx 字段后，默认全局缓存让 cmd/yh 的 parse_request lowering 报「首片不支持」；YH_CACHE=off 或 cache clean 后通过。需补结构布局失效判据。"
+    },
+    {
+      "id": "parser-delimiter-stack",
+      "text": "解析器的分隔符栈必须匹配；嵌套深度有界；带深度结束是不合法状态。",
+      "grade": "model",
+      "evidence": [
+        "tests/judge/model/parser_type_core.py",
+        "compiler/parse/api.yh",
+        "compiler/parse/parse_expr.yh"
+      ],
+      "note": "显式状态穷举：安全闭包 41 个状态无违反；不安全实现允许空栈关闭而找到反例。"
+    },
+    {
+      "id": "type-table-references",
+      "text": "类型表引用必须指向已登记且完整的类型；数组大小等于元素大小乘长度；别名不得成环。",
+      "grade": "model",
+      "evidence": [
+        "tests/judge/model/parser_type_core.py",
+        "compiler/types/api.yh",
+        "compiler/table/api.yh"
+      ],
+      "note": "显式状态穷举：安全闭包 72 个状态无违反；不安全实现允许零长数组而找到反例。"
+    },
+    {
+      "id": "scope-stack-growth",
+      "text": "parser 作用域栈容量必须覆盖块嵌套上限；固定 64 层不能配 512 层块上限。",
+      "grade": "test",
+      "evidence": [
+        "tests/yh-run/fail/219-block-nest-depth.yh",
+        "compiler/table/api.yh"
+      ],
+      "note": "libc malloc 暴露了固定 64 层 scope_start 被 512 层块写穿；改为按需增长后，511/512/600 层均不再崩溃。"
+    }
+  ]
+}

@@ -1,4 +1,6 @@
 module lower
+import libs.rt_abi
+import libs.rt
 import token
 import check
 import types
@@ -284,9 +286,9 @@ fn checked_lower_value_copy(l *CheckedLower, flow *CheckedFlow) *int {
     let b *AstIRBuilder = flow.builder
     let size int = b.binding_count * sizeof(int)
     if (b.binding_count <= 0) { return 0 }
-    let copy *int = malloc(size.to_type(u64)).to_type(*int)
+    let copy *int = rt_abi.alloc(size.to_type(u64)).to_type(*int)
     if (copy == 0) { return 0 }
-    memcpy(copy, b.local_values, size.to_type(u64))
+    rt.copy(copy, b.local_values, size.to_type(u64))
     return copy
 }
 
@@ -337,7 +339,7 @@ fn checked_lower_heap_alloc(l *CheckedLower, size int) int {
         let candidate table.CSym = l.store.symbols[symbol_row]
         if ((candidate.flags & table.F_RUNTIME_MALLOC) != 0
             && candidate.kind == table.SYM_FN
-            && support.cstr_eq((l.store.names + candidate.name_off).to_type(*char), "malloc") != 0) {
+            && support.cstr_eq((l.store.names + candidate.name_off).to_type(*char), "__yh_runtime_malloc") != 0) {
             break
         }
         symbol_row += 1
@@ -367,14 +369,14 @@ fn checked_lower_heap_alloc(l *CheckedLower, size int) int {
     let arg ir.IRCallArg
     arg.value = size_value; arg.type_id = ir.IR_TY_U64
     let name *char = checked_lower_name(l, source.name_off, source.name_len,
-        source.flags, source.type_id)
+        source.link_off, source.link_len, source.flags, source.type_id)
     if (name == 0) { l.reason = "返回切片的 malloc 符号名无效"; return -1 }
     let module_symbol int = checked_lower_symbol(l, name, source.type_id,
         ir.IR_TY_PTR, sig, source.flags, l.function.file_id, l.last_token)
-    free(name.to_type(*void))
+    rt_abi.release(name.to_type(*void))
     if (module_symbol < 0) { l.reason = "返回切片的 malloc 模块符号登记失败"; return module_symbol }
     let call int = checked_lower_call_append(l, l.flow, source.name_off,
-        source.name_len, source.flags, sig, &arg, 1)
+        source.name_len, source.link_off, source.link_len, source.flags, sig, &arg, 1)
     if (call < 0) { l.reason = "返回切片的 malloc 调用记录失败"; return -1 }
     let result int = ast_ir_b_add_call(&l.builder, call, ir.IR_TY_PTR)
     if (result < 0) { l.reason = "返回切片的 malloc 指令生成失败" }

@@ -1,4 +1,6 @@
 module check
+import libs.rt_os
+import libs.rt_abi
 import comptime
 import errors
 import support
@@ -140,6 +142,13 @@ pub fn iface_emit(path *char, sym_base int, tname_base int) int {
                 let wrote int = 0
                 if (has_cabi != 0) {
                     if (if_puts("extern") != 0) { return -1 }
+                    if (table.ms().syms[si2].link_off >= 0
+                        && table.ms().syms[si2].link_len > 0) {
+                        if (if_puts(" \"") != 0) { return -1 }
+                        if (if_put_np(table.ms().syms[si2].link_off,
+                                table.ms().syms[si2].link_len) != 0) { return -1 }
+                        if (if_puts("\"") != 0) { return -1 }
+                    }
                     wrote = 1
                 }
                 if ((fl & table.F_INLINE) != 0) {
@@ -255,20 +264,20 @@ pub fn iface_emit(path *char, sym_base int, tname_base int) int {
     let tn int = 0
     tn = support.append_str(tmp, tn, path)
     tn = support.append_str(tmp, tn, ".tmp.")
-    tn = support.append_int(tmp, tn, getpid())
+    tn = support.append_int(tmp, tn, rt_os.process_id())
     tmp[tn] = 0
     let fd int = open(support.arr_cstr(tmp), flg, 0x1a4)
     if (fd < 0) {
         return errors.fail_path("无法创建接口文件: ", path)
     }
     let write_rc int = support.write_all(fd, state().iface.buf, state().iface.len)
-    let close_rc int = close(fd)
+    let close_rc int = rt_os.close_fd(fd)
     if (write_rc != 0 || close_rc != 0) {
-        unlink(support.arr_cstr(tmp))
+        rt_os.remove_path(support.arr_cstr(tmp))
         return errors.fail_path("写接口文件失败: ", path)
     }
-    if (rename(support.arr_cstr(tmp), path) != 0) {
-        unlink(support.arr_cstr(tmp))
+    if (rt_os.rename_path(support.arr_cstr(tmp), path) != 0) {
+        rt_os.remove_path(support.arr_cstr(tmp))
         return errors.fail_path("发布接口文件失败: ", path)
     }
     return 0
@@ -421,7 +430,7 @@ pub fn iface_ct_emit(path *char, sym_base int) int {
         || if_put_np(support.msym_at(psession()).off, support.msym_at(psession()).len) != 0
         || if_put('\n') != 0) { return -1 }
     let count int = comptime.ct_iface_count()
-    let reachable *int = malloc(((count + 1) * sizeof(int)).to_type(u64)) .
+    let reachable *int = rt_abi.alloc(((count + 1) * sizeof(int)).to_type(u64)) .
         to_type(*int)
     if (reachable == 0) { return errors.fail("CT 接口闭包分配失败") }
     let i int = 0
@@ -487,10 +496,10 @@ pub fn iface_ct_emit(path *char, sym_base int) int {
     }
     let closure_consts *int = 0
     if (const_cap > 0) {
-        closure_consts = malloc(((const_cap + 1) * sizeof(int)).to_type(u64)) .
+        closure_consts = rt_abi.alloc(((const_cap + 1) * sizeof(int)).to_type(u64)) .
             to_type(*int)
         if (closure_consts == 0) {
-            free(reachable.to_type(*void))
+            rt_abi.release(reachable.to_type(*void))
             return errors.fail("CT 接口常量闭包分配失败")
         }
     }
@@ -524,23 +533,23 @@ pub fn iface_ct_emit(path *char, sym_base int) int {
     for i < const_n {
         if (iface_ct_emit_const(closure_consts[i], support.msym_at(psession()).off,
                 support.msym_at(psession()).len) != 0) {
-            if (closure_consts != 0) { free(closure_consts.to_type(*void)) }
-            free(reachable.to_type(*void))
+            if (closure_consts != 0) { rt_abi.release(closure_consts.to_type(*void)) }
+            rt_abi.release(reachable.to_type(*void))
             return -1
         }
         i += 1
     }
-    if (closure_consts != 0) { free(closure_consts.to_type(*void)) }
+    if (closure_consts != 0) { rt_abi.release(closure_consts.to_type(*void)) }
     i = 0
     for i < count {
         if (reachable[i] != 0
             && iface_ct_emit_function(i, support.msym_at(psession()).off,
                 support.msym_at(psession()).len) != 0) {
-            free(reachable.to_type(*void))
+            rt_abi.release(reachable.to_type(*void))
             return -1
         }
         i += 1
     }
-    free(reachable.to_type(*void))
+    rt_abi.release(reachable.to_type(*void))
     return iface_ct_write(path)
 }

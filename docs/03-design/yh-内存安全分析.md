@@ -317,10 +317,10 @@ fn main() int {
 6. **构建缓存内容寻址 + OutputID 校验**（`compiler/build/api.yh:601`、
    `compiler/build/function_ir_cache.yh:79`）：篡改缓存产物会被判 miss，
    不是静默复用。
-7. **不受 shell/PATH 影响的外部进程**：prelude 暴露 `system` 仅在
-   `legacy_system` 开关下（`compiler/builtin/api.yh:114`），
-   `libs/os` 的 `spawn` 走精确路径（`libs/os/doc.yh:265`），Linux 用
-   close-on-exec 错误管道（`libs/os/process.linux.yh:7`）。
+7. **不受 shell/PATH 影响的外部进程**：`--legacy-system` 已于 2026-12-09
+   删除，prelude 不再暴露 `system`；`libs/os` 的 `spawn` 走精确路径
+   （`libs/os/doc.yh:265`），Linux 用 close-on-exec 错误管道
+   （`libs/os/process.linux.yh:7`）。
 8. **生成的用户程序不劫持 libc 符号**：`nm -m` 检查产物，`_memcpy`/`_memset`/
    `_strlen`/`_printf` 都是 `non-external (was a private external)`，
    即只服务于本程序引用，不会替换系统库里其他组件用的 `memcpy`。

@@ -80,7 +80,6 @@ CASES = [
     ("target-after", "proj", ["build", "--target", "aarch64-apple-darwin"], True, ""),
     ("opt2", "proj", ["-O2", "build"], True, ""),
     ("backend-llvm", "proj", ["--backend", "llvm", "test", "--list"], True, ""),
-    ("legacy-system", "proj", ["--legacy-system", "build"], True, ""),
     ("syntax-check", "proj", ["--syntax-check", "good.yh"], True, ""),
     ("syntax-check-bad", "proj", ["--syntax-check", "bad.yh"], True, ""),
     ("emit-asm", "proj", ["--emit-asm", "good.yh"], True, ""),

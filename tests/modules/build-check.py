@@ -55,13 +55,13 @@ def core_src(module):
 
 
 def copy_std_list(dest):
-    """把标准库 list 及其 memory 依赖拷进 dest/libs。
+    """把标准库 list/memory 与 runtime（rt/rt_abi/rt_os）拷进 dest/libs。
 
     cache/proj 引用 libs.list 后，拷贝真实模块的 fixture 必须让点分导入
-    libs.list 落到 <source>/libs/list；list 再按同项目裸名导入 memory，
-    因此两者放在同一项目树内。
+    libs.* 落到 <source>/libs/*；新 runtime 拆分后 errors/support/check/ir
+    等也直接 import libs.rt*，因此统一放在同一项目树内。
     """
-    for module in ("list", "memory"):
+    for module in ("list", "memory", "rt", "rt_abi", "rt_os"):
         shutil.copytree(ROOT / "libs" / module, dest / "libs" / module,
                         ignore=shutil.ignore_patterns(".build"))
 
@@ -73,6 +73,30 @@ COMPILER_BACKEND = None
 COMPILER_TARGET = None
 COMPILER_OPT_LEVEL = None
 
+
+
+def copy_hash_project(parent, subproject=False):
+    """把 libs/hash 拷入 parent/hash，并处理它在 libs 项目内的裸名 rt 导入。
+
+    subproject=True：hash 会写自己的 project.toml，是独立子项目；把 rt 模块
+    放进 hash 项目根，保留裸名导入（子项目看不到父项目的 libs，不能改路径导入）。
+    subproject=False：hash 是 parent 项目内的一个模块；改用 libs.rt* 路径导入，
+    复用 parent/libs 下由 copy_std_list 提供的运行时模块，避免同名歧义。
+    """
+    dest = parent / "hash"
+    shutil.copytree(ROOT / "libs" / "hash", dest,
+                    ignore=shutil.ignore_patterns(".build"))
+    if subproject:
+        for module in ("rt", "rt_abi", "rt_os"):
+            shutil.copytree(ROOT / "libs" / module, dest / module,
+                            ignore=shutil.ignore_patterns(".build"))
+        return
+    api = dest / "api.yh"
+    text = api.read_text()
+    text = text.replace("import rt_os", "import libs.rt_os")
+    text = text.replace("import rt_abi", "import libs.rt_abi")
+    text = text.replace("import rt\n", "import libs.rt\n")
+    api.write_text(text)
 
 
 def windows_support_link(project_root=None):
@@ -373,7 +397,6 @@ case("llvm-front-zero-output", "run", "llvmfront", ".", 0)
 case("llvm-module-ownership", "run", "llvmmodule", ".", 0)
 case("llvm-checked-snapshot", "run", "llvmchecked", ".", 0)
 case("llvm-global-private-data", "run", "llvmprivate", ".", 0)
-case("r3-system-mode", "legacy-system", "legacy-system", ".")
 case("r3-dup2-os-api", "run", "dup2-api", ".", 0)
 case("r3-mkdir-os-api", "run", "mkdir-api", ".", 0)
 case("r3-capture-uses-host-file-flags", "host-capture", "systemless", ".")
@@ -523,8 +546,7 @@ def copy_proj(src, dst):
                 shutil.copytree(source, dst / module, ignore=ignore)
         # C0 起 ast 依赖 cache，cache 依赖标准库 hash；fixture 复制真实模块时
         # 必须把这两层一起带上，否则会在模块解析阶段报 cache/hash 不存在。
-        shutil.copytree(ROOT / "libs" / "hash", dst / "hash",
-                        ignore=shutil.ignore_patterns(".build"))
+        copy_hash_project(dst)
         copy_std_list(dst)
     # 只有引入 check（内部用 strtod 等 C 运行时符号）的 fixture 需要 VC 运行时；
     # 其余 fixture 加上会与 yh 自有 memcpy/malloc 运行时入口冲突（duplicate symbol）。
@@ -539,6 +561,7 @@ def copy_proj(src, dst):
         shutil.copytree(ROOT / "compiler" / "ir", dst / "ir")
         (dst / "ir" / "project.toml").write_text(
             '[project]\nos = "host"\narch = "host"\nname = "yh_ir"\nsource = "."\n')
+        copy_std_list(dst / "ir")
     if src.name == "support":
         # GEN1：support 是真实模块，fixture 以路径依赖消费其公开字节工具。
         # support 的诊断入口委托 errors（叶子基座），类型模型在 types，三者一起拷入。
@@ -558,6 +581,8 @@ def copy_proj(src, dst):
             '[project]\nos = "host"\narch = "host"\nname = "support"\nsource = "."\n'
             '[dependencies]\ntypes = { path = "../types" }\n'
             'errors = { path = "../errors" }\n')
+        for sub in ("support", "types", "table", "errors"):
+            copy_std_list(dst / sub)
     if src.name == "token":
         # GEN1：token 依赖 support；放进 token 依赖项目内保持单项目发现。
         shutil.copytree(ROOT / "compiler" / "token", dst / "token")
@@ -566,6 +591,8 @@ def copy_proj(src, dst):
         shutil.copytree(ROOT / "compiler" / "errors", dst / "token" / "errors")
         (dst / "token" / "project.toml").write_text(
             '[project]\nos = "host"\narch = "host"\nname = "token"\nsource = "."\n')
+        for sub in ("token", "token/support", "token/types", "token/errors"):
+            copy_std_list(dst / sub)
     if src.name in ("llvmtarget", "llvmfront"):
         # 目标模型测试复用实际 gen/proj 源码，并以项目依赖检验公开类型/接口。
         # GEN1 起 gen → support/token；三者各自成项目，路径指向同一份 support。
@@ -585,6 +612,7 @@ def copy_proj(src, dst):
             '[project]\nos = "host"\narch = "host"\nname = "token"\nsource = "."\n'
             '[dependencies]\nsupport = { path = "../support" }\n'
             'errors = { path = "../errors" }\n')
+        copy_std_list(dst)
         # F4 收尾：gen 模块已删除，fixture 不再需要它的子项目。
         shutil.copytree(core_src("proj"), dst / "proj")
         (dst / "proj" / "project.toml").write_text(
@@ -602,8 +630,11 @@ def copy_proj(src, dst):
                 lines.append(f'{dep} = {{ path = "../{dep}" }}')
             (dst / mod / "project.toml").write_text("\n".join(lines) + "\n")
         # cache 依赖标准库 hash：作为子项目拷入并补最小清单。
-        shutil.copytree(ROOT / "libs" / "hash", dst / "hash",
-                        ignore=shutil.ignore_patterns(".build"))
+        copy_hash_project(dst, subproject=True)
+        for sub in ("support", "types", "errors", "token", "proj", "ir", "cache",
+                    "table", "comptime", "ast", "check"):
+            if (dst / sub).is_dir():
+                copy_std_list(dst / sub)
         (dst / "hash" / "project.toml").write_text(
             '[project]\nos = "host"\narch = "host"\nname = "hash"\nsource = "."\n')
         # proj/cache 引用标准库 list：两个子项目各自需要 <source>/libs/list。
@@ -625,8 +656,7 @@ def copy_proj(src, dst):
                        "ast", "check", "cache"):
             shutil.copytree(core_src(module), core / module,
                             ignore=shutil.ignore_patterns("llvm_bridge.yh"))
-        shutil.copytree(ROOT / "libs" / "hash", core / "hash",
-                        ignore=shutil.ignore_patterns(".build"))
+        copy_hash_project(core, subproject=True)
         (core / "hash" / "project.toml").write_text(
             '[project]\nos = "host"\narch = "host"\nname = "hash"\nsource = "."\n')
         copy_std_list(core)
@@ -642,8 +672,7 @@ def copy_proj(src, dst):
                        "ast", "check", "cache"):
             shutil.copytree(core_src(module), core / module,
                             ignore=shutil.ignore_patterns("llvm_bridge.yh"))
-        shutil.copytree(ROOT / "libs" / "hash", core / "hash",
-                        ignore=shutil.ignore_patterns(".build"))
+        copy_hash_project(core, subproject=True)
         (core / "hash" / "project.toml").write_text(
             '[project]\nos = "host"\narch = "host"\nname = "hash"\nsource = "."\n')
         copy_std_list(core)
@@ -659,8 +688,7 @@ def copy_proj(src, dst):
         for module in ("proj", "types", "table", "support", "errors", "token", "lex", "ast", "comptime", "ir", "backend", "check", "cache"):
             shutil.copytree(core_src(module), core / module,
                             ignore=shutil.ignore_patterns("llvm_bridge.yh"))
-        shutil.copytree(ROOT / "libs" / "hash", core / "hash",
-                        ignore=shutil.ignore_patterns(".build"))
+        copy_hash_project(core)
         copy_std_list(core)
         (core / "project.toml").write_text('[project]\nos = "host"\narch = "host"\nname = "checkedcore"\nsource = "."\n')
         # 快照 fixture 现在属于 check 模块；文件名排在 checked_model.yh 之后，
@@ -674,8 +702,7 @@ def copy_proj(src, dst):
         for module in ("proj", "types", "table", "support", "errors", "token", "lex", "ast", "parse", "comptime", "ir", "backend", "builtin", "check", "lower", "cache"):
             shutil.copytree(core_src(module), core / module,
                             ignore=shutil.ignore_patterns("llvm_bridge.yh"))
-        shutil.copytree(ROOT / "libs" / "hash", core / "hash",
-                        ignore=shutil.ignore_patterns(".build"))
+        copy_hash_project(core)
         copy_std_list(core)
         (core / "project.toml").write_text('[project]\nos = "host"\narch = "host"\nname = "lowercore"\nsource = "."\n')
         shutil.copyfile(src / "fixture.yh", dst / "main" / "fixture.yh")
@@ -1381,31 +1408,6 @@ def main():
                        "r3-linux-syscall-is-target-gated",
                        f"Darwin 目标意外接受 Linux 系统调用接口: "
                        f"rc={darwin.returncode}\n{darwin.stderr[-400:]}")
-            return out
-        if c["kind"] == "legacy-system":
-            default = sh([compiler, "build"], cwd=dst)
-            report(default.returncode != 0,
-                   "r3-system-hidden-by-default",
-                   f"默认配置仍暴露 system: rc={default.returncode}\n"
-                   f"{default.stderr[-400:]}")
-            compat = sh([compiler, "build", "--legacy-system"], cwd=dst)
-            report(compat.returncode == 0 and (dst / ".build" / "legacy_system").exists(),
-                   "r3-system-compat-build",
-                   f"兼容配置未提供 system: rc={compat.returncode}\n"
-                   f"{compat.stderr[-400:]}")
-            strict_after = sh([compiler, "build"], cwd=dst)
-            report(strict_after.returncode != 0,
-                   "r3-system-cache-mode-isolation",
-                   f"默认配置复用了兼容缓存: rc={strict_after.returncode}\n"
-                   f"{strict_after.stderr[-400:]}")
-            checked = sh([compiler, "check", "--legacy-system"], cwd=dst)
-            report(checked.returncode == 0,
-                   "r3-system-compat-check",
-                   f"兼容配置语义检查失败: rc={checked.returncode}\n"
-                   f"{checked.stderr[-400:]}")
-            run = sh([compiler, "run", "--legacy-system"], cwd=dst)
-            report(run.returncode == 0, "r3-system-compat-run",
-                   f"兼容配置运行失败: rc={run.returncode}\n{run.stderr[-400:]}")
             return out
         # 其余用例：run 走 yh run，fail/ok 走 yh build。
         r = sh([compiler, "run"] if c["kind"] == "run" else [compiler, "build"],

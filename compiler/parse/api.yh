@@ -1,4 +1,6 @@
 module parse
+import libs.rt_abi
+import libs.rt
 
 import errors
 import support
@@ -105,14 +107,14 @@ pub fn iface_load(path *char, bind_off int, bind_len int) int {
         if (ncap == 0) {
             ncap = 8
         }
-        let nd *proj.ModInfo = malloc((ncap * sizeof(proj.ModInfo)).to_type(u64)).to_type(*proj.ModInfo)
+        let nd *proj.ModInfo = rt_abi.alloc((ncap * sizeof(proj.ModInfo)).to_type(u64)).to_type(*proj.ModInfo)
         if (nd == 0) {
             return errors.fail("内存分配失败")
         }
         if (proj.fs().mod_n > 0) {
-            memcpy(nd, proj.fs().mods, (proj.fs().mod_n * sizeof(proj.ModInfo)).to_type(u64))
+            rt.copy(nd, proj.fs().mods, (proj.fs().mod_n * sizeof(proj.ModInfo)).to_type(u64))
         }
-        free(proj.fs().mods)
+        rt_abi.release(proj.fs().mods)
         proj.fs().mods = nd
         proj.fs().mod_cap = ncap
     }
@@ -494,7 +496,7 @@ pub fn decl_index_file(fi int) int {
     let head int = token.ctx().pos
     let count int = 0
     let cap int = 8
-    let nodes *token.PDecl = malloc((cap * sizeof(token.PDecl)).to_type(u64)).to_type(*token.PDecl)
+    let nodes *token.PDecl = rt_abi.alloc((cap * sizeof(token.PDecl)).to_type(u64)).to_type(*token.PDecl)
     if (nodes == 0) {
         return errors.fail("内存分配失败")
     }
@@ -504,7 +506,7 @@ pub fn decl_index_file(fi int) int {
         let col int = token.ctx().tokens[start].col
         let attrs int = 0
         if (p_cur() == token.TK_AT && parse_attr_list(&attrs) != 0) {
-            free(nodes)
+            rt_abi.release(nodes)
             return -1
         }
         if (p_cur() == token.TK_PUB) {
@@ -516,18 +518,18 @@ pub fn decl_index_file(fi int) int {
             p_adv()
         }
         if (skip_top_decl() != 0) {
-            free(nodes)
+            rt_abi.release(nodes)
             return -1
         }
         if (count == cap) {
             let ncap int = cap * 2
-            let nd *token.PDecl = malloc((ncap * sizeof(token.PDecl)).to_type(u64)).to_type(*token.PDecl)
+            let nd *token.PDecl = rt_abi.alloc((ncap * sizeof(token.PDecl)).to_type(u64)).to_type(*token.PDecl)
             if (nd == 0) {
-                free(nodes)
+                rt_abi.release(nodes)
                 return errors.fail("内存分配失败")
             }
-            memcpy(nd, nodes, (count * sizeof(token.PDecl)).to_type(u64))
-            free(nodes)
+            rt.copy(nd, nodes, (count * sizeof(token.PDecl)).to_type(u64))
+            rt_abi.release(nodes)
             nodes = nd
             cap = ncap
         }
@@ -745,8 +747,12 @@ fn parse_top_decl() int {
     let attr_pos int = token.ctx().pos
     support.fc_at(psession()).c_decl_pub = 0
     support.fc_at(psession()).c_decl_attrs = 0
+    support.fc_at(psession()).c_decl_link_off = -1
+    support.fc_at(psession()).c_decl_link_len = 0
     if (p_cur() == token.TK_AT && parse_attr_list(&support.fc_at(psession()).c_decl_attrs) != 0) {
         support.fc_at(psession()).c_decl_attrs = 0
+        support.fc_at(psession()).c_decl_link_off = -1
+        support.fc_at(psession()).c_decl_link_len = 0
         return -1
     }
     if (p_cur() == token.TK_PUB) {
@@ -759,6 +765,8 @@ fn parse_top_decl() int {
         token.ctx().pos = attr_pos
         support.fc_at(psession()).c_decl_pub = 0
         support.fc_at(psession()).c_decl_attrs = 0
+        support.fc_at(psession()).c_decl_link_off = -1
+        support.fc_at(psession()).c_decl_link_len = 0
         return token.err_tok("comptime 仅支持单独修饰 fn")
     }
     if (support.fc_at(psession()).c_decl_attrs != 0) {
@@ -767,19 +775,33 @@ fn parse_top_decl() int {
                 token.ctx().pos = attr_pos
                 support.fc_at(psession()).c_decl_pub = 0
                 support.fc_at(psession()).c_decl_attrs = 0
+                support.fc_at(psession()).c_decl_link_off = -1
+                support.fc_at(psession()).c_decl_link_len = 0
                 return token.err_tok("inline/noreturn 只能修饰函数")
             }
         } else if (kind != token.TK_FN) {
             token.ctx().pos = attr_pos
             support.fc_at(psession()).c_decl_pub = 0
             support.fc_at(psession()).c_decl_attrs = 0
+            support.fc_at(psession()).c_decl_link_off = -1
+            support.fc_at(psession()).c_decl_link_len = 0
             return token.err_tok("属性只适用于 fn/struct/union/enum，不适用于此声明")
         }
+    }
+    if (support.fc_at(psession()).c_decl_link_off >= 0 && kind != token.TK_FN) {
+        token.ctx().pos = attr_pos
+        support.fc_at(psession()).c_decl_pub = 0
+        support.fc_at(psession()).c_decl_attrs = 0
+        support.fc_at(psession()).c_decl_link_off = -1
+        support.fc_at(psession()).c_decl_link_len = 0
+        return token.err_tok("链接名只用于 @[extern] 函数")
     }
     let result int = parse_top_decl_body()
     if (result == 0) { p_take_block_end() }
     support.fc_at(psession()).c_decl_pub = 0
     support.fc_at(psession()).c_decl_attrs = 0
+    support.fc_at(psession()).c_decl_link_off = -1
+    support.fc_at(psession()).c_decl_link_len = 0
     return result
 }
 

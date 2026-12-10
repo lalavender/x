@@ -1,4 +1,6 @@
 module link
+import libs.rt_os
+import libs.rt_abi
 import errors
 import support
 import backend
@@ -16,11 +18,11 @@ fn mb_link_release(p *LinkPlan) void {
     // RB5：Mach-O 的暂存子目录与临时产物都在这里收尾（rename 成功后 unlink 是空操作）。
     mb_macho_tmp_discard(p.macho_stage, &p.link_dir[0],
         (&p.link_tmp[0]).to_type(*char))
-    if (p.c_projects != 0) { free(p.c_projects.to_type(*void)) }
-    if (p.args != 0) { free(p.args.to_type(*void)) }
-    if (p.paths != 0) { free(p.paths.to_type(*void)) }
-    if (p.cpaths != 0) { free(p.cpaths.to_type(*void)) }
-    if (p.libpaths != 0) { free(p.libpaths.to_type(*void)) }
+    if (p.c_projects != 0) { rt_abi.release(p.c_projects.to_type(*void)) }
+    if (p.args != 0) { rt_abi.release(p.args.to_type(*void)) }
+    if (p.paths != 0) { rt_abi.release(p.paths.to_type(*void)) }
+    if (p.cpaths != 0) { rt_abi.release(p.cpaths.to_type(*void)) }
+    if (p.libpaths != 0) { rt_abi.release(p.libpaths.to_type(*void)) }
     p.c_projects = 0
     p.args = 0
     p.paths = 0
@@ -64,7 +66,7 @@ fn mb_link_prepare(p *LinkPlan) int {
     // LLVM 后端：worker 已用内嵌桥把每个模块直接发成目标命名空间的 obj/<tag>.o，
     // 没有 .s 中间产物，因此跳过「汇编 → 目标」步，链接参数直接收这些对象。
     p.llvm_objects = 1
-    p.c_projects = malloc((project_capacity * sizeof(int)).to_type(u64)) .
+    p.c_projects = rt_abi.alloc((project_capacity * sizeof(int)).to_type(u64)) .
         to_type(*int)
     if (p.c_projects == 0) { return errors.fail("C 项目顺序表内存分配失败") }
     p.c_project_n = 0
@@ -199,7 +201,7 @@ fn mb_link_objects(p *LinkPlan) int {
                 }
             }
             if (object_hit == 0) {
-                unlink(support.arr_cstr(obj_manifest))
+                rt_os.remove_path(support.arr_cstr(obj_manifest))
                 let asm_args [8]*char
                 if (use_yh != 0) {
                     // yh_link asm -t darwin -o <obj> <src>（Linux 目标不带 -t，
@@ -287,7 +289,6 @@ fn mb_link_key(p *LinkPlan) int {
     } else {
         proj.fnv(&p.hlink, 'L')
     }
-    proj.fnv(&p.hlink, ('0' + support.session_at(lsession()).legacy_system).to_type(u8))
     let target_i int = 0
     for proj.cfg().target.triple[target_i] != 0 {
         proj.fnv(&p.hlink, proj.cfg().target.triple[target_i].to_type(u8))
@@ -518,18 +519,18 @@ fn mb_link_args(p *LinkPlan) int {
     } else {
         let tmp_len int = support.append_str(&p.link_tmp[0], 0, p.out_path)
         tmp_len = support.append_str(&p.link_tmp[0], tmp_len, ".yh-tmp.")
-        tmp_len = support.append_int(&p.link_tmp[0], tmp_len, getpid())
+        tmp_len = support.append_int(&p.link_tmp[0], tmp_len, rt_os.process_id())
         p.link_tmp[tmp_len] = 0
     }
-    unlink((&p.link_tmp[0]).to_type(*char))
+    rt_os.remove_path((&p.link_tmp[0]).to_type(*char))
     p.argc = p.total_rows + p.c_object_n + p.c_lib_n + p.link_lib_n * 2 +
         li_runtime_count(p.li) + 48 +
         (p.library_search_count * 2) +
         p.selfhost_flag_n
     p.args = support.alloc((p.argc * sizeof(*char)).to_type(u64)).to_type(**char)
-    p.paths = malloc((p.total_rows * 900).to_type(u64)).to_type(*u8)
-    p.cpaths = malloc(((p.c_object_n > 0 ? p.c_object_n : 1) * 700).to_type(u64)).to_type(*u8)
-    p.libpaths = malloc(((p.c_lib_n > 0 ? p.c_lib_n : 1) * 128).to_type(u64)).to_type(*u8)
+    p.paths = rt_abi.alloc((p.total_rows * 900).to_type(u64)).to_type(*u8)
+    p.cpaths = rt_abi.alloc(((p.c_object_n > 0 ? p.c_object_n : 1) * 700).to_type(u64)).to_type(*u8)
+    p.libpaths = rt_abi.alloc(((p.c_lib_n > 0 ? p.c_lib_n : 1) * 128).to_type(u64)).to_type(*u8)
     if (p.args == 0 || p.paths == 0 || p.cpaths == 0 || p.libpaths == 0) {
         return errors.fail("链接 argv 缓冲分配失败")
     }
@@ -539,10 +540,10 @@ fn mb_link_args(p *LinkPlan) int {
     if (p.use_macho == 0) {
         let tmp_len int = support.append_str(&p.link_tmp[0], 0, p.out_path)
         tmp_len = support.append_str(&p.link_tmp[0], tmp_len, ".yh-tmp.")
-        tmp_len = support.append_int(&p.link_tmp[0], tmp_len, getpid())
+        tmp_len = support.append_int(&p.link_tmp[0], tmp_len, rt_os.process_id())
         p.link_tmp[tmp_len] = 0
     }
-    unlink((&p.link_tmp[0]).to_type(*char))
+    rt_os.remove_path((&p.link_tmp[0]).to_type(*char))
     p.next_arg = 0
     if (p.use_macho != 0) {
         p.next_arg = mb_macho_link_prefix(p.args, (&p.link_tmp[0]).to_type(*char))
@@ -784,25 +785,25 @@ fn mb_link_exec(p *LinkPlan) int {
                 p.args + p.extra_start, p.extra_count, (&p.link_tmp[0]).to_type(*char)) :
             cmd_process_run(&p.args[0])
     if (link_rc == -2) {
-        unlink((&p.link_tmp[0]).to_type(*char))
+        rt_os.remove_path((&p.link_tmp[0]).to_type(*char))
         return errors.fail("lld 不可重入：链接 worker 已结束，未发布输出")
     }
     if (link_rc != 0) {
         mb_link_trace(p, 1)
-        unlink((&p.link_tmp[0]).to_type(*char))
+        rt_os.remove_path((&p.link_tmp[0]).to_type(*char))
         return errors.fail_path("链接失败: ", p.out_path)
     }
     if (mb_object_machine_matches((&p.link_tmp[0]).to_type(*char)) == 0) {
-        unlink((&p.link_tmp[0]).to_type(*char))
+        rt_os.remove_path((&p.link_tmp[0]).to_type(*char))
         return errors.fail_path("链接产物架构与当前 target 不符: ", p.out_path)
     }
     if (p.use_macho != 0
         && mb_darwin_executable_matches((&p.link_tmp[0]).to_type(*char)) == 0) {
-        unlink((&p.link_tmp[0]).to_type(*char))
+        rt_os.remove_path((&p.link_tmp[0]).to_type(*char))
         return errors.fail_path("Darwin 链接产物版本或代码签名校验失败: ", p.out_path)
     }
-    if (rename((&p.link_tmp[0]).to_type(*char), p.out_path) != 0) {
-        unlink((&p.link_tmp[0]).to_type(*char))
+    if (rt_os.rename_path((&p.link_tmp[0]).to_type(*char), p.out_path) != 0) {
+        rt_os.remove_path((&p.link_tmp[0]).to_type(*char))
         return errors.fail_path("无法发布链接产物: ", p.out_path)
     }
     let final_hash u64 = proj.hash_init()

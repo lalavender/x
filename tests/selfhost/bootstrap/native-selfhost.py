@@ -130,12 +130,14 @@ def seed_supports_llvm(seed: Path) -> bool:
     probe.parent.mkdir(parents=True, exist_ok=True)
     probe.write_text(
         "module main;\n\n"
+        "@[extern \"__yh_runtime_malloc\"] fn rt_malloc(size u64) *void\n"
+        "@[extern \"__yh_runtime_free\"] fn rt_free(p *void) void\n\n"
         "fn main() int {\n"
-        "    let p *u8 = malloc(8).to_type(*u8);\n"
+        "    let p *u8 = rt_malloc(8).to_type(*u8);\n"
         "    if (p == 0) { return 1; }\n"
         "    p[0] = 65; p[1] = 0;\n"
         "    printf(\"%s\\n\", p.to_type(*char));\n"
-        "    free(p.to_type(*void));\n"
+        "    rt_free(p.to_type(*void));\n"
         "    return 0;\n"
         "}\n", encoding="utf-8")
     if sys.platform.startswith("win"):

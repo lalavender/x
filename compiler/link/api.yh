@@ -1,4 +1,7 @@
 module link
+import libs.rt_os
+import libs.rt_abi
+import libs.rt
 
 import errors
 import support
@@ -84,14 +87,14 @@ pub fn mb_darwin_executable_matches(path *char) int {
     let min_parts [3]int
     let minimum *char = cmd_darwin_min_os()
     if (minimum == 0 || cmd_darwin_version(minimum.to_type(*u8),
-            strlen(minimum).to_type(int), &min_text[0], &min_parts[0]) != 0
+            rt.length(minimum).to_type(int), &min_text[0], &min_parts[0]) != 0
         || min_parts[1] > 255 || min_parts[2] > 255) {
         return 0
     }
     let sdk_version *char = cmd_darwin_sdk_version()
     let sdk_parts [3]int
     if (sdk_version == 0 || cmd_darwin_version(sdk_version.to_type(*u8),
-            strlen(sdk_version).to_type(int), &min_text[0], &sdk_parts[0]) != 0
+            rt.length(sdk_version).to_type(int), &min_text[0], &sdk_parts[0]) != 0
         || sdk_parts[1] > 255 || sdk_parts[2] > 255) {
         return 0
     }
@@ -164,7 +167,7 @@ pub fn mb_lld_darwin_enabled() int {
 fn mb_macho_tmp_split(out_path *char, dir_cap int, dir_out *u8,
     file_cap int, file_out *u8) int {
     if (out_path == 0 || dir_out == 0 || file_out == 0) { return -1 }
-    let total int = strlen(out_path).to_type(int)
+    let total int = rt.length(out_path).to_type(int)
     if (total <= 0) { return -1 }
     // 最后一个 '/' 之后是 basename；dir 前缀保留末尾的 '/'。
     let cut int = 0
@@ -173,7 +176,7 @@ fn mb_macho_tmp_split(out_path *char, dir_cap int, dir_out *u8,
         if (out_path[i] == '/') { cut = i + 1 }
         i += 1
     }
-    let pid int = getpid()
+    let pid int = rt_os.process_id()
     if (pid <= 0) { return -1 }
     let pid_digits int = 1
     let scaled int = pid
@@ -222,12 +225,12 @@ fn mb_macho_link_stage(out_path *char, dir *u8, dir_cap int,
     if (mb_macho_tmp_split(out_path, dir_cap, dir, file_cap, file) != 0) {
         return errors.fail_path("Darwin 链接产物路径过长: ", out_path)
     }
-    if (mkdir(support.arr_cstr(dir), 493) != 0) {
+    if (rt_os.make_dir(support.arr_cstr(dir), 493) != 0) {
         // pid 复用：上一轮被强杀的进程可能留下同名暂存目录/文件，
         // 清掉残留后再试一次，避免把崩溃残骸当成链接错误。
-        unlink(support.arr_cstr(file))
+        rt_os.remove_path(support.arr_cstr(file))
         rmdir(support.arr_cstr(dir))
-        if (mkdir(support.arr_cstr(dir), 493) != 0) {
+        if (rt_os.make_dir(support.arr_cstr(dir), 493) != 0) {
             return errors.fail_path("无法创建 Darwin 链接暂存目录: ", out_path)
         }
     }
@@ -240,7 +243,7 @@ fn mb_macho_link_stage(out_path *char, dir *u8, dir_cap int,
 // 只删文件；stage 非 0 表示 Darwin 暂存子目录，删残余产物后再移除目录，
 // 失败路径因此不会留下空目录。所有错误都被忽略：收尾不改变链接结论。
 fn mb_macho_tmp_discard(stage int, dir *u8, file *char) void {
-    if (file != 0 && file[0] != 0) { unlink(file) }
+    if (file != 0 && file[0] != 0) { rt_os.remove_path(file) }
     if (stage != 0 && dir != 0 && dir[0] != 0) { rmdir((&dir[0]).to_type(*char)) }
 }
 
@@ -321,7 +324,7 @@ pub fn mb_lld_linux_enabled() int {
 // 子进程只负责写临时输出并立即退出；父进程依据返回码决定是否发布。
 pub fn mb_lld_link_worker(objects **char, object_count int, extra_args **char,
     extra_count int, output *char) int {
-    let child int = fork()
+    let child int = rt_os.fork_process()
     if (child < 0) { return errors.fail("无法启动内嵌 lld worker") }
     if (child == 0) {
         let diagnostic [backend.LLVM_LLD_DIAG]u8
@@ -331,13 +334,13 @@ pub fn mb_lld_link_worker(objects **char, object_count int, extra_args **char,
         if (status != 0) {
             if (diagnostic[0] != 0) {
                 support.write_all(2, &diagnostic[0],
-                    strlen((&diagnostic[0]).to_type(*char)).to_type(int))
+                    rt.length((&diagnostic[0]).to_type(*char)).to_type(int))
                 support.write_all(2, "\n".to_type(*u8), 1)
             }
-            if (status == -2) { exit(253) }
-            exit(1)
+            if (status == -2) { rt_abi.exit_now(253) }
+            rt_abi.exit_now(1)
         }
-        exit(0)
+        rt_abi.exit_now(0)
     }
     let status int = cmd_process_status(child)
     if (status == 253) { return -2 }
@@ -459,14 +462,14 @@ pub fn li_select_add(li *LiState, off int, plen int) int {
     if (li.select_n == li.select_cap) {
         let ncap int = li.select_cap * 2
         if (ncap == 0) { ncap = 4 }
-        let no *int = malloc((ncap * sizeof(int)).to_type(u64)).to_type(*int)
-        let nl *int = malloc((ncap * sizeof(int)).to_type(u64)).to_type(*int)
+        let no *int = rt_abi.alloc((ncap * sizeof(int)).to_type(u64)).to_type(*int)
+        let nl *int = rt_abi.alloc((ncap * sizeof(int)).to_type(u64)).to_type(*int)
         if (no == 0 || nl == 0) { return errors.fail("--link 选择表内存分配失败") }
         if (li.select_n > 0) {
-            memcpy(no, li.select_off, (li.select_n * sizeof(int)).to_type(u64))
-            memcpy(nl, li.select_len, (li.select_n * sizeof(int)).to_type(u64))
-            free(li.select_off.to_type(*void))
-            free(li.select_len.to_type(*void))
+            rt.copy(no, li.select_off, (li.select_n * sizeof(int)).to_type(u64))
+            rt.copy(nl, li.select_len, (li.select_n * sizeof(int)).to_type(u64))
+            rt_abi.release(li.select_off.to_type(*void))
+            rt_abi.release(li.select_len.to_type(*void))
         }
         li.select_off = no
         li.select_len = nl
@@ -556,7 +559,7 @@ pub fn cmd_mkdirs(path *char) int {
     if (path == 0) {
         return -1
     }
-    let n int = strlen(path).to_type(int)
+    let n int = rt.length(path).to_type(int)
     if (n <= 0 || n > 1096) {
         return -1
     }
@@ -593,7 +596,7 @@ pub fn cmd_mkdirs(path *char) int {
 // cmd_process_status：把 waitpid 的状态字转换为普通退出码或信号退出码。
 fn cmd_process_status(pid int) int {
     let status int = 0
-    if (pid <= 0 || waitpid(pid, &status, 0) != pid) {
+    if (pid <= 0 || rt_os.wait_pid(pid, &status, 0) != pid) {
         return -1
     }
     if ((status & 127) == 0) {
@@ -613,13 +616,13 @@ pub fn cmd_process_run(argv **char) int {
         for argv[count] != 0 { count += 1 }
         return yh_win_spawn_wait(argv, count)
     } $else {
-        let pid int = fork()
+        let pid int = rt_os.fork_process()
         if (pid < 0) {
             return -1
         }
         if (pid == 0) {
-            execvp(argv[0], argv)
-            exit(127)
+            rt_os.exec_search(argv[0], argv)
+            rt_abi.exit_now(127)
         }
         return cmd_process_status(pid)
     }
@@ -638,11 +641,11 @@ fn cmd_process_capture(argv **char, capture_path *char,
         let count int = 0
         for argv[count] != 0 { count += 1 }
         if (yh_win_spawn_capture(argv, count, capture_path) != 0) {
-            unlink(capture_path)
+            rt_os.remove_path(capture_path)
             return -1
         }
     } $else {
-        let pid int = fork()
+        let pid int = rt_os.fork_process()
         if (pid < 0) {
             return -1
         }
@@ -653,31 +656,31 @@ fn cmd_process_capture(argv **char, capture_path *char,
             }
             let out_fd int = open(capture_path, flags, 0x1a4)
             if (out_fd < 0) {
-                exit(126)
+                rt_abi.exit_now(126)
             }
-            if (dup2(out_fd, 1) < 0) {
-                close(out_fd)
-                exit(126)
+            if (rt_os.dup2_fd(out_fd, 1) < 0) {
+                rt_os.close_fd(out_fd)
+                rt_abi.exit_now(126)
             }
-            close(out_fd)
-            execvp(argv[0], argv)
-            exit(127)
+            rt_os.close_fd(out_fd)
+            rt_os.exec_search(argv[0], argv)
+            rt_abi.exit_now(127)
         }
         if (cmd_process_status(pid) != 0) {
-            unlink(capture_path)
+            rt_os.remove_path(capture_path)
             return -1
         }
     }
     let in_fd int = open(capture_path, 0)
     if (in_fd < 0) {
-        unlink(capture_path)
+        rt_os.remove_path(capture_path)
         return -1
     }
     let total int = 0
     let failed int = 0
     let chunk [512]u8
     for 1 {
-        let got i64 = read(in_fd, (&chunk[0]).to_type(*u8), 512)
+        let got i64 = rt_os.read_fd(in_fd, (&chunk[0]).to_type(*u8), 512)
         if (got < 0) {
             failed = 1
             break
@@ -697,8 +700,8 @@ fn cmd_process_capture(argv **char, capture_path *char,
         }
         total += count
     }
-    close(in_fd)
-    unlink(capture_path)
+    rt_os.close_fd(in_fd)
+    rt_os.remove_path(capture_path)
     if (failed != 0) {
         return -1
     }
@@ -755,7 +758,7 @@ pub fn mb_coff_link_child(path *char) int {
         (&diag[0]).to_type(*char))
     if (rc != 0) {
         if (diag[0] != 0) {
-            support.write_all(2, &diag[0], strlen((&diag[0]).to_type(*char)).to_type(int))
+            support.write_all(2, &diag[0], rt.length((&diag[0]).to_type(*char)).to_type(int))
             support.write_all(2, "\n".to_type(*u8), 1)
         } else {
             // 空诊断会让链接失败完全静默；至少报出 lld 返回码，便于定位。

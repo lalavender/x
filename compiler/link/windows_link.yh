@@ -1,4 +1,7 @@
 module link
+import libs.rt_os
+import libs.rt_abi
+import libs.rt
 import errors
 import support
 import proj
@@ -197,7 +200,7 @@ fn mb_coff_write_rsp(path *char, argv **char, argc int) int {
     let i int = 0
     for i < argc {
         let arg *char = argv[i]
-        let len int = strlen(arg).to_type(int)
+        let len int = rt.length(arg).to_type(int)
         let j int = 0
         for j < len {
             if (arg[j] == '\n') { failed = 1 }
@@ -207,9 +210,9 @@ fn mb_coff_write_rsp(path *char, argv **char, argc int) int {
         if (failed == 0 && support.write_all(fd, "\n".to_type(*u8), 1) != 0) { failed = 1 }
         i += 1
     }
-    let cl int = close(fd)
+    let cl int = rt_os.close_fd(fd)
     if (failed != 0 || cl != 0) {
-        unlink(path)
+        rt_os.remove_path(path)
         return -1
     }
     return 0
@@ -223,13 +226,13 @@ fn mb_coff_forward_diag(path *char) int {
     if (fd < 0) { return -1 }
     let buf [2048]u8
     let rc int = 0
-    let n i64 = read(fd, &buf[0], 2048)
+    let n i64 = rt_os.read_fd(fd, &buf[0], 2048)
     for n > 0 {
         if (support.write_all(2, &buf[0], n.to_type(int)) != 0) { rc = -1 }
-        n = read(fd, &buf[0], 2048)
+        n = rt_os.read_fd(fd, &buf[0], 2048)
     }
-    close(fd)
-    unlink(path)
+    rt_os.close_fd(fd)
+    rt_os.remove_path(path)
     return rc
 }
 
@@ -247,7 +250,7 @@ fn mb_coff_link_worker(argv **char, argc int, output *char) int {
             let rsp [1100]u8
             let rn int = support.append_str(&rsp[0], 0, output)
             let rn2 int = support.append_str(&rsp[0], rn, ".rsp.")
-            let rn3 int = support.append_int(&rsp[0], rn2, getpid())
+            let rn3 int = support.append_int(&rsp[0], rn2, rt_os.process_id())
             rsp[rn3] = 0
             if (mb_coff_write_rsp(support.arr_cstr(&rsp[0]), argv, argc) != 0) {
                 return errors.fail("无法写 COFF 链接响应文件")
@@ -255,7 +258,7 @@ fn mb_coff_link_worker(argv **char, argc int, output *char) int {
             // 子进程就是编译器自身：用 link 模块的 argv0 窄口（与 Darwin 一致）。
             // 相对路径在子进程继承同一 cwd 时同样可用，垫片会把分隔符规范化。
             if (argv0() == 0 || argv0()[0] == 0) {
-                unlink(support.arr_cstr(&rsp[0]))
+                rt_os.remove_path(support.arr_cstr(&rsp[0]))
                 return errors.fail("无法解析编译器自身路径")
             }
             let spawn_args [4]*char
@@ -272,13 +275,13 @@ fn mb_coff_link_worker(argv **char, argc int, output *char) int {
             errp[en] = 0
             let rc int = yh_win_spawn_link(&spawn_args[0], 3, support.arr_cstr(&errp[0]))
             mb_coff_forward_diag(support.arr_cstr(&errp[0]))
-            unlink(support.arr_cstr(&rsp[0]))
+            rt_os.remove_path(support.arr_cstr(&rsp[0]))
             return rc == 0 ? 0 : -1
         } $else {
             return errors.fail("无 fork 宿主只有 Windows 已接线")
         }
     }
-    let child int = fork()
+    let child int = rt_os.fork_process()
     if (child < 0) { return errors.fail("无法启动内嵌 lld worker") }
     if (child == 0) {
         let diagnostic [backend.LLVM_LLD_DIAG]u8
@@ -287,13 +290,13 @@ fn mb_coff_link_worker(argv **char, argc int, output *char) int {
         if (status != 0) {
             if (diagnostic[0] != 0) {
                 support.write_all(2, &diagnostic[0],
-                    strlen((&diagnostic[0]).to_type(*char)).to_type(int))
+                    rt.length((&diagnostic[0]).to_type(*char)).to_type(int))
                 support.write_all(2, "\n".to_type(*u8), 1)
             }
-            if (status == -2) { exit(253) }
-            exit(1)
+            if (status == -2) { rt_abi.exit_now(253) }
+            rt_abi.exit_now(1)
         }
-        exit(0)
+        rt_abi.exit_now(0)
     }
     let status int = cmd_process_status(child)
     if (status == 253) { return -2 }

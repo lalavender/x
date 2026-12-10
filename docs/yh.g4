@@ -83,9 +83,12 @@ attributeGroup
     ;
 
 // comptime、noreturn 与将来未知属性均保持普通标识符；extern / inline
-// 是保留字 token。由语义检查负责识别属性名称及适用范围。
+// 是保留字 token。extern 后可选一个字符串字面量作为显式链接名。
+// 由语义检查负责识别属性名称及适用范围。
 attributeName
-    : IDENT | 'extern' | 'inline'
+    : 'extern' STRING?
+    | 'inline'
+    | IDENT
     ;
 
 attributedDecl
@@ -230,12 +233,13 @@ paramList
     ;
 
 // 参数：`name Type`（普通）或 `name ... Type`（类型化变参）。
-// 裸 `...`（ELLIPSIS）是仅供内置 prelude（printf 类异质变参）使用的逃生舱，
-// 内部走传统 va_list 机制，用户代码不应使用。
+// 类型化变参可出现在参数表任意位置，至多一个；调用点前段从左取、
+// 后段从右取、中间全部进切片。裸 `...`（ELLIPSIS）仍是仅供 prelude
+// 使用的 C 变参逃生舱，用户代码在语义阶段拒绝。
 param
     : IDENT ELLIPSIS typeRef   // 类型化变参：`a ... int`，体内为 `[]int`
     | IDENT typeRef            // 普通参数：`a int`
-    | ELLIPSIS                 // 无类型变参（仅 prelude）
+    | ELLIPSIS                 // 无类型 C 变参（仅 prelude）
     ;
 
 // --- type 声明（类型别名）---

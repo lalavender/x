@@ -2,8 +2,9 @@
 
 修改时间：2026-12-03（链接 manifest 按输出拆分）
 
-状态：**当前实现设计（C0–C4 已落地）**，记录 `yh build` 的四层缓存、全局
-content store 与接口就绪机制；链接驱动分离等剩余目标见
+状态：**当前实现设计（C0–C4 已落地）**，记录 `yh build` 的三层缓存
+（模块对象、函数 check 切片、链接）、全局 content store 与接口就绪机制。
+函数级 IR 缓存（`.fir`）已于 2026-12-09 删除；链接驱动分离等剩余目标见
 [架构设计](yh-架构设计.md) §6.5 与 `docs/todo.md` 的 S0–S6。
 
 ---
@@ -14,7 +15,6 @@ content store 与接口就绪机制；链接驱动分离等剩余目标见
 
 - 模块接口/对象缓存；
 - 函数 check 切片缓存；
-- 函数 IR 缓存；
 - 链接缓存；
 - InterfaceReady/session 调度标记；
 - 键、manifest、命中、提交、失效、原子性与当前边界。
@@ -53,10 +53,6 @@ content store 与接口就绪机制；链接驱动分离等剩余目标见
 函数 check 切片缓存
   → 命中：跳过函数体解析/语义检查/AST 捕获
 
-函数 IR 缓存
-  → 命中：跳过 lowering
-  → 注意：不跳过整模块 LLVM 文本生成/桥发射
-
 链接缓存
   → 命中：跳过 lld/平台链接器
 
@@ -64,13 +60,12 @@ InterfaceReady
   → 调度标记：提供方接口可提前发布；不是持久内容缓存
 ```
 
-四层缓存的实现位置不同：
+三层缓存的实现位置不同：
 
 | 层 | 实现 |
 | --- | --- |
 | 模块接口/对象 | `build/module_cache.yh`、`build/module_emit.yh` |
 | 函数 check | `build/function_ir_cache.yh`、`ast/module_snapshot_check_*` |
-| 函数 IR | `build/function_ir_cache.yh`、`lower/module_snapshot_lower_cache.yh`、`ir/ssa_module_40/50` |
 | 链接 | `link/link_plan.yh`（键/阶段）+ `link/link_cache.yh`（manifest 写入） |
 | 路径/键原语 | `proj/proj_40_art.yh` |
 
@@ -92,7 +87,6 @@ InterfaceReady
     firc/<project>-<module>/
       index
       index.check
-      <key>.fir
       <key>.fchk
     manifest/link.<out-hash>.manifest  # 每个输出一份链接缓存
     manifest/link.manifest             # 完成过链接的固定哨兵
@@ -120,7 +114,7 @@ C4 新增全局内容寻址缓存（默认开启，`YH_CACHE=off` 关闭）：
   v1/lock                 全局写锁（C6 flock）
 ```
 
-模块 obj/.s.i/.s.ct 与函数 `.fchk`/`.fir` 内容进入 outputs；最终可执行文件
+模块 obj/.s.i/.s.ct 与函数 `.fchk` 内容进入 outputs；最终可执行文件
 仍只写项目 `.build`。读取时重算 OutputID；损坏/缺失按 miss。项目
 `.build/index/<tag>` 只存 64 hex ActionID。C6 增加同项目构建锁、全局写锁、
 `yh cache info/clean/trim/verify`、按大小/年龄 trim 与 `YH_CACHE_DEBUG`。
@@ -159,7 +153,7 @@ LLVM 路径下对象是**模块级** `<tag>.o`；`module_obj_row` 的按文件�
 - 编译器自身二进制内容身份；
 - LLVM 桥版本与桥 ABI；
 - Darwin 部署目标/PIC；
-- 模块符号后缀、入口标记、`legacy_system`；
+- 模块符号后缀、入口标记；
 - 模块的**项目相对**目录（同项目内同名不同目录仍能区分；绝对路径不入键，
   这样把同一项目复制到别的目录仍按 ActionID 全局命中）；
 - `yh test` 的测试选择摘要（仅测试模式）。
@@ -259,7 +253,10 @@ pass2b 解析每个声明时：
 
 ---
 
-## 6. 函数 IR 缓存
+## 6. 函数 IR 缓存（2026-12-09 删除）
+
+> 生产构建实测 `.fir=0`；`firc_load`/`firc_commit` 与 worker 调用已删除，
+> lowering 始终重新执行。下面的格式与键说明仅作历史记录，不再是当前实现。
 
 ### 6.1 文件
 
@@ -448,9 +445,9 @@ prepare → objects → key → args → libs → exec
 重点：
 
 1. **模块缓存按整模块源内容失效**：改注释也会让模块缓存 miss，worker 仍会跑；
-   但函数 check/IR 缓存可以继续 hit。
-2. **函数 IR 缓存只省 lowering，不省整模块 LLVM 发射**：单函数改动仍会重跑
-   整模块后端；对象粒度固定模块级（ADR-0020），不通过文件/函数对象解决。
+   但函数 check 切片缓存可以继续 hit。
+2. **函数 IR 缓存已删除**：单函数改动仍会重跑整模块 lowering；对象粒度固定
+   模块级（ADR-0020），不通过文件/函数对象解决。
 
 ---
 
@@ -462,7 +459,7 @@ prepare → objects → key → args → libs → exec
 
 - 若 `<build>/manifest/link.manifest` 不存在（刚清空 `.build` / 冷构建）：
   - `support.ctl().firc_write_off = 1`；
-  - worker 不写 `.fchk` / `.fir`；
+  - worker 不写 `.fchk`；
   - 原因：capture 占冷编约四成时间，写下的记录在下一轮清空后不会被读。
 
 `manifest/link.manifest` 作为“完成过链接”的哨兵存在后才允许写函数缓存；
@@ -551,7 +548,6 @@ build/
 | 模块缓存 tag | `"yh-iface-cache-5-ct"` | `build/module_emit.yh` |
 | 缓存键 schema | `CACHE_SCHEMA_VERSION = 3` | `cache/api.yh` |
 | check 切片 | `CHECKED_SLICE_VERSION = 5` | `ast/module_snapshot_check_slice.yh` |
-| 函数 IR 缓存 | `IR_FUNCTION_CACHE_VERSION = 3` | `ir/ssa_module_40_function_cache.yh` |
 | 函数缓存记录头 | 40 字节 | `ir/ssa_module_40_function_cache.yh` |
 | 模块 manifest | 128 字节（4×SHA-256） | `build/module_cache.yh` |
 | link manifest | 32 字节 | `link/link_plan.yh` / `link/link_cache.yh` |
@@ -587,7 +583,8 @@ build/
 
 ## 15. 设计结论
 
-- 当前缓存是“模块对象 + 函数 check 切片 + 函数 IR + 链接”四层独立缓存。
+- 当前缓存是“模块对象 + 函数 check 切片 + 链接”三层独立缓存；函数 IR
+  缓存已于 2026-12-09 删除。
 - 模块级缓存最有效：命中直接跳过整个 worker；对象粒度固定模块级，文件级
   对象不做、函数级 `.o` 暂缓（[ADR-0020](../adr/0020-yh对象粒度停在模块级.md)）。
 - 函数级缓存只省前端/lowering，不省整模块 LLVM 发射；这是明确接受的成本，

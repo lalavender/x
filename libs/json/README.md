@@ -133,5 +133,5 @@ YT4-P1。
 
 - JSONTestSuite 一致性语料与 Python 差分（J5）。
 - 分配失败注入与低预算门（J4）。
-- `just test-json-install` 仓库外导入验收（J7）。
+- 仓库外导入验收（J7，未实现）。
 - JCS 规范模式、大对象哈希索引、流式 SAX、JSON Pointer（J8，按需）。

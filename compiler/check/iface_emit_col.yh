@@ -1,4 +1,7 @@
 module check
+import libs.rt_os
+import libs.rt_abi
+import libs.rt
 import support
 import comptime
 import errors
@@ -17,16 +20,16 @@ fn iface_ct_write(path *char) int {
     let tn int = 0
     tn = support.append_str(tmp, tn, path)
     tn = support.append_str(tmp, tn, ".tmp.")
-    tn = support.append_int(tmp, tn, getpid())
+    tn = support.append_int(tmp, tn, rt_os.process_id())
     tmp[tn] = 0
     let flags int = 0x241
     if (support.tg_host_darwin() != 0) { flags = 0x601 }
     let fd int = open(support.arr_cstr(tmp), flags, 0x1a4)
     if (fd < 0) { return errors.fail_path("无法创建 CT 接口: ", path) }
     let wr int = support.write_all(fd, state().iface.buf, state().iface.len)
-    let cr int = close(fd)
-    if (wr != 0 || cr != 0 || rename(support.arr_cstr(tmp), path) != 0) {
-        unlink(support.arr_cstr(tmp))
+    let cr int = rt_os.close_fd(fd)
+    if (wr != 0 || cr != 0 || rt_os.rename_path(support.arr_cstr(tmp), path) != 0) {
+        rt_os.remove_path(support.arr_cstr(tmp))
         return errors.fail_path("无法发布 CT 接口: ", path)
     }
     return 0
@@ -41,8 +44,8 @@ fn iface_ct_write(path *char) int {
 
 // iface_ct_col_reset：释放当前函数的改写映射与 token 位置快照。
 fn iface_ct_col_reset() void {
-    if (state().iface.ct_col_maps != 0) { free(state().iface.ct_col_maps.to_type(*void)) }
-    if (state().iface.ct_col_saved != 0) { free(state().iface.ct_col_saved.to_type(*void)) }
+    if (state().iface.ct_col_maps != 0) { rt_abi.release(state().iface.ct_col_maps.to_type(*void)) }
+    if (state().iface.ct_col_saved != 0) { rt_abi.release(state().iface.ct_col_saved.to_type(*void)) }
     state().iface.ct_col_maps = 0
     state().iface.ct_col_n = 0
     state().iface.ct_col_cap = 0
@@ -60,15 +63,15 @@ fn iface_ct_col_reset() void {
 fn iface_ct_col_grow() int {
     let next_cap int = state().iface.ct_col_cap * 2
     if (next_cap == 0) { next_cap = 16 }
-    let next *IfaceCtColMap = malloc(
+    let next *IfaceCtColMap = rt_abi.alloc(
         (next_cap * sizeof(IfaceCtColMap)).to_type(u64)) .
         to_type(*IfaceCtColMap)
     if (next == 0) { return errors.fail("CT 列映射分配失败") }
     if (state().iface.ct_col_n > 0) {
-        memcpy(next, state().iface.ct_col_maps,
+        rt.copy(next, state().iface.ct_col_maps,
             (state().iface.ct_col_n * sizeof(IfaceCtColMap)).to_type(u64))
     }
-    if (state().iface.ct_col_maps != 0) { free(state().iface.ct_col_maps.to_type(*void)) }
+    if (state().iface.ct_col_maps != 0) { rt_abi.release(state().iface.ct_col_maps.to_type(*void)) }
     state().iface.ct_col_maps = next
     state().iface.ct_col_cap = next_cap
     return 0
@@ -222,7 +225,7 @@ fn iface_ct_col_parse(start int, end int) int {
         return errors.fail_path("CT 列映射格式无效: ", support.src_ctx_at(psession()).path)
     }
     if (count > 0) {
-        state().iface.ct_col_maps = malloc((count * sizeof(IfaceCtColMap)).to_type(u64)) .
+        state().iface.ct_col_maps = rt_abi.alloc((count * sizeof(IfaceCtColMap)).to_type(u64)) .
             to_type(*IfaceCtColMap)
         if (state().iface.ct_col_maps == 0) {
             iface_ct_col_reset()
@@ -280,7 +283,7 @@ fn iface_ct_col_apply(body_token int,
     if (state().iface.ct_col_n <= 0) { return 0 }
     let count int = body_after - body_token
     if (count <= 0) { return errors.fail("CT 列映射函数体范围无效") }
-    state().iface.ct_col_saved = malloc((count * sizeof(IfaceCtTokPosition)).to_type(u64)) .
+    state().iface.ct_col_saved = rt_abi.alloc((count * sizeof(IfaceCtTokPosition)).to_type(u64)) .
         to_type(*IfaceCtTokPosition)
     if (state().iface.ct_col_saved == 0) { return errors.fail("CT token 位置快照分配失败") }
     let brace_line int = token.ctx().tokens[body_token].line
