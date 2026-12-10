@@ -9,7 +9,6 @@ import table
 import ast
 import ir
 import proj
-import cache
 import errors
 
 // ============================================================================
@@ -627,77 +626,10 @@ fn checked_lower_build_functions(l *CheckedLower, ir_types *ir.IRType) int {
                 l.reason = "内部错误：函数符号缺失"
                 return -1
             }
-            // LA3：函数键只覆盖本函数 token 流与模块环境；命中时合并迷你模块，
-            // 未命中才重新 lowering。cache 禁用时行为与 LA2b 完全相同。
-            let key [ir.IR_FUNCTION_CACHE_KEY_SIZE]u8
-            let cacheable int = 0
-            if (l.cache_enabled != 0
-                && checked_function_key(l, i, l.cache_env, &key[0]) == 0) {
-                cacheable = 1
-            }
-            if (cacheable != 0) {
-                let entry *ir.IRFunctionCacheEntry = ir.ir_function_cache_set_find(
-                    l.cache_in, support.arr_cstr(&key[0]))
-                let data *u8 = 0
-                let size int = 0
-                let owned int = 0
-                if (entry != 0) {
-                    data = entry.data
-                    size = entry.size
-                } else {
-                    // 本地索引/记录缺失时查全局 content store；IR 键同时是
-                    // ActionID，命中后仍走同一套 merge 校验。
-                    if (cache.store_lookup(cache.store_task_at(errors.current_root().to_type(*void)), support.arr_cstr(&key[0]),
-                            cache.OUTPUT_IR, &data, &size) == 1) {
-                        owned = 1
-                    }
-                }
-                if (data != 0 && size > 0) {
-                    let merged int = ir.ir_function_cache_merge(l.output,
-                        data, size, l.cache_env, name, found)
-                    if (merged == 0) {
-                        l.cache_hits += 1
-                        if (owned != 0) { rt_abi.release(data.to_type(*void)) }
-                        if (ir.ir_function_cache_set_add(l.cache_out,
-                                support.arr_cstr(&key[0]), 0, 0) != 0) {
-                            rt_abi.release(name.to_type(*void))
-                            return -1
-                        }
-                        rt_abi.release(name.to_type(*void))
-                        i += 1
-                        continue
-                    }
-                    if (owned != 0) { rt_abi.release(data.to_type(*void)) }
-                    if (merged < 0) {
-                        rt_abi.release(name.to_type(*void))
-                        return -1
-                    }
-                }
-                l.cache_misses += 1
-            }
             let result int = checked_lower_function(l, found, ir_types)
             if (result != 0) {
                 rt_abi.release(name.to_type(*void))
                 return result
-            }
-            l.cache_lowered += 1
-            if (cacheable != 0 && l.cache_out != 0) {
-                // 未命中后把本函数 IR 序列化进缓存（PC2 v3）：写缓存构建的大头。
-                let data *u8 = 0
-                let size int = 0
-                let captured int = ir.ir_function_cache_capture(l.output,
-                    l.output.function_count - 1, l.cache_env, &data, &size)
-                if (captured == 0) {
-                    if (ir.ir_function_cache_set_add(l.cache_out,
-                            support.arr_cstr(&key[0]), data, size) != 0) {
-                        rt_abi.release(data.to_type(*void))
-                        rt_abi.release(name.to_type(*void))
-                        return -1
-                    }
-                } else if (captured < 0) {
-                    rt_abi.release(name.to_type(*void))
-                    return -1
-                }
             }
             rt_abi.release(name.to_type(*void))
         }
@@ -732,9 +664,7 @@ fn checked_lower_release(l *CheckedLower) void {
 }
 
 // lower_module_impl：prepare → declare → build（可查/写函数缓存）→ 模块 verifier。
-fn lower_module_impl(unit *check.CheckedModule, out *ir.IRModule,
-    cache_in *ir.IRFunctionCacheSet, cache_out *ir.IRFunctionCacheSet,
-    env_key u64, stats *CheckedLowerStats) int {
+fn lower_module_impl(unit *check.CheckedModule, out *ir.IRModule) int {
     if (out == 0 || unit == 0 || unit.storage == 0) { return -1 }
     let bytes *u8 = out.to_type(*u8)
     let byte int = 0
@@ -751,18 +681,6 @@ fn lower_module_impl(unit *check.CheckedModule, out *ir.IRModule,
     l.last_token = 0; l.reason = "首片不支持此语句或表达式"
     l.function_binding_first = 0; l.function_binding_count = 0
     l.local_count = 0
-    l.cache_in = cache_in; l.cache_out = cache_out
-    l.cache_env = env_key
-    // 只有 cache_in 决定「能不能查」；cache_out 为空表示本轮不写（PC3 全冷构建），
-    // 此时仍统计命中/未命中，只是不 capture、不提交。
-    l.cache_enabled = cache_in != 0 ? 1 : 0
-    l.cache_hits = 0; l.cache_misses = 0; l.cache_lowered = 0
-    l.cache_target_key = candidate.target.key
-    l.cache_pointer_bits = candidate.target.pointer_bits
-    l.cache_layout_version = candidate.target.layout_version
-    l.cache_abi = candidate.target.abi
-    l.cache_opt = proj.cfg().opt_level
-    l.cache_trimpath = proj.cfg().trimpath
     let flow CheckedFlow
     flow.builder = &l.builder
     flow.loops = 0
@@ -803,11 +721,6 @@ fn lower_module_impl(unit *check.CheckedModule, out *ir.IRModule,
         if (result == 0 && ir.ir_module_verify(&candidate) != 0) {
             result = -1; l.reason = "内部错误：模块校验失败"
         }
-    }
-    if (stats != 0) {
-        stats.hits = l.cache_hits
-        stats.misses = l.cache_misses
-        stats.lowered = l.cache_lowered
     }
     checked_lower_release(&l)
     if (result != 0) {

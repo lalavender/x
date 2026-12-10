@@ -43,8 +43,8 @@ C 仅根指令的自动探测与盲评全部满分，三个条件中位数均为
   均 unsat；TLA+ 同构规格保留。parser/类型核心用显式状态穷举（安全闭包 41/72
   状态无违反，不安全实现均找到反例）。15 条不变量分级为 test 5 / model 5 /
   test+model 1 / gap 4（新增结构布局失效缺口；scope 栈增长已由行为测试守住）。
-- 删除审计：源码 68,051 + 35,273 行、目标文件 4.7 MiB、二进制 61.7 MiB、
-  函数级 IR 缓存 `.fir` 已删除；`YH_LINK_MANIFEST_ONLY` 有 C++ 消费者，不是死配置。
+- 删除审计：源码 66,881 + 35,484 行、目标文件 4.7 MiB、二进制 61.7 MiB、
+  函数级 IR 缓存 `.fir` 及其 lower 键/合并代码已删除；`YH_LINK_MANIFEST_ONLY` 有 C++ 消费者，不是死配置。
 - 性能以整个编译器为 workload：cold build 中位约 2.8 s；no-change
   0.51 s vs stamp 0.17 s，3 轮中位约 3.0×，产物 SHA-256 一致。Darwin
   运行时已改用 libc malloc/free：3000 函数 RSS 434→142 MB（3.06×）、

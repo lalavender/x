@@ -255,8 +255,9 @@ pass2b 解析每个声明时：
 
 ## 6. 函数 IR 缓存（2026-12-09 删除）
 
-> 生产构建实测 `.fir=0`；`firc_load`/`firc_commit` 与 worker 调用已删除，
-> lowering 始终重新执行。下面的格式与键说明仅作历史记录，不再是当前实现。
+> 生产构建实测 `.fir=0`；`firc_load`/`firc_commit`、worker 调用、lower 的
+> 键/合并代码与 `ssa_module_40/50` 全部删除，lowering 始终重新执行。下面的
+> 格式与键说明仅作历史记录，不再是当前实现。
 
 ### 6.1 文件
 
