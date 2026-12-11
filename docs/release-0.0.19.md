@@ -77,10 +77,13 @@
 
 ## 发布验收（用发布出去的二进制）
 
-待 0.0.19 四端构建与 publish 完成后回填：
-
-- 四端结果、资产清单（`yh-0.0.19-<平台>.tar.gz` + `.sha256`）；
-- 本机 darwin-arm64 取种后 `just build` / `just test` / `just selfhost-native` 结果。
+- **四端**（`release.yml` run `48845871311`）：`linux-x64` / `linux-arm64` /
+  `darwin-arm64` / `windows-x64` 全部 success，`publish` 成功；Release 为正式版
+  （非 prerelease，GitHub `Latest`），8 个资产。
+- **发布二进制验收**（本机 darwin-arm64）：取到 `0.0.19`（sha256 `48bae150…`，
+  `--version` = `yh 0.0.19`）；`just build` 冷编、`YH_ANTLR=0 just test`、
+  `YH_ANTLR=0 just full`（native + 13/13 并行门）全绿。
+- `just test-modules-build` 仍因夹具 libs 布局迁移未通过（独立 workflow）。
 
 ## 已知限制
 

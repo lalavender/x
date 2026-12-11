@@ -1,5 +1,16 @@
 # finish
 
+## 2026-12-11：0.0.19 发布（memory seam、build stamp、判据闭环）
+
+**结果**：0.0.19 正式版已发布（GitHub `Latest`，8 资产）。四端全绿，发布二进制
+验收通过。发布说明：[release-0.0.19.md](release-0.0.19.md)。
+
+- rc.1～rc.12 依次修掉种子 linkname、CI 浅克隆、发布门范围、Windows 交叉语料、
+  时钟/stat、进程符号、testkit waitpid、CRLF 与 native 并行竞态；rc.13 四端全绿。
+- 正式版 run `48845871311`：四端 success、publish 成功。
+- 发布二进制验收（darwin-arm64）：0.0.19 sha256 `48bae150…`；冷编 / `just test` /
+  `just full`（13/13 并行门）全绿；`test-modules-build` 夹具迁移仍未收口。
+
 ## 2026-12-09：智能体文本消融复核（A/B/C 全 10/10，90/101 份文档未打开）
 
 **结果**：在 18 次独立运行中（2 任务 × 3 条件 × 3 次），A 全量、B 领域、

@@ -130,10 +130,11 @@ release 的平台 checkout 改为 `fetch-depth: 0`；其余内容不变。
 
 ## 发布验收（用发布出去的二进制）
 
-待本 tag 四端构建与 publish 完成后回填：
-
-- 四端结果、资产清单（`yh-0.0.19-rc.13-<平台>.tar.gz` + `.sha256`）；
-- 本机 darwin-arm64 取种后 `just build` / `just test` / `just selfhost-native` 结果。
+- **四端**（`release.yml` run `48829474851`）：四端 success，`publish` 成功；
+  Release 为 prerelease，8 个资产。
+- **发布二进制验收**（本机 darwin-arm64）：取到 rc.13（sha256 `e9ad3aa3…`，
+  `--version` = `yh 0.0.19-rc.13`）；`just build`、`YH_ANTLR=0 just test`、
+  `just full`（13/13 并行门）全绿；正式版由其种子构建并发布。
 
 ## 已知限制
 
