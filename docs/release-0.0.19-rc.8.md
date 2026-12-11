@@ -3,6 +3,12 @@
 rc 候选（prerelease）。种子链：0.0.18 → 0.0.19-rc.8（由 0.0.18 正式版种子
 构建；rc.1～rc.7 均未发布，无资产可取种）。
 
+> **未发布**：`windows-x64` 在 `tests/modules/opt-level.py` 的 depapp 链接失败：
+> `undefined symbol: _exit, kill, fork, execv, execvp, dup2, waitpid`。
+> `rt_os` 的 POSIX 进程包装与 `rt_abi.exit_now` 在 Windows 零 CRT 下无定义；
+> `publish` 跳过、未产生 Release。修复（进程入口拆平台文件，Windows 桩）后以
+> [0.0.19-rc.9](release-0.0.19-rc.9.md) 重新发布。
+
 本 rc 的内容与 rc.7 相同，另修 rc.7 暴露的 Windows build-stamp ctime 缺口：
 Windows stat 改由 windows-sdk 支撑对象的 `__yh_file_stat_ns` 提供，读取
 `FILE_BASIC_INFO` 的 ChangeTime（元数据变化也失效），不再用创建时间代替 ctime。
@@ -109,10 +115,11 @@ release 的平台 checkout 改为 `fetch-depth: 0`；其余内容不变。
 
 ## 发布验收（用发布出去的二进制）
 
-待本 tag 四端构建与 publish 完成后回填：
+本 tag **未发布**（`publish` 跳过，未产生 Release，资产未上传）：
 
-- 四端结果、资产清单（`yh-0.0.19-rc.8-<平台>.tar.gz` + `.sha256`）；
-- 本机 darwin-arm64 取种后 `just build` / `just test` / `just selfhost-native` 结果。
+- `windows-x64`：编译器、build-stamp、test-check 通过；depapp 链接失败，
+  `_exit`/kill/fork/execv/execvp/dup2/waitpid 在零 CRT 下无定义。
+- 其余平台被 matrix fail-fast 取消；本机 `just build` / `test` / `full` 全绿。
 
 ## 已知限制
 
