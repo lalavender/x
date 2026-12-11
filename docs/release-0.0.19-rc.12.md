@@ -3,6 +3,12 @@
 rc 候选（prerelease）。种子链：0.0.18 → 0.0.19-rc.12（由 0.0.18 正式版种子
 构建；rc.1～rc.11 均未发布，无资产可取种）。
 
+> **未发布**：`darwin-arm64` 的 native 门失败：
+> `OSError: Directory not empty: compiler/.build`。parallel-gates 把 native 与
+> 其他门并行，native 重建 `.build` 时与其他门冲突；`publish` 跳过、未产生
+> Release。修复（native 先串行，其余门再并行）后以
+> [0.0.19-rc.13](release-0.0.19-rc.13.md) 重新发布。
+
 本 rc 的内容与 rc.11 相同，另修 rc.11 暴露的 style 自测 Windows 误报：
 合成夹具 `compiler/good.yh` 改用 `write_bytes`，避免 Python 文本模式在 Windows
 写 CRLF。真实源码的 LF 由 `.gitattributes` 保证。
@@ -126,10 +132,11 @@ release 的平台 checkout 改为 `fetch-depth: 0`；其余内容不变。
 
 ## 发布验收（用发布出去的二进制）
 
-待本 tag 四端构建与 publish 完成后回填：
+本 tag **未发布**（`publish` 跳过，未产生 Release，资产未上传）：
 
-- 四端结果、资产清单（`yh-0.0.19-rc.12-<平台>.tar.gz` + `.sha256`）；
-- 本机 darwin-arm64 取种后 `just build` / `just test` / `just selfhost-native` 结果。
+- `windows-x64` / `linux-x64` / `linux-arm64` success；`darwin-arm64` 的 native
+  门与并行门争用 `compiler/.build`，rmtree 报 Directory not empty。
+- 本机 `just build` / `test` / `full` 全绿（13/13 并行门 + native）。
 
 ## 已知限制
 

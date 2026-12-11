@@ -12,6 +12,9 @@
 #   just seed            滚种子：写入当前宿主平台种子并记录 SHA-256
 #   just test            三层回归（ANTLR + 编译器语法 + 运行语义）
 #   just safety          内存安全门：test + fuzz + YH_MEMORY_DEBUG 真实编译
+#   just asan            从 LLVM 文本构建 ASan 插桩编译器（B 路）
+#   just safety-asan     asan + A 路用户程序 ASan 门 + 小规模 fuzz
+#   just safety-asan-user 单独跑 A 路用户程序 ASan 冒烟
 #   just judge           历史父/修复二进制红绿判据 + 弱者测试审计
 #   just judge-model     缓存状态机 + parser/类型核心的模型检查
 #   just verify          判据、语料结构门、不变量分级、模型与回归（轻量闭环）
@@ -471,9 +474,27 @@ test: stage-yh
 # 注：当前自举链路还不能给生成代码注入 ASan/UBSan，sanitizer 构建列在后续任务。
 # safety：编译器内存安全门。test 已含 memory-seam；fuzz + debug allocator 真实编译。
 safety: test
-    YH_CACHE=off {{ py }} "{{ root }}/tests/tools/fuzz/check.py" --compiler-path "{{ yh_run }}" --cases 1000 --full 20
+    YH_CACHE=off {{ py }} "{{ root }}/tests/tools/fuzz/check.py" --compiler-path "{{ yh_run }}" --cases 1000 --full 20 --project-cases 100
     YH_MEMORY_DEBUG=1 "{{ yh_run }}" --version >/dev/null
     YH_CACHE=off YH_MEMORY_DEBUG=1 "{{ yh_run }}" "{{ root }}/tests/yh-run/run/defer-lifo.yh" -o "{{ root }}/tmp/safety-defer" >/dev/null
+
+# asan：B 路。用 --emit-llvm 输出，经 opt 的 asan pass 插桩，再用系统 clang 链接独立 ASan 编译器。
+asan: stage-yh
+    {{ py }} "{{ root }}/tools/asan-build.py" --compiler "{{ yh_run }}" --project "{{ root }}/compiler" --output "{{ root }}/tmp/yh-asan" --smoke
+
+# safety-asan-user：A 路单文件冒烟。越界程序必须在 ASan 下产生报告。
+safety-asan-user: stage-yh
+    @mkdir -p "{{ root }}/tmp/asan-user"
+    YH_CACHE=off "{{ yh_run }}" --sanitize=address "{{ root }}/tests/security/asan-stack-oob.yh" -o "{{ root }}/tmp/asan-user/oob"
+    @if ASAN_OPTIONS=detect_leaks=0 "{{ root }}/tmp/asan-user/oob" >"{{ root }}/tmp/asan-user/out.log" 2>&1; then \
+        echo "ASan 未拦截越界"; exit 1; \
+    fi
+    @grep -q "AddressSanitizer" "{{ root }}/tmp/asan-user/out.log" || { cat "{{ root }}/tmp/asan-user/out.log"; exit 1; }
+    @echo "ASan 用户程序门通过"
+
+# safety-asan：B 路 ASan 编译器 + A 路单文件冒烟 + 小规模 fuzz。
+safety-asan: asan safety-asan-user
+    ASAN_OPTIONS=detect_leaks=0 YH_CACHE=off {{ py }} "{{ root }}/tests/tools/fuzz/check.py" --compiler-path "{{ root }}/tmp/yh-asan" --cases 200 --full 5 --project-cases 20
 
 # judge：第一次会建 worktree 并各编一次；之后复用 tmp/judge 缓存。
 # judge：历史父/修复二进制红绿判据（缺种子失败）。
@@ -526,11 +547,11 @@ front-shadow: stage-yh
 
 # fuzz：确定性变异门（1000 语法 + 20 完整编译）。
 fuzz:
-    {{ py }} "{{ root }}/tests/tools/fuzz/check.py" --compiler-path "{{ yh }}" --cases 1000 --full 20
+    {{ py }} "{{ root }}/tests/tools/fuzz/check.py" --compiler-path "{{ yh }}" --cases 1000 --full 20 --project-cases 100
 
 # fuzz-full：nightly 规模（10k 语法 + 100 完整编译）。
 fuzz-full:
-    {{ py }} "{{ root }}/tests/tools/fuzz/check.py" --compiler-path "{{ yh }}" --cases 10000 --full 100
+    {{ py }} "{{ root }}/tests/tools/fuzz/check.py" --compiler-path "{{ yh }}" --cases 10000 --full 100 --project-cases 1000
 
 # quick：日常迭代门。只跑不依赖后端的语法语料（ANTLR + 编译器 --syntax-check），
 # 秒级到十几秒；运行语义与自举门留给 test/full。
@@ -605,9 +626,11 @@ test-modules-build: stage-yh
 # link-cache 探针需要观测编译器调用的外部汇编/链接工具，因此它继续用
 # 仓库根 yh，不能用暂存副本。
 selfhost-native: stage-yh
+    # native 会重建编译器项目 .build；它必须单独先跑，不能与其他门并行，
+    # 否则别的门在同一 .build 上写文件时 rmtree 会报 Directory not empty。
+    YH_CACHE=off {{ py }} "{{ root }}/tests/selfhost/bootstrap/native-selfhost.py" --seed "{{ seed_abs }}" {{ selfhost_work_flag }} {{ corpus_flag }} {{ selfhost_keep_flag }}
     {{ py }} "{{ root }}/tests/selfhost/gates/parallel-gates.py" --jobs {{ selfhost_gates_jobs }} \
         --workdir "{{ fast_dir }}/gates" \
-        --gate native --env YH_CACHE=off -- {{ py }} "{{ root }}/tests/selfhost/bootstrap/native-selfhost.py" --seed "{{ seed_abs }}" {{ selfhost_work_flag }} {{ corpus_flag }} {{ selfhost_keep_flag }} \
         --gate scratch --env YH_CACHE=off -- {{ py }} "{{ root }}/tests/selfhost/bootstrap/scratch-isolation.py" --compiler-path "{{ yh_run }}" --jobs 4 \
         --gate runtime --env YH_CACHE=off -- {{ runtime_test }} \
         --gate flags --env YH_CACHE=off -- {{ selfhost_flags_test }} \
