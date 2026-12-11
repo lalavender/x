@@ -3,6 +3,12 @@
 rc 候选（prerelease）。种子链：0.0.18 → 0.0.19-rc.4（由 0.0.18 正式版种子
 构建；rc.1～rc.3 均未发布，无资产可取种）。
 
+> **未发布**：`linux-arm64` 的 Windows 交叉语料 `run/yh-extern-linkname.yh`
+> 链接失败：`lld-link: undefined symbol: getenv`。该用例用 POSIX `getenv` 验证
+> 链接名，Windows 零 CRT 没有此符号；`publish` 跳过、未产生 Release。
+> 修复（改用四个目标运行时都有的 `strlen`）后以
+> [0.0.19-rc.5](release-0.0.19-rc.5.md) 重新发布。
+
 本 rc 的内容与 rc.3 相同，另修 rc.3 暴露的发布门范围问题：项目级 build-check
 已设计为独立 `.github/workflows/modules-build.yml`，但 `test-llvm` 仍调用它，
 导致 token 夹具的 libs 布局迁移未收口时阻断 `ci-gate`。本 rc 从 `test-llvm`
@@ -91,10 +97,12 @@ release 的平台 checkout 改为 `fetch-depth: 0`；其余内容不变。
 
 ## 发布验收（用发布出去的二进制）
 
-待本 tag 四端构建与 publish 完成后回填：
+本 tag **未发布**（`publish` 跳过，未产生 Release，资产未上传）：
 
-- 四端结果、资产清单（`yh-0.0.19-rc.4-<平台>.tar.gz` + `.sha256`）；
-- 本机 darwin-arm64 取种后 `just build` / `just test` / `just selfhost-native` 结果。
+- `linux-arm64`：Windows 交叉语料 `run/yh-extern-linkname.yh` 链接失败，
+  `undefined symbol: getenv`；其余平台被 matrix fail-fast 取消。
+- 本机 `YH_ANTLR=0 just test` / `just full` 全绿（不跑 Windows 交叉语料）。
+- 修复见 rc.5：用例改用 `strlen`，四个目标运行时都有定义。
 
 ## 已知限制
 
