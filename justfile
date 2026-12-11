@@ -455,6 +455,7 @@ test: stage-yh
     YH_CACHE=off {{ py }} "{{ root }}/tests/tools/yh-code-stats/check.py"
     YH_CACHE=off {{ py }} "{{ root }}/tests/tools/yh-codeflow/check.py"
     YH_CACHE=off {{ py }} "{{ root }}/tests/tools/arch-audit/check.py"
+    {{ py }} "{{ root }}/tools/memory-seam.py"
     {{ py }} "{{ root }}/tests/tools/docs-links/check.py"
     {{ py }} "{{ root }}/tests/tools/version-check/check.py"
     {{ py }} "{{ root }}/tests/tools/agent-text-audit/check.py"

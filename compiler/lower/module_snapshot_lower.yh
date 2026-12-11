@@ -1,5 +1,5 @@
 module lower
-import libs.rt_abi
+import libs.memory
 import libs.rt
 import token
 import check
@@ -74,7 +74,7 @@ fn checked_lower_name(l *CheckedLower, off int, length int, link_off int, link_l
     if (check.checked_name_valid(l.store, off, length) == 0 || length <= 0) { return 0 }
     // @[extern "name"]：链接名原样使用，不加模块后缀、版本后缀或运行时改名。
     if (link_off >= 0 && link_len > 0) {
-        let linked *char = rt_abi.alloc((link_len + 1).to_type(u64)).to_type(*char)
+        let linked *char = memory.alloc((link_len + 1).to_type(u64)).to_type(*char)
         if (linked == 0) { return 0 }
         rt.copy(linked, l.store.names + link_off, link_len.to_type(u64))
         linked[link_len] = 0
@@ -99,7 +99,7 @@ fn checked_lower_name(l *CheckedLower, off int, length int, link_off int, link_l
     if (suffix > 0 && check.checked_name_valid(l.store, l.store.suffix_off, suffix) == 0) { return 0 }
     let version *char = versioned != 0 ? "$yhllvmv1" : ""
     let version_len int = versioned != 0 ? 9 : 0
-    let result *char = rt_abi.alloc((name_len + suffix + version_len + 1).to_type(u64)).to_type(*char)
+    let result *char = memory.alloc((name_len + suffix + version_len + 1).to_type(u64)).to_type(*char)
     if (result == 0) { return 0 }
     rt.copy(result, original, name_len.to_type(u64))
     if (suffix > 0) { rt.copy(result + name_len, l.store.names + l.store.suffix_off, suffix.to_type(u64)) }
@@ -131,7 +131,7 @@ fn checked_lower_signature(l *CheckedLower, off int, length int,
     let count int = fixed_count + (vararg == 2 ? 1 : 0)
     let params *int = 0
     if (count > 0) {
-        params = rt_abi.alloc((count * sizeof(int)).to_type(u64)).to_type(*int)
+        params = memory.alloc((count * sizeof(int)).to_type(u64)).to_type(*int)
         if (params == 0) { return -1 }
     }
     let i int = 0
@@ -139,12 +139,12 @@ fn checked_lower_signature(l *CheckedLower, off int, length int,
         let source_param int = l.store.sig_params[l.store.sig_first[sig]
             + (i < fixed_count ? i : fixed_count)]
         let kind int = checked_lower_module_type(l, source_param)
-        if (kind < 0) { rt_abi.release(params.to_type(*void)); return -2 }
+        if (kind < 0) { memory.release(params.to_type(*void)); return -2 }
         params[i] = kind
         i += 1
     }
     let name *char = checked_lower_name(l, off, length, link_off, link_len, flags, source_type)
-    if (name == 0) { rt_abi.release(params.to_type(*void)); return -1 }
+    if (name == 0) { memory.release(params.to_type(*void)); return -1 }
     let symbol ir.IRModuleSymbol
     symbol.kind = ir.IR_MODULE_SYMBOL_FUNCTION
     symbol.type_id = ret
@@ -159,7 +159,7 @@ fn checked_lower_signature(l *CheckedLower, off int, length int,
     symbol.source = source
     symbol.offset = offset
     let result int = ir.ir_module_add_symbol(l.output, name, &symbol, params, count)
-    rt_abi.release(name); rt_abi.release(params.to_type(*void))
+    memory.release(name); memory.release(params.to_type(*void))
     return result
 }
 
@@ -256,7 +256,7 @@ fn checked_lower_function_type(l *CheckedLower, source_type int) int {
         let source_param int = l.store.sig_params[l.store.sig_first[sig]
             + (i < fixed_count ? i : fixed_count)]
         fields[i].type_id = checked_lower_module_type(l, source_param)
-        if (fields[i].type_id < 0) { rt_abi.release(fields.to_type(*void)); return fields[i].type_id }
+        if (fields[i].type_id < 0) { memory.release(fields.to_type(*void)); return fields[i].type_id }
         i += 1
     }
     let layout ir.IRModuleType
@@ -268,7 +268,7 @@ fn checked_lower_function_type(l *CheckedLower, source_type int) int {
         ir.IR_ABI_YH_LLVM_V1 : l.store.sig_abi[sig]
     layout.variadic = l.store.sig_vararg[sig]
     let added int = ir.ir_module_add_type(l.output, "", &layout, fields, count)
-    rt_abi.release(fields.to_type(*void))
+    memory.release(fields.to_type(*void))
     if (added >= 0) { l.function_type_map[source_type] = added }
     return added
 }
@@ -622,16 +622,16 @@ fn checked_lower_build_functions(l *CheckedLower, ir_types *ir.IRType) int {
                 j += 1
             }
             if (found < 0) {
-                rt_abi.release(name.to_type(*void))
+                memory.release(name.to_type(*void))
                 l.reason = "内部错误：函数符号缺失"
                 return -1
             }
             let result int = checked_lower_function(l, found, ir_types)
             if (result != 0) {
-                rt_abi.release(name.to_type(*void))
+                memory.release(name.to_type(*void))
                 return result
             }
-            rt_abi.release(name.to_type(*void))
+            memory.release(name.to_type(*void))
         }
         i += 1
     }
@@ -641,23 +641,23 @@ fn checked_lower_build_functions(l *CheckedLower, ir_types *ir.IRType) int {
 // checked_lower_release：释放本次 lower_module 独占的映射表、标签表与循环栈。
 // 只清空上下文自身字段；模块候选由调用方按成功提交/失败回收处理。
 fn checked_lower_release(l *CheckedLower) void {
-    rt_abi.release(l.source_map.to_type(*void)); l.source_map = 0.to_type(*int)
-    rt_abi.release(l.source_type_map.to_type(*void)); l.source_type_map = 0.to_type(*int)
-    rt_abi.release(l.function_type_map.to_type(*void)); l.function_type_map = 0.to_type(*int)
-    rt_abi.release(l.global_map.to_type(*void)); l.global_map = 0.to_type(*int)
-    rt_abi.release(l.string_map.to_type(*void)); l.string_map = 0.to_type(*int)
-    rt_abi.release(l.static_map.to_type(*void)); l.static_map = 0.to_type(*int)
-    rt_abi.release(l.taken.to_type(*void)); l.taken = 0.to_type(*u8)
-    rt_abi.release(l.storage.to_type(*void)); l.storage = 0.to_type(*int)
-    rt_abi.release(l.slice_storage.to_type(*void)); l.slice_storage = 0.to_type(*int)
-    rt_abi.release(l.labels.to_type(*void)); l.labels = 0.to_type(*CheckedLabel)
+    memory.release(l.source_map.to_type(*void)); l.source_map = 0.to_type(*int)
+    memory.release(l.source_type_map.to_type(*void)); l.source_type_map = 0.to_type(*int)
+    memory.release(l.function_type_map.to_type(*void)); l.function_type_map = 0.to_type(*int)
+    memory.release(l.global_map.to_type(*void)); l.global_map = 0.to_type(*int)
+    memory.release(l.string_map.to_type(*void)); l.string_map = 0.to_type(*int)
+    memory.release(l.static_map.to_type(*void)); l.static_map = 0.to_type(*int)
+    memory.release(l.taken.to_type(*void)); l.taken = 0.to_type(*u8)
+    memory.release(l.storage.to_type(*void)); l.storage = 0.to_type(*int)
+    memory.release(l.slice_storage.to_type(*void)); l.slice_storage = 0.to_type(*int)
+    memory.release(l.labels.to_type(*void)); l.labels = 0.to_type(*CheckedLabel)
     l.label_count = 0; l.label_cap = 0
-    rt_abi.release(l.deferred.to_type(*void)); l.deferred = 0.to_type(*int)
+    memory.release(l.deferred.to_type(*void)); l.deferred = 0.to_type(*int)
     l.deferred_count = 0; l.deferred_cap = 0
-    rt_abi.release(l.scope_first.to_type(*void)); l.scope_first = 0.to_type(*int)
+    memory.release(l.scope_first.to_type(*void)); l.scope_first = 0.to_type(*int)
     l.scope_depth = 0; l.scope_cap = 0
     if (l.flow != 0) {
-        rt_abi.release(l.flow.loops.to_type(*void))
+        memory.release(l.flow.loops.to_type(*void))
         l.flow.loops = 0.to_type(*CheckedLoop)
         l.flow.loop_depth = 0
     }
@@ -686,7 +686,7 @@ fn lower_module_impl(unit *check.CheckedModule, out *ir.IRModule) int {
     flow.loops = 0
     flow.loop_depth = 0
     l.flow = &flow
-    flow.loops = rt_abi.alloc((CHECKED_LOOP_MAX * sizeof(CheckedLoop)).to_type(u64)).to_type(*CheckedLoop)
+    flow.loops = memory.alloc((CHECKED_LOOP_MAX * sizeof(CheckedLoop)).to_type(u64)).to_type(*CheckedLoop)
     l.source_map = check.checked_zero_rows(l.store.file_n, sizeof(int)).to_type(*int)
     l.source_type_map = check.checked_zero_rows(l.store.type_n, sizeof(int)).to_type(*int)
     l.function_type_map = check.checked_zero_rows(l.store.type_n, sizeof(int)).to_type(*int)

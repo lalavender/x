@@ -182,7 +182,8 @@ bin/yh-<平台>-<架构>（Release 种子）
 ### 3.1 允许的依赖边（机器校验）
 
 唯一真源是 `tools/arch-audit.py` 的 `ALLOWED`；下面是它的可读镜像（2026-11-29）。
-`errors` 是诊断叶子，任何模块都可依赖；`libs.*` 只允许表内出现的白名单。
+`errors` 是诊断叶子，任何模块都可依赖；`rt`/`rt_abi`/`rt_os` 是运行时叶；
+`memory` 是统一分配入口，任一编译器模块可用。其余 `libs.*` 只允许表内出现的白名单。
 
 ```text
 errors     → （无）
@@ -546,8 +547,9 @@ L0 支撑     types（语言类型模型）  support（含诊断/目标身份）
 | testkit | support, token, errors, proj, ast, parse, link, build, time |
 | main（cmd/yh） | build, check, lex, link, parse, proj, support, testkit, errors, cli, os |
 
-实测 110 条边、0 个环（2026-11-29）。新增边必须同时改
-`tools/arch-audit.py` 的 `ALLOWED` 与本表，并过 `just arch-check`。
+实测 110 条边、0 个环（2026-11-29）。`memory` 与 `rt` 一样是基础入口，
+不列入本表，由 arch-audit 统一放行。新增其它边必须同时改 `tools/arch-audit.py` 的
+`ALLOWED` 与本表，并过 `just arch-check`。
 
 ### 6.3.1 历史快照：依赖实测与两条解锁链（2026-11-06；`gen` 已于 2026-11-07 删除）
 

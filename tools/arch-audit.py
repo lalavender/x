@@ -384,8 +384,8 @@ def collect(compiler: Path = COMPILER) -> Audit:
     audit.cycles = find_cycles(edge_map)
 
     for src, dst in audit.edges:
-        # rt 是纯 yh 的字节/字符串叶模块，任何编译器模块都可用，与 errors 同级。
-        if dst == "rt" or dst == "rt_abi" or dst == "rt_os":
+        # rt/rt_abi/rt_os 是运行时叶；memory 是统一分配入口，任一编译器模块都可用。
+        if dst in {"rt", "rt_abi", "rt_os", "memory"}:
             continue
         if src not in ALLOWED or dst not in ALLOWED[src]:
             audit.layer_violations.append((src, dst, ""))

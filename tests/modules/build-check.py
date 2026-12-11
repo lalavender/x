@@ -87,7 +87,7 @@ def copy_hash_project(parent, subproject=False):
     shutil.copytree(ROOT / "libs" / "hash", dest,
                     ignore=shutil.ignore_patterns(".build"))
     if subproject:
-        for module in ("rt", "rt_abi", "rt_os"):
+        for module in ("rt", "rt_abi", "rt_os", "memory"):
             shutil.copytree(ROOT / "libs" / module, dest / module,
                             ignore=shutil.ignore_patterns(".build"))
         return
@@ -95,6 +95,7 @@ def copy_hash_project(parent, subproject=False):
     text = api.read_text()
     text = text.replace("import rt_os", "import libs.rt_os")
     text = text.replace("import rt_abi", "import libs.rt_abi")
+    text = text.replace("import memory", "import libs.memory")
     text = text.replace("import rt\n", "import libs.rt\n")
     api.write_text(text)
 

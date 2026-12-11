@@ -6,7 +6,7 @@
 | --- | --- |
 | 单个对象、生命周期跨函数 | `alloc` / `release`；需要改大小用 `reallocate` |
 | 大小已知、生命周期在一个函数内 | `FixedBuffer`（调用方缓冲区，零系统调用） |
-| 数量不定、生命周期一致、可整批丢 | `Arena`（按需映射、整批回收） |
+| 数量不定、生命周期一致、可整批丢 | `Arena`（按需分配块、整批回收） |
 
 语言没有析构、引用计数与 GC；`defer` 只提供作用域出口延迟执行（不改变所有权）：
 所有权完全由调用方显式管理，结构体按值复制**不产生新所有者**。设计与取舍见
@@ -14,13 +14,16 @@
 
 ## 块来源与配对
 
-所有块统一取自 prelude 堆（`alloc` → `malloc`，`release` → `free`）。
-prelude 的 `malloc` 每次直接映射，用户指针至少 16 字节对齐，**头部不记录
-用户请求长度**，因此：
+所有生产代码统一 `import memory`，由本模块调用 `rt_abi`。Linux/Darwin
+转发平台 libc `malloc/free`，Windows 使用 `HeapAlloc/HeapFree`。用户指针至少
+16 字节对齐，运行时头部不记录用户请求长度，因此：
 
 - `resize` / `free` / `reallocate` 都要求调用方提供旧长度；
-- 同一实现的分配只能交给同一实现的释放：prelude 的块不能交给 `libc.free`，
-  反之亦然。
+- 分配和释放必须走同一个运行时入口；不要用平台 libc 直接释放 `memory.alloc`
+  的块，Windows 与 Linux/Darwin 的内部实现不同。
+
+`libs/rt_abi` 只保留后端符号绑定。除 `libs/memory` 与 `libs/rt_abi` 自身测试外，
+生产代码不得直接调用 `rt_abi.alloc/release`；`tools/memory-seam.py` 检查这条边界。
 
 ## 堆层（api.yh）
 
@@ -106,7 +109,7 @@ pub struct Arena {
 | 重复释放、释放非本分配器地址、释放后使用、空句柄 | **未定义行为，不做运行时检测** |
 | 复制句柄后双释放 | 未定义行为 |
 
-不做重复释放检测的理由：prelude 释放即解除映射，无法安全保留元数据；
+不做重复释放检测的理由：当前堆层不保留可安全校验的分配元数据；
 魔数校验会给每次分配/释放加分支与头部字节，却改变不了误用的不可恢复性。
 需要排查时用 `fixed_buffer_owns` / `arena_capacity` 做断言。
 
@@ -114,9 +117,9 @@ pub struct Arena {
 
 - 没有泛型 `Allocator` vtable：本模块是直接 API；`FixedPool`/`Allocator`
   只在出现真实消费者时才排期（设计文档 §8）。
-- 没有 `resize`/`remap`/堆上任意对齐：prelude 头部不记用户长度，也无法原地
-  改映射；大对齐走 `fixed_buffer_alloc_aligned` / `arena_alloc_aligned`。
-- Arena 的 `retain` 不把最后一块预扩到总容量（prelude 不支持原地扩映射）。
+- 没有 `resize`/`remap`/堆上任意对齐：运行时头部不记用户长度，也没有公开的
+  原地 resize/remap；大对齐走 `fixed_buffer_alloc_aligned` / `arena_alloc_aligned`。
+- Arena 的 `retain` 不把最后一块预扩到总容量（运行时不提供原地扩块接口）。
 
 ## 测试
 
