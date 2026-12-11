@@ -3,6 +3,12 @@
 rc 候选（prerelease）。种子链：0.0.18 → 0.0.19-rc.2（由 0.0.18 正式版种子
 构建；rc.1 未发布，无资产可取种）。
 
+> **未发布**：`linux-arm64` 在 `just test` 的 `judge/cache-label-drift` 失败：
+> `commit 提交不存在：2a371f0…`。CI 的 `actions/checkout` 是浅克隆，judge 的
+> 历史红绿判据需要修复提交及其父提交；publish 跳过、未产生 Release。
+> 修复（平台 checkout 加 `fetch-depth: 0`）后以
+> [0.0.19-rc.3](release-0.0.19-rc.3.md) 重新发布。
+
 本 rc 的内容与 rc.1 相同，另修 rc.1 暴露的种子兼容失败：0.0.18 种子不认识
 `@[extern "symbol"]` 链接名。`libs/rt_abi`、`libs/rt_os` 改回种子内置的 prelude
 名（malloc/free/close/read/...），`compiler/builtin/api.yh` 保留这些旧名作为
@@ -82,10 +88,12 @@ rc 候选（prerelease）。种子链：0.0.18 → 0.0.19-rc.2（由 0.0.18 正�
 
 ## 发布验收（用发布出去的二进制）
 
-待本 tag 四端构建与 publish 完成后回填：
+本 tag **未发布**（`publish` 跳过，未产生 Release，资产未上传）：
 
-- 四端结果、资产清单（`yh-0.0.19-rc.2-<平台>.tar.gz` + `.sha256`）；
-- 本机 darwin-arm64 取种后 `just build` / `just test` / `just selfhost-native` 结果。
+- `linux-arm64`：`just test` 的 `judge/cache-label-drift` 红，浅克隆找不到
+  历史提交 `2a371f0`；其余平台被 matrix fail-fast 取消。
+- 本机 `just build` / `YH_ANTLR=0 just test` / `just full` 全绿（本地有完整
+  git 历史，未暴露浅克隆问题）；修复见 rc.3。
 
 ## 已知限制
 
