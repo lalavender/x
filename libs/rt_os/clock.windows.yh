@@ -1,0 +1,57 @@
+module rt_os
+
+// ============================================================================
+// clock.windows.yh —— Windows 时钟：GetSystemTimeAsFileTime / QueryPerformanceCounter。
+//
+// 与 libs/sys 的 Windows 时钟同语义：CLOCK_REALTIME(0) 用 FILETIME 换 Unix 纪元，
+// CLOCK_MONOTONIC(1) 用 QPC 频率换算。输出 Timespec 为 i64 秒 + i64 纳秒。
+// ============================================================================
+
+const FILETIME_UNIX_EPOCH u64 = 116444736000000000
+
+// GetSystemTimeAsFileTime：FILETIME（100ns 计数）。
+@[extern] fn GetSystemTimeAsFileTime(output *u64) void
+// QueryPerformanceCounter：高精度单调计数。
+@[extern] fn QueryPerformanceCounter(value *i64) i32
+// QueryPerformanceFrequency：QPC 每秒计数。
+@[extern] fn QueryPerformanceFrequency(value *i64) i32
+
+// RtTimespec：与 libs/sys.Timespec 相同的布局（sec/nsec 各 i64）。
+struct RtTimespec {
+    sec i64
+    nsec i64
+}
+
+// read_clock 读取 clock_id 对应时钟到 tp；成功 0，失败 -1。
+pub fn read_clock(clock_id int, tp *void) int {
+    let out *RtTimespec = tp.to_type(*RtTimespec)
+    if (clock_id == 0) {
+        let ticks u64 = 0
+        GetSystemTimeAsFileTime(&ticks)
+        if (ticks < FILETIME_UNIX_EPOCH) {
+            out.sec = 0
+            out.nsec = 0
+            return -1
+        }
+        let unix_100ns u64 = ticks - FILETIME_UNIX_EPOCH
+        out.sec = (unix_100ns / 10000000).to_type(i64)
+        out.nsec = ((unix_100ns % 10000000) * 100).to_type(i64)
+        return 0
+    }
+    if (clock_id == 1) {
+        let counter i64 = 0
+        let frequency i64 = 0
+        if (QueryPerformanceCounter(&counter) == 0
+            || QueryPerformanceFrequency(&frequency) == 0 || frequency <= 0) {
+            out.sec = 0
+            out.nsec = 0
+            return -1
+        }
+        out.sec = counter / frequency
+        out.nsec = (counter % frequency) * 1000000000 / frequency
+        return 0
+    }
+    out.sec = 0
+    out.nsec = 0
+    return -1
+}

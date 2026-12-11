@@ -3,6 +3,12 @@
 rc 候选（prerelease）。种子链：0.0.18 → 0.0.19-rc.5（由 0.0.18 正式版种子
 构建；rc.1～rc.4 均未发布，无资产可取种）。
 
+> **未发布**：`windows-x64` 编译链接失败：
+> `undefined symbol: clock_gettime` 与 `undefined symbol: yh_file_stat_ns`。
+> `rt_os` 的 POSIX 时钟与 build_stamp 的桥符号在 Windows 零 CRT/闭包中不存在；
+> `publish` 跳过、未产生 Release。修复（时钟/stat 拆 Windows 平台文件）后以
+> [0.0.19-rc.6](release-0.0.19-rc.6.md) 重新发布。
+
 本 rc 的内容与 rc.4 相同，另修 rc.4 暴露的 Windows 交叉语料失败：
 `run/yh-extern-linkname.yh` 原用 POSIX `getenv` 验证链接名，Windows 零 CRT
 没有该符号；改用四个目标运行时都有定义的 `strlen`（同时验证与 prelude 同名
@@ -96,10 +102,12 @@ release 的平台 checkout 改为 `fetch-depth: 0`；其余内容不变。
 
 ## 发布验收（用发布出去的二进制）
 
-待本 tag 四端构建与 publish 完成后回填：
+本 tag **未发布**（`publish` 跳过，未产生 Release，资产未上传）：
 
-- 四端结果、资产清单（`yh-0.0.19-rc.5-<平台>.tar.gz` + `.sha256`）；
-- 本机 darwin-arm64 取种后 `just build` / `just test` / `just selfhost-native` 结果。
+- `windows-x64`：`just dev` 链接编译器失败，`undefined symbol: clock_gettime`
+  与 `yh_file_stat_ns`；其余平台被 matrix fail-fast 取消。
+- 本机 `just build` / `YH_ANTLR=0 just test` / `just full` 全绿；Windows 目标
+  模块编译已通过（本机无法链接 Windows，需 CI 复核）。
 
 ## 已知限制
 
