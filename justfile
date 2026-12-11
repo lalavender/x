@@ -680,8 +680,8 @@ test-llvm: stage-yh
     {{ py }} "{{ root }}/tests/yh-run/check.py" --compiler "{{ yh_run }}" {{ llvm_run_flags }} --opt-level 2 --quiet --jobs {{ llvm_jobs }} --workdir "{{ root }}/tmp/llvm-test/yh-run-O2"
     {{ py }} "{{ root }}/tests/modules/check.py" --compiler-path "{{ yh_run }}" {{ llvm_run_flags }} --opt-level 0 --quiet --jobs {{ llvm_jobs }}
     {{ py }} "{{ root }}/tests/modules/check.py" --compiler-path "{{ yh_run }}" {{ llvm_run_flags }} --opt-level 2 --quiet --jobs {{ llvm_jobs }}
-    {{ py }} "{{ root }}/tests/modules/build-check.py" --compiler-path "{{ yh_run }}" {{ llvm_run_flags }} --opt-level 0 --jobs {{ llvm_jobs }} --workdir "{{ root }}/tmp/llvm-test/modcheck-O0"
-    {{ py }} "{{ root }}/tests/modules/build-check.py" --compiler-path "{{ yh_run }}" {{ llvm_run_flags }} --opt-level 2 --jobs {{ llvm_jobs }} --workdir "{{ root }}/tmp/llvm-test/modcheck-O2"
+    # 项目级 build-check 已移到独立 workflow .github/workflows/modules-build.yml；
+    # 它不随 ci-gate/full 执行（夹具仍在迁移 libs.rt* 布局）。
     {{ py }} "{{ root }}/tests/selfhost/bootstrap/llvm-driver.py" --compiler-path "{{ yh_run }}"
     {{ py }} "{{ root }}/tests/selfhost/gates/runtime-memory.py" --compiler-path "{{ yh_run }}" --llvm-x64
     {{ py }} "{{ root }}/tests/selfhost/host/llvm-lld.py"

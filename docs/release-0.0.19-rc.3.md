@@ -3,6 +3,12 @@
 rc 候选（prerelease）。种子链：0.0.18 → 0.0.19-rc.3（由 0.0.18 正式版种子
 构建；rc.1、rc.2 均未发布，无资产可取种）。
 
+> **未发布**：`linux-x64` 在 `test-llvm` 的 project build-check 中红：
+> `token-state-cursor` 的 `token/errors/libs` 与父项目 libs 出现同名 `memory`
+> 歧义。该项目级门已设计为独立 workflow，不应再随 `ci-gate`/`test-llvm` 执行；
+> `publish` 跳过、未产生 Release。修复（从 `test-llvm` 移除 build-check）后以
+> [0.0.19-rc.4](release-0.0.19-rc.4.md) 重新发布。
+
 本 rc 的内容与 rc.2 相同，另修 rc.2 暴露的 CI 浅克隆失败：judge 的历史红绿
 判据需要读取修复提交及其父提交，`actions/checkout` 默认只取一个提交。ci 与
 release 的平台 checkout 改为 `fetch-depth: 0`；其余内容不变。
@@ -86,10 +92,12 @@ release 的平台 checkout 改为 `fetch-depth: 0`；其余内容不变。
 
 ## 发布验收（用发布出去的二进制）
 
-待本 tag 四端构建与 publish 完成后回填：
+本 tag **未发布**（`publish` 跳过，未产生 Release，资产未上传）：
 
-- 四端结果、资产清单（`yh-0.0.19-rc.3-<平台>.tar.gz` + `.sha256`）；
-- 本机 darwin-arm64 取种后 `just build` / `just test` / `just selfhost-native` 结果。
+- `linux-x64`：`test-llvm` 的 project build-check 在 `token-state-cursor` 失败，
+  `token/errors/libs/list` 的 `import memory` 与父项目 libs 同名歧义。
+- 其余平台被 matrix fail-fast 取消；本机 `just full` 不含该独立门，仍全绿。
+- 修复见 rc.4：build-check 只由独立 modules-build workflow 执行。
 
 ## 已知限制
 
