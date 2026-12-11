@@ -1,0 +1,95 @@
+# 0.0.19-rc.2 — 内存分配统一、build stamp、判据闭环
+
+rc 候选（prerelease）。种子链：0.0.18 → 0.0.19-rc.2（由 0.0.18 正式版种子
+构建；rc.1 未发布，无资产可取种）。
+
+本 rc 的内容与 rc.1 相同，另修 rc.1 暴露的种子兼容失败：0.0.18 种子不认识
+`@[extern "symbol"]` 链接名。`libs/rt_abi`、`libs/rt_os` 改回种子内置的 prelude
+名（malloc/free/close/read/...），`compiler/builtin/api.yh` 保留这些旧名作为
+兼容别名；native-selfhost 的种子探针也改用旧 prelude。`libs.memory` seam 不变。
+
+本版在 0.0.18 基础上把编译器与标准库的分配/释放统一到 `libs.memory`，运行时分配器
+改用平台 libc（Windows 保持 HeapAlloc）；加入无改动构建的 stat stamp 快速路径、
+单文件大函数 O0 策略与判据/不变量回归门；删除函数级 IR 缓存与 `--legacy-system`。
+
+## 主要内容
+
+**1. 分配器与 memory seam**
+
+- `compiler/` 与 `libs/`（`memory`/`rt_abi` 自身除外）不再直接调用
+  `rt_abi.alloc/release`，统一经 `libs.memory`；新增 `tools/memory-seam.py`
+  守卫并接入 `just test`。
+- Darwin/Linux 运行时 `malloc/free` 改用 libc；Windows 保持 HeapAlloc。
+  3000 函数峰值 RSS 434 → **142 MB**（3.06×），6000 函数 828 → **253 MB**
+  （3.27×），墙钟约 1.2–1.5×。
+- **prelude 兼容层**：0.0.18 种子内置的 `malloc`/`free`/`memcpy`/`strlen`/
+  `exit` 与 OS 入口在 prelude 中保留为兼容别名；新代码优先用 `libs.memory` /
+  `libs.rt*`。`@[extern "symbol"]` 仍是新编译器特性，但编译器自身的引导源码
+  不使用它，保证能被上一代种子构建。
+
+**2. 构建性能与体积**
+
+- 无改动构建走 stat stamp：0.51 s → **0.17 s**（3 轮中位约 3.0×），产物
+  SHA-256 一致；删除函数级 IR 缓存 `.fir` 与相关 lower 合并代码。
+- 单文件超过 2000 函数默认 O0 代码生成：3000/6000 函数峰值 45/66 MB，达到
+  64/128 MB 目标；`YH_SINGLE_FILE_O2=1` 可恢复 O2。
+- 删除空开关 `--legacy-system`（CLI/会话位/缓存键/测试 fixture 同步）。
+
+**3. 判据与不变量**
+
+- 新增 `tests/judge/corpus.json` 与 `just judge-audit`；扫 130 条修复提交，
+  不变量 gap 清零（test 5 / model 5 / test+model 1 / gap 0）。
+- 缓存提交状态机用 Z3 找到不安全实现反例，并对安全实现给出有界 8 步与归纳步
+  unsat；TLA+ 同构规格保留。parser/类型核心用显式状态穷举。
+- 新增 Mach-O 可复现链接、comptime alias、testkit 历史、临时文件 symlink、
+  3000/6000 函数内存门、确定性变异 fuzz（10k）等回归。
+
+**4. 语言与前端**
+
+- `@[extern "符号"]` linkname；类型化变参（`rest ... int`）与位置校验。
+- `parse_fn` 拆分；深嵌套 scope 栈按需增长。
+
+**5. 文档与智能体**
+
+- 新增判据与验证设计、每函数内存去向、与 rustc 的内存/安全对比、
+  prelude 收敛记录与变参设计。
+- 根指令 155 B；`tools/yh-style-check.py`、`agent-text-audit`、`doc-comment-check`
+  接入 `just test`。
+
+## 从 0.0.18 升级的可见变化
+
+- prelude 旧名（`malloc`/`free`/`memcpy`/`strlen`/`exit` 与 OS 入口）保留为
+  兼容别名；新代码推荐 `import memory;` / `libs.rt*`。
+- `--legacy-system` 不再存在，传入会报未知选项。
+- 单文件超过 2000 函数默认 O0；`YH_SINGLE_FILE_O2=1` 恢复 O2。
+- 新增 `@[extern "name"]` 与类型化变参。
+
+## 本地验收（打 tag 前，使用 0.0.18 种子）
+
+| 门 | 结果 |
+| --- | --- |
+| `just build` | 通过；`./yh --version` = `yh 0.0.19-rc.1` |
+| `YH_ANTLR=0 just full` | 通过（`test` + `SKIP_CORPUS=1 selfhost-native`；14/14 专项门） |
+| `tools/memory-seam.py` | 通过：生产代码只经 memory 分配/释放 |
+| `just version-check` / `docs-check` | 通过（已含在 `just test`） |
+
+本机 `YH_ANTLR=0`：本地 `antlr4` 安装缺 `antlr4_tool_runner`，ANTLR 参考语法层
+跳过；CI 同样配置 `YH_ANTLR=0`。
+
+**已知未收口**：`just test-modules-build`（独立每日 workflow）中复制真实模块的
+部分夹具仍在迁移 `libs.rt*`/`libs.memory` 布局；该门不随 `just full`/`ci-gate`
+执行，后续单独收口。
+
+## 发布验收（用发布出去的二进制）
+
+待本 tag 四端构建与 publish 完成后回填：
+
+- 四端结果、资产清单（`yh-0.0.19-rc.2-<平台>.tar.gz` + `.sha256`）；
+- 本机 darwin-arm64 取种后 `just build` / `just test` / `just selfhost-native` 结果。
+
+## 已知限制
+
+- prelude 旧名是兼容别名；编译器自身引导源码不使用 `@[extern "symbol"]`。
+- Windows 零 CRT 的宿主 libc/POSIX 边界与 ACP 路径遗留不变。
+- `test-modules-build` 夹具布局迁移未收口（独立 workflow）。
+- Linux 平台源分支与 Windows 链接仍需 CI 四端真实验证。

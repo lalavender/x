@@ -2,6 +2,11 @@
 
 rc 候选（prerelease）。种子链：0.0.18 → 0.0.19-rc.1（由 0.0.18 正式版种子构建）。
 
+> **未发布**：`windows-x64` 在 `just dev` 编译 `libs/rt_abi/api.yh` 时失败：
+> `@[extern "__yh_runtime_malloc"]` 需要链接名语法，而 0.0.18 种子只支持
+> `@[extern]`。新源码无法被上一代种子构建，`publish` 跳过、未产生 Release。
+> 修复后以 [0.0.19-rc.2](release-0.0.19-rc.2.md) 重新发布。
+
 本版在 0.0.18 基础上把编译器与标准库的分配/释放统一到 `libs.memory`，运行时分配器
 改用平台 libc（Windows 保持 HeapAlloc）；加入无改动构建的 stat stamp 快速路径、
 单文件大函数 O0 策略与判据/不变量回归门；删除函数级 IR 缓存与 `--legacy-system`。
@@ -75,10 +80,12 @@ rc 候选（prerelease）。种子链：0.0.18 → 0.0.19-rc.1（由 0.0.18 正�
 
 ## 发布验收（用发布出去的二进制）
 
-待本 tag 四端构建与 publish 完成后回填：
+本 tag **未发布**（`publish` 跳过，未产生 Release，资产未上传）：
 
-- 四端结果、资产清单（`yh-0.0.19-rc.1-<平台>.tar.gz` + `.sha256`）；
-- 本机 darwin-arm64 取种后 `just build` / `just test` / `just selfhost-native` 结果。
+- `windows-x64`：`just dev` 编译 `libs/rt_abi/api.yh` 失败（属性列表期望 `]`），
+  根因是 0.0.18 种子不认识 `@[extern "symbol"]`；其余平台被 matrix fail-fast 取消。
+- 本机 `just build` / `just test` / `just full` 使用的是被覆盖过的本地种子，
+  未暴露该兼容问题；修复见 rc.2。
 
 ## 已知限制
 
