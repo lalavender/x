@@ -3,6 +3,12 @@
 rc 候选（prerelease）。种子链：0.0.18 → 0.0.19-rc.7（由 0.0.18 正式版种子
 构建；rc.1～rc.6 均未发布，无资产可取种）。
 
+> **未发布**：`windows-x64` 在 `tests/build-stamp/check.py` 的
+> “ctime change must rebuild” 失败。Windows stat 用 GetFileAttributesExA
+> 的创建时间代替 ctime，改写文件不改创建时间；`publish` 跳过、未产生 Release。
+> 修复（SDK 支撑对象用 FILE_BASIC_INFO 的 ChangeTime）后以
+> [0.0.19-rc.8](release-0.0.19-rc.8.md) 重新发布。
+
 本 rc 的内容与 rc.6 相同，另修 rc.6 暴露的 Windows 测试 fixture 问题：
 `ytestfail` 用 `@[extern "_exit"]` 模拟提前退出，Windows 零 CRT 没有 `_exit`；
 改用四个目标都有的 prelude `exit` / `getpid`。
@@ -105,10 +111,11 @@ release 的平台 checkout 改为 `fetch-depth: 0`；其余内容不变。
 
 ## 发布验收（用发布出去的二进制）
 
-待本 tag 四端构建与 publish 完成后回填：
+本 tag **未发布**（`publish` 跳过，未产生 Release，资产未上传）：
 
-- 四端结果、资产清单（`yh-0.0.19-rc.7-<平台>.tar.gz` + `.sha256`）；
-- 本机 darwin-arm64 取种后 `just build` / `just test` / `just selfhost-native` 结果。
+- `windows-x64`：编译器、主测试与 test-check 通过；build-stamp 的 ctime
+  子用例失败（Windows stat 的创建时间不随内容改写变化）。
+- 其余平台被 matrix fail-fast 取消；本机 `just build` / `test` / `full` 全绿。
 
 ## 已知限制
 

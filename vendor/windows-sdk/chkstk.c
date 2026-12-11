@@ -182,3 +182,44 @@ int __yh_usleep(unsigned int microseconds) {
     Sleep(milliseconds);
     return 0;
 }
+
+/* __yh_file_stat_ns：零 CRT 的文件 stat（build stamp 用）。
+ *
+ * yh 侧直接声明 CreateFileA 会与编译器 Windows 运行时已发射的 declare 冲突
+ * （invalid redefinition），所以放在 SDK 支撑对象里，yh 只声明本包装符号。
+ * FILE_BASIC_INFO 的 ChangeTime 对应 Unix ctime，元数据变化也能让 stamp 失效；
+ * GetFileSizeEx 给出字节数。 */
+__declspec(dllimport) void *__stdcall CreateFileA(const char *path,
+    unsigned long access, unsigned long share, void *security,
+    unsigned long disposition, unsigned long flags, void *template_file);
+__declspec(dllimport) int __stdcall GetFileInformationByHandleEx(void *handle,
+    int info_class, void *info, unsigned long size);
+__declspec(dllimport) int __stdcall GetFileSizeEx(void *handle, long long *size);
+
+static unsigned long long yh_read_u64(const unsigned char *p) {
+    unsigned long long value = 0;
+    for (int i = 7; i >= 0; i -= 1) {
+        value = (value << 8) | p[i];
+    }
+    return value;
+}
+
+int __yh_file_stat_ns(const char *path, unsigned long long *size,
+                      unsigned long long *mtime, unsigned long long *ctime) {
+    void *handle = CreateFileA(path, 0, 7, 0, 3, 0x02000000UL, 0);
+    if (handle == (void *)-1) {
+        return -1;
+    }
+    unsigned char info[40];
+    int basic_ok = GetFileInformationByHandleEx(handle, 0, info, 40);
+    long long file_size = 0;
+    int size_ok = GetFileSizeEx(handle, &file_size);
+    CloseHandle(handle);
+    if (!basic_ok || !size_ok) {
+        return -1;
+    }
+    *size = (unsigned long long)file_size;
+    *mtime = yh_read_u64(info + 16);
+    *ctime = yh_read_u64(info + 24);
+    return 0;
+}

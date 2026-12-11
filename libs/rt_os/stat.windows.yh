@@ -1,38 +1,19 @@
 module rt_os
 
 // ============================================================================
-// stat.windows.yh —— Windows 文件 stat：GetFileAttributesExA。
+// stat.windows.yh —— Windows stat 由 windows-sdk 的 chkstk.c 提供。
 //
-// WIN32_FILE_ATTRIBUTE_DATA 布局（共 36 字节）：
-//   +0  dwFileAttributes；+4 ftCreationTime(8)；+12 ftLastAccessTime(8)；
-//   +20 ftLastWriteTime(8)；+28 nFileSizeHigh；+32 nFileSizeLow。
-// FILETIME 是 100ns 计数；stamp 只做同平台比较，不需要换 Unix 纪元。
+// yh 侧不直接声明 CreateFileA/GetFileInformationByHandleEx：CreateFileA 已被
+// 编译器 Windows 运行时声明，重复声明会触发 LLVM invalid redefinition。
+// SDK 支撑对象导出 __yh_file_stat_ns，返回 FILE_BASIC_INFO 的 ChangeTime，
+// 因此 build stamp 在 Windows 上也能识别 ctime 变化。
 // ============================================================================
 
-@[extern] fn GetFileAttributesExA(path *char, level i32, data *void) i32
-
-// rd_u32：小端读 4 字节。
-fn rd_u32(p *u8, off int) u64 {
-    let value u64 = p[off].to_type(u64)
-    value = value | (p[off + 1].to_type(u64) << 8)
-    value = value | (p[off + 2].to_type(u64) << 16)
-    value = value | (p[off + 3].to_type(u64) << 24)
-    return value
-}
-
-// rd_u64：小端读 8 字节。
-fn rd_u64(p *u8, off int) u64 {
-    let value u64 = rd_u32(p, off)
-    value = value | (rd_u32(p, off + 4) << 32)
-    return value
-}
+// __yh_file_stat_ns：SDK 零 CRT 支撑对象的 stat 包装。
+@[extern] fn __yh_file_stat_ns(path *char, size *u64, mtime *u64,
+    ctime *u64) int
 
 // file_stat_ns 读取 size/mtime/ctime；成功 0，失败 -1。
 pub fn file_stat_ns(path *char, size *u64, mtime *u64, ctime *u64) int {
-    let data [40]u8
-    if (GetFileAttributesExA(path, 0, &data[0]) == 0) { return -1 }
-    size[0] = (rd_u32(&data[0], 28) << 32) | rd_u32(&data[0], 32)
-    mtime[0] = rd_u64(&data[0], 20)
-    ctime[0] = rd_u64(&data[0], 4)
-    return 0
+    return __yh_file_stat_ns(path, size, mtime, ctime)
 }
