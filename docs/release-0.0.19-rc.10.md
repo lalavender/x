@@ -3,6 +3,11 @@
 rc 候选（prerelease）。种子链：0.0.18 → 0.0.19-rc.10（由 0.0.18 正式版种子
 构建；rc.1～rc.9 均未发布，无资产可取种）。
 
+> **未发布**：`windows-x64` 通过 test-check 后，`just test` 的 style 门报告
+> 大量源文件“含 CRLF”。Windows checkout 在缺少 `.gitattributes` 时把文本转成
+> CRLF；`publish` 跳过、未产生 Release。修复（统一 LF 策略）后以
+> [0.0.19-rc.11](release-0.0.19-rc.11.md) 重新发布。
+
 本 rc 的内容与 rc.9 相同，另修 rc.9 暴露的 Windows 测试记录读取竞态：
 `rt_os.wait_pid` 在 Windows 是用户侧不支持桩；testkit 直接调用编译器 Windows
 shim 的 `waitpid`/`kill`，等待子进程结束再读记录。CI 失败时同时上传
@@ -118,10 +123,10 @@ release 的平台 checkout 改为 `fetch-depth: 0`；其余内容不变。
 
 ## 发布验收（用发布出去的二进制）
 
-待本 tag 四端构建与 publish 完成后回填：
+本 tag **未发布**（`publish` 跳过，未产生 Release，资产未上传）：
 
-- 四端结果、资产清单（`yh-0.0.19-rc.10-<平台>.tar.gz` + `.sha256`）；
-- 本机 darwin-arm64 取种后 `just build` / `just test` / `just selfhost-native` 结果。
+- `windows-x64`：test-check 通过；style 门报告 checkout 的 CRLF；其余平台被
+  matrix fail-fast 取消。本机 `just build` / `test` / `full` 全绿。
 
 ## 已知限制
 
