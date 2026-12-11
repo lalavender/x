@@ -3,6 +3,12 @@
 rc 候选（prerelease）。种子链：0.0.18 → 0.0.19-rc.11（由 0.0.18 正式版种子
 构建；rc.1～rc.10 均未发布，无资产可取种）。
 
+> **未发布**：`windows-x64` 的 style 门只剩
+> `tests/tools/yh-style-check/check.py` 的合成 `compiler/good.yh` 报 CRLF。
+> Python 文本模式在 Windows 写入 CRLF；真实源码已由 `.gitattributes` 统一 LF。
+> `publish` 跳过、未产生 Release。修复（自测夹具用 `write_bytes`）后以
+> [0.0.19-rc.12](release-0.0.19-rc.12.md) 重新发布。
+
 本 rc 的内容与 rc.10 相同，另加仓库级 `.gitattributes`（`* text=auto eol=lf`）：
 Windows checkout 不再把源文件转成 CRLF，style 门四端一致。rc.10 的
 testkit waitpid/kill 修复保留。
@@ -122,10 +128,10 @@ release 的平台 checkout 改为 `fetch-depth: 0`；其余内容不变。
 
 ## 发布验收（用发布出去的二进制）
 
-待本 tag 四端构建与 publish 完成后回填：
+本 tag **未发布**（`publish` 跳过，未产生 Release，资产未上传）：
 
-- 四端结果、资产清单（`yh-0.0.19-rc.11-<平台>.tar.gz` + `.sha256`）；
-- 本机 darwin-arm64 取种后 `just build` / `just test` / `just selfhost-native` 结果。
+- `windows-x64`：真实源码排版通过；`yh-style-check` 自测的合成文件因 Python
+  文本模式写成 CRLF 被误报；其余平台被 matrix fail-fast 取消。
 
 ## 已知限制
 

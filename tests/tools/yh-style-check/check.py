@@ -31,7 +31,7 @@ def main() -> int:
         (root / "compiler").mkdir()
         (root / "tests").mkdir()
         good = root / "compiler" / "good.yh"
-        good.write_text("module good\n", encoding="utf-8")
+        good.write_bytes(b"module good\n")
         clean = run(root)
         assert clean.returncode == 0, clean.stdout + clean.stderr
 
