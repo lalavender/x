@@ -3,6 +3,12 @@
 rc 候选（prerelease）。种子链：0.0.18 → 0.0.19-rc.9（由 0.0.18 正式版种子
 构建；rc.1～rc.8 均未发布，无资产可取种）。
 
+> **未发布**：`windows-x64` 的 `test-check` 全部用例报告“崩溃或缺少结果记录”。
+> 诊断产物显示 PASS 记录只有 4 字节，但 testkit 立即读取；根因是 `rt_os.wait_pid`
+> 在 Windows 变成不支持桩，等待循环直接退出，父进程在子进程写完记录前读取。
+> `publish` 跳过、未产生 Release。修复（testkit 在 Windows 直接调用 shim 的
+> `waitpid`/`kill`）后以 [0.0.19-rc.10](release-0.0.19-rc.10.md) 重新发布。
+
 本 rc 的内容与 rc.8 相同，另修 rc.8 暴露的 Windows 进程符号缺口：
 `rt_os` 的 fork/exec/dup2/waitpid/kill 拆到 process.<os>.yh，Windows 用
 不支持桩；`rt_abi.exit_now` 在 Windows 走 prelude exit（ExitProcess）。
@@ -113,10 +119,11 @@ release 的平台 checkout 改为 `fetch-depth: 0`；其余内容不变。
 
 ## 发布验收（用发布出去的二进制）
 
-待本 tag 四端构建与 publish 完成后回填：
+本 tag **未发布**（`publish` 跳过，未产生 Release，资产未上传）：
 
-- 四端结果、资产清单（`yh-0.0.19-rc.9-<平台>.tar.gz` + `.sha256`）；
-- 本机 darwin-arm64 取种后 `just build` / `just test` / `just selfhost-native` 结果。
+- `windows-x64`：test-check 的 execute-pass/execute-fail 全部失败；诊断 artifact
+  显示 PASS 记录 4 字节、FAIL 记录 72 字节，父进程读取过早。
+- 其余平台被 matrix fail-fast 取消；本机 `just build` / `test` / `full` 全绿。
 
 ## 已知限制
 
