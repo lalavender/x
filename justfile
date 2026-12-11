@@ -11,6 +11,7 @@
 #   just dev             增量构建（保留 .build / BUILD_CACHE 缓存）
 #   just seed            滚种子：写入当前宿主平台种子并记录 SHA-256
 #   just test            三层回归（ANTLR + 编译器语法 + 运行语义）
+#   just safety          内存安全门：test + fuzz + YH_MEMORY_DEBUG 真实编译
 #   just judge           历史父/修复二进制红绿判据 + 弱者测试审计
 #   just judge-model     缓存状态机 + parser/类型核心的模型检查
 #   just verify          判据、语料结构门、不变量分级、模型与回归（轻量闭环）
@@ -466,6 +467,13 @@ test: stage-yh
     {{ py }} "{{ root }}/tests/judge/check.py"
     YH_CACHE=off {{ py }} "{{ root }}/tests/tools/front-syntax/check.py" --compiler "{{ yh_run }}"
     YH_CACHE=off {{ py }} "{{ root }}/tests/tools/front-full/check.py" --compiler "{{ yh_run }}"
+
+# 注：当前自举链路还不能给生成代码注入 ASan/UBSan，sanitizer 构建列在后续任务。
+# safety：编译器内存安全门。test 已含 memory-seam；fuzz + debug allocator 真实编译。
+safety: test
+    YH_CACHE=off {{ py }} "{{ root }}/tests/tools/fuzz/check.py" --compiler-path "{{ yh_run }}" --cases 1000 --full 20
+    YH_MEMORY_DEBUG=1 "{{ yh_run }}" --version >/dev/null
+    YH_CACHE=off YH_MEMORY_DEBUG=1 "{{ yh_run }}" "{{ root }}/tests/yh-run/run/defer-lifo.yh" -o "{{ root }}/tmp/safety-defer" >/dev/null
 
 # judge：第一次会建 worktree 并各编一次；之后复用 tmp/judge 缓存。
 # judge：历史父/修复二进制红绿判据（缺种子失败）。

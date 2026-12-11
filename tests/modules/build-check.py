@@ -592,7 +592,9 @@ def copy_proj(src, dst):
         shutil.copytree(ROOT / "compiler" / "errors", dst / "token" / "errors")
         (dst / "token" / "project.toml").write_text(
             '[project]\nos = "host"\narch = "host"\nname = "token"\nsource = "."\n')
-        for sub in ("token", "token/support", "token/types", "token/errors"):
+        # token 父项目不直接 import libs.*；只给实际使用运行时的子项目放 libs，
+        # 避免父项目 libs 与子项目 libs 同名模块歧义。
+        for sub in ("token/support", "token/types", "token/errors"):
             copy_std_list(dst / sub)
     if src.name in ("llvmtarget", "llvmfront"):
         # 目标模型测试复用实际 gen/proj 源码，并以项目依赖检验公开类型/接口。

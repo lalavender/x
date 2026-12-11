@@ -106,12 +106,32 @@ pub struct Arena {
 | 零长度分配 | 返回非空地址，不推进游标 |
 | `release(0)` / `*_free(…, 0)` / `*_resize(…, 0)` | 无操作（resize 返回 0） |
 | 非最近分配 free / 扩大 resize | 返回 0，不回收 |
-| 重复释放、释放非本分配器地址、释放后使用、空句柄 | **未定义行为，不做运行时检测** |
-| 复制句柄后双释放 | 未定义行为 |
+| 重复释放、释放非本分配器地址、释放后使用、空句柄 | 快速模式未定义行为；debug 模式拒绝 |
+| 复制句柄后双释放 | 快速模式未定义行为；debug 模式拒绝 |
 
-不做重复释放检测的理由：当前堆层不保留可安全校验的分配元数据；
-魔数校验会给每次分配/释放加分支与头部字节，却改变不了误用的不可恢复性。
-需要排查时用 `fixed_buffer_owns` / `arena_capacity` 做断言。
+快速模式不保留分配元数据，重复释放仍是未定义行为。测试期可调用
+`memory_debug_enable()` 或给编译器设置 `YH_MEMORY_DEBUG=1`，启用 32 字节头、
+尾哨兵和 live 链表；`release` 会校验头部与哨兵，释放前填毒，非法释放写
+stderr 后以 1 退出。debug 模式只支持单线程。
+
+## debug 分配器（测试期）
+
+```yh
+memory_debug_enable()
+let p *void = alloc(16)
+// ... 写入 p
+release(p)
+$assert(memory_debug_live_count() == 0, "泄漏")
+memory_debug_disable()
+```
+
+- 头 32 字节：`magic/size/next/reserved`；payload 后 8 字节哨兵。
+- `memory_debug_validate(data)` 检查头与哨兵；`memory_debug_release(data)` 返回
+  1 成功、0 拒绝，便于测试越界写。
+- `memory_debug_live_count()` 返回未释放的跟踪块数。
+- 编译器入口识别 `YH_MEMORY_DEBUG=1`，在第一次分配前启用，并在退出时报告
+  未释放块数。
+- 只用于测试和诊断；正式构建保持快速模式，不付头部和哨兵成本。
 
 ## 与 Zig 的差异
 
@@ -123,9 +143,9 @@ pub struct Arena {
 
 ## 测试
 
-- 语言内测试：`memory.test.yh` 四个 `test` 块，覆盖堆、FixedBuffer、
-  Arena 与映射失败注入；在 `libs/` 目录执行 `yh test --filter memory`（O0），
-  `yh -O2 test --filter memory`（O2）。
+- 语言内测试：`memory.test.yh` 五个 `test` 块，覆盖堆、debug 分配器、
+  FixedBuffer、Arena 与映射失败注入；在 `libs/` 目录执行
+  `yh test --filter memory`（O0），`yh -O2 test --filter memory`（O2）。
 - 跨模块消费者：`tests/modules/projects/memoryuse`，登记在
   `tests/modules/build-check.py` 的 `stdlib-run` 用例里。
 

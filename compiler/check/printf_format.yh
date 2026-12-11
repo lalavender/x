@@ -1,0 +1,158 @@
+module check
+import support
+import table
+import token
+import types
+
+// ============================================================================
+// printf_format.yh —— printf 字面量格式串的静态检查
+//
+// 只检查第一个实参是字符串字面量的直接 printf 调用。格式串解码规则与 lowering
+// 的字符串解码一致；非字面量保持现有语义，留给运行时。
+// ============================================================================
+
+const PRINTF_FMT_MAX int = 1024
+
+// printf_escape：源码转义字符到字节值；未知转义返回 -1（lexer 已拦截）。
+fn printf_escape(c u8) int {
+    if (c == 'n') { return 10 }
+    if (c == 'r') { return 13 }
+    if (c == 't') { return 9 }
+    if (c == '0') { return 0 }
+    if (c == 'a') { return 7 }
+    if (c == 'b') { return 8 }
+    if (c == 'f') { return 12 }
+    if (c == 'v') { return 11 }
+    if (c == '\'') { return 39 }
+    if (c == '"') { return 34 }
+    if (c == '\\') { return 92 }
+    if (c == '$') { return 36 }
+    return -1
+}
+
+// printf_decode：把数据标签对应的池字节解码到 out，返回长度；失败返回 -1。
+// quoted=1 剥首尾引号；quoted=2 是字符串体，不剥引号；两者都处理转义。
+fn printf_decode(lbl int, out *u8, cap int) int {
+    let off int = 0
+    let len int = 0
+    let quoted int = 0
+    if (table.data_str_lookup(lbl, &off, &len, &quoted) == 0) {
+        return -1
+    }
+    let src *u8 = support.pool_ctx_at(psession()).data
+    let i int = 0
+    let end int = len
+    if (quoted == 1) {
+        if (len < 2) { return -1 }
+        i = 1
+        end = len - 1
+    }
+    let n int = 0
+    for i < end && n < cap - 1 {
+        let c u8 = src[off + i]
+        if (c == 0) { break }
+        if (quoted != 0 && c == '\\' && i + 1 < end) {
+            let e u8 = src[off + i + 1]
+            if (e == 'x') {
+                if (i + 3 >= end) { return -1 }
+                let hi int = support.hexval(src[off + i + 2])
+                let lo int = support.hexval(src[off + i + 3])
+                if (hi < 0 || lo < 0) { return -1 }
+                out[n] = (hi * 16 + lo).to_type(u8)
+                n += 1
+                i += 4
+            } else {
+                let v int = printf_escape(e)
+                if (v < 0) { return -1 }
+                out[n] = v.to_type(u8)
+                n += 1
+                i += 2
+            }
+        } else {
+            out[n] = c
+            n += 1
+            i += 1
+        }
+    }
+    out[n] = 0
+    return n
+}
+
+// printf_type_ok：按运行时支持的格式集合校验一个实参类型。
+// %s 只接受字符指针/字符数组；%d/%i/%u/%lld/%llu 接受整数；%c 接受整数。
+fn printf_type_ok(spec int, tid int) int {
+    let kind int = table.ms().types[tid].kind
+    if (spec == 's') {
+        if (kind != types.TY_PTR && kind != types.TY_ARRAY) { return 0 }
+        let elem int = table.ms().types[tid].elem
+        let ek int = table.ms().types[elem].kind
+        if (ek == types.TY_CHAR || ek == types.TY_U8 || ek == types.TY_I8
+            || ek == types.TY_VOID) {
+            return 1
+        }
+        return 0
+    }
+    if (spec == 'c') {
+        return table.ty_is_integer(tid)
+    }
+    return table.ty_is_integer(tid)
+}
+
+// check_printf_format：检查一次直接 printf 调用的字面量格式串。
+// base 是第一个实参在 c_args 中的下标，na 是实参总数，anchor 是调用首 token。
+// 返回 0 通过、-1 已报诊断；非字面量格式串不检查。
+fn check_printf_format(base int, na int, anchor int) int {
+    if (na <= 0) { return 0 }
+    let fmt support.Res = support.fc_at(psession()).c_args[base]
+    if (fmt.is_const == 0) { return 0 }
+    let kind int = table.ms().types[fmt.type_id].kind
+    if (kind != types.TY_PTR && kind != types.TY_ARRAY) { return 0 }
+    let buf [PRINTF_FMT_MAX]u8
+    let n int = printf_decode(fmt.ival.to_type(int), &buf[0], PRINTF_FMT_MAX)
+    if (n < 0) { return 0 }
+    let ai int = 1
+    let i int = 0
+    for i < n {
+        if (buf[i] != '%') {
+            i += 1
+            continue
+        }
+        i += 1
+        if (i >= n) {
+            return token.err_at(anchor, "printf 格式串以 % 结尾")
+        }
+        if (buf[i] == '%') {
+            i += 1
+            continue
+        }
+        let spec u8 = buf[i]
+        if (spec == 'l') {
+            if (i + 2 >= n || buf[i + 1] != 'l') {
+                return token.err_at(anchor, "printf 只支持 %lld/%llu 长格式")
+            }
+            spec = buf[i + 2]
+            i += 3
+            if (spec != 'd' && spec != 'u') {
+                return token.err_at(anchor, "printf 格式说明符不支持")
+            }
+        } else {
+            i += 1
+            if (spec != 'd' && spec != 'i' && spec != 'u'
+                && spec != 's' && spec != 'c') {
+                return token.err_at(anchor, "printf 格式说明符不支持")
+            }
+        }
+        if (ai >= na) {
+            return token.err_at(anchor, "printf 格式串需要更多实参")
+        }
+        let tid int = support.fc_at(psession()).c_args[base + ai].type_id
+        if (printf_type_ok(spec, tid) == 0) {
+            return token.err_at(anchor, "printf 格式串与实参类型不符")
+        }
+        ai += 1
+    }
+    if (ai != na) {
+        return token.err_at(anchor, "printf 格式串与实参数量不符")
+    }
+    return 0
+}

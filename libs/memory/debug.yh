@@ -1,0 +1,144 @@
+module memory
+import rt_abi
+import rt
+import rt_os
+
+// ============================================================================
+// debug.yh —— 测试期分配跟踪器
+//
+// debug 模式在用户指针前放 32 字节头，在 payload 末尾放 8 字节哨兵：
+//   debug_block { magic, size, next, reserved }
+// release 校验 magic 与哨兵，释放前把 payload 填 0xDB。
+// 只支持单线程；编译器自身用 fork 隔离 worker，不使用线程。
+// ============================================================================
+
+const DEBUG_HEADER_SIZE u64 = 32
+const DEBUG_CANARY u64 = 0x59484442474F4F44 // "YHDBGOOD"
+const DEBUG_MAGIC u64 = 0x59484D454D424C4B // "YHMEMBLK"
+const DEBUG_FREED u64 = 0x59484D454D465245 // "YHMEMFRE"
+
+// debug_block：用户指针前的 32 字节头；next 维护 live 链表。
+struct debug_block {
+    magic u64
+    size u64
+    next *debug_block
+    reserved u64
+}
+
+let memory_debug_on int = 0
+let memory_debug_head *debug_block = 0
+
+// memory_debug_enable：在进程最早阶段启用；启用前的分配不会被跟踪。
+pub fn memory_debug_enable() void {
+    memory_debug_on = 1
+}
+
+// memory_debug_disable：关闭跟踪；已跟踪的块仍可 release。
+pub fn memory_debug_disable() void {
+    memory_debug_on = 0
+}
+
+// memory_debug_enabled：当前是否处于 debug 分配模式。
+pub fn memory_debug_enabled() int {
+    return memory_debug_on
+}
+
+// memory_debug_live_count：当前跟踪中的分配数。
+pub fn memory_debug_live_count() u64 {
+    let count u64 = 0
+    let block *debug_block = memory_debug_head
+    for block != 0 {
+        count += 1
+        block = block.next
+    }
+    return count
+}
+
+// memory_debug_payload_slot：payload 向上取整到 8 字节，保证哨兵对齐。
+fn memory_debug_payload_slot(byte_count u64) u64 {
+    return (byte_count + 7) / 8 * 8
+}
+
+// memory_debug_block_of：从用户指针取回头部；不校验地址合法性。
+fn memory_debug_block_of(data *void) *debug_block {
+    return (data.to_type(u64) - DEBUG_HEADER_SIZE).to_type(*debug_block)
+}
+
+// memory_debug_canary_of：返回 payload 末尾哨兵地址。
+fn memory_debug_canary_of(block *debug_block) *u64 {
+    let data u64 = block.to_type(u64) + DEBUG_HEADER_SIZE
+    return (data + memory_debug_payload_slot(block.size)).to_type(*u64)
+}
+
+// memory_debug_validate：头部 magic 与尾哨兵都有效返回 1。
+fn memory_debug_validate(data *void) int {
+    if (data == 0) { return 0 }
+    let block *debug_block = memory_debug_block_of(data)
+    if (block.magic != DEBUG_MAGIC) { return 0 }
+    let canary *u64 = memory_debug_canary_of(block)
+    if (canary[0] != DEBUG_CANARY) { return 0 }
+    return 1
+}
+
+// memory_debug_alloc：debug 模式分配；失败返回 0。
+fn memory_debug_alloc(byte_count u64) *void {
+    let size u64 = byte_count
+    if (size == 0) { size = 1 }
+    if (size > 18446744073709551608) { return 0 }
+    let slot u64 = memory_debug_payload_slot(size)
+    if (slot > 18446744073709551575) { return 0 }
+    let total u64 = DEBUG_HEADER_SIZE + slot + 8
+    let raw *void = rt_abi.alloc(total)
+    if (raw == 0) { return 0 }
+    let block *debug_block = raw.to_type(*debug_block)
+    block.magic = DEBUG_MAGIC
+    block.size = size
+    block.next = memory_debug_head
+    block.reserved = 0
+    memory_debug_head = block
+    let user *void = (raw.to_type(u64) + DEBUG_HEADER_SIZE).to_type(*void)
+    let canary *u64 = (user.to_type(u64) + slot).to_type(*u64)
+    canary[0] = DEBUG_CANARY
+    return user
+}
+
+// memory_debug_unlink：从 live 链表摘除 block。
+fn memory_debug_unlink(block *debug_block) void {
+    if (memory_debug_head == block) {
+        memory_debug_head = block.next
+        return
+    }
+    let prev *debug_block = memory_debug_head
+    for prev != 0 {
+        if (prev.next == block) {
+            prev.next = block.next
+            return
+        }
+        prev = prev.next
+    }
+}
+
+// memory_debug_release：校验并释放；成功 1，校验失败 0（不释放）。
+fn memory_debug_release(data *void) int {
+    if (memory_debug_validate(data) == 0) { return 0 }
+    let block *debug_block = memory_debug_block_of(data)
+    memory_debug_unlink(block)
+    let user *u8 = data.to_type(*u8)
+    let i u64 = 0
+    for i < block.size {
+        user[i] = 0xDB
+        i += 1
+    }
+    block.magic = DEBUG_FREED
+    block.size = 0
+    block.next = 0
+    rt_abi.release(block.to_type(*void))
+    return 1
+}
+
+// memory_debug_fail：debug 模式不可恢复错误；写 stderr 后退出。
+pub fn memory_debug_fail(msg *char) void {
+    let n u64 = rt.length(msg)
+    rt_os.write_fd(2, msg.to_type(*void), n)
+    rt_abi.exit_now(1)
+}

@@ -79,6 +79,20 @@ fn sem_check_main_common(require int) int {
     return token.err_tok("main 签名必须是 ()、(argc int, argv **char) 或再带 envp **char")
 }
 
+// STACK_OBJECT_MAX_BYTES：单个局部/参数对象的栈预算。与 LLVM 默认栈探测阈值
+// 同量级；超过后要求改为堆分配，避免未诊断的栈耗尽。
+const STACK_OBJECT_MAX_BYTES int = 8388608
+
+// sem_check_stack_object：局部或按值参数超过栈预算时报诊断。
+// size < 0 表示布局尚未完成，交给后续布局阶段。
+fn sem_check_stack_object(start int, tid int) int {
+    let size int = table.ms().types[tid].size
+    if (size > STACK_OBJECT_MAX_BYTES) {
+        return token.err_at(start, "局部对象过大（超过 8 MiB），请改为堆分配")
+    }
+    return 0
+}
+
 fn sem_return_value(r *support.Res) int {
     if (support.session_at(psession()).compile == 0 || support.fc_at(psession()).c_fold != 0) {
         return 0
@@ -141,6 +155,7 @@ pub fn sem_declare_param(start int, n int, tid int, regidx int) int {
     if (table.ty_has_opaque_value(tid) != 0) {
         return token.err_tok("不透明 C 类型只能通过指针传递")
     }
+    if (sem_check_stack_object(start, tid) != 0) { return -1 }
     // LL12：C ABI 的寄存器/栈分类由 LLVM lowering 处理，语义层只登记参数。
     let pk int = table.ms().types[tid].kind
     let is_agg int = ((pk == types.TY_ARRAY) || (pk == types.TY_STRUCT) || (pk == types.TY_UNION)
@@ -246,6 +261,7 @@ pub fn sem_declare_local(start int, n int, tid int) int {
     if (table.ty_has_opaque_value(tid) != 0) {
         return token.err_tok("不透明 C 类型只能通过指针声明局部变量")
     }
+    if (sem_check_stack_object(start, tid) != 0) { return -1 }
     let size int = table.ms().types[tid].size
     let idx int = sym_push(start, n, table.SYM_VAR, tid, 0)
     if (idx < 0) {
