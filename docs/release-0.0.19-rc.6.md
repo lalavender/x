@@ -3,6 +3,12 @@
 rc 候选（prerelease）。种子链：0.0.18 → 0.0.19-rc.6（由 0.0.18 正式版种子
 构建；rc.1～rc.5 均未发布，无资产可取种）。
 
+> **未发布**：`windows-x64` 通过编译器构建后，在 `test-check` 的
+> `execute-fail` 链接测试二进制时失败：fixture `ytestfail` 使用
+> `@[extern "_exit"]`，Windows 零 CRT 没有 `_exit`。`publish` 跳过、未产生
+> Release。修复（fixture 改用 prelude `exit`/`getpid`）后以
+> [0.0.19-rc.7](release-0.0.19-rc.7.md) 重新发布。
+
 本 rc 的内容与 rc.5 相同，另修 rc.5 暴露的 Windows 运行时缺口：
 `libs/rt_os` 的时钟与 stat 拆成平台文件；Windows 用 GetSystemTimeAsFileTime/
 QueryPerformanceCounter 与 GetFileAttributesExA，build_stamp 改经
@@ -101,10 +107,11 @@ release 的平台 checkout 改为 `fetch-depth: 0`；其余内容不变。
 
 ## 发布验收（用发布出去的二进制）
 
-待本 tag 四端构建与 publish 完成后回填：
+本 tag **未发布**（`publish` 跳过，未产生 Release，资产未上传）：
 
-- 四端结果、资产清单（`yh-0.0.19-rc.6-<平台>.tar.gz` + `.sha256`）；
-- 本机 darwin-arm64 取种后 `just build` / `just test` / `just selfhost-native` 结果。
+- `windows-x64`：编译器与主测试通过；`test-check` 的 `execute-fail` 链接失败，
+  根因是 `ytestfail` fixture 的 `@[extern "_exit"]` 在零 CRT 下无定义。
+- 其余平台被 matrix fail-fast 取消；本机 `just build` / `test` / `full` 全绿。
 
 ## 已知限制
 
