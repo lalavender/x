@@ -71,9 +71,15 @@ pub fn cmd_darwin_min_os() *char {
 // mb_darwin_executable_matches：验证 ld64.lld 输出是 arm64 可执行文件，且部署版本与签名完整。
 // 检查 Mach-O load command 字节，避免仅凭 magic 或外部工具成功码发布错误目标。
 pub fn mb_darwin_executable_matches(path *char) int {
-    if (support.read_source_at(lsession(), path) != 0 || support.src_ctx_at(lsession()).length < 32) { return 0 }
-    let data *u8 = support.src_ctx_at(lsession()).data
-    let length int = support.src_ctx_at(lsession()).length
+    // 只读头部：编译器产物可能超过 64 MiB 源文件上限；load command 在头部。
+    let head [65536]u8
+    let head_len int = 0
+    if (support.read_prefix_at(lsession(), path, &head[0], 65536, &head_len) != 0
+        || head_len < 32) { return 0 }
+    let data *u8 = &head[0]
+    let length int = head_len
+    let file_size int = 0
+    if (support.file_size_at(lsession(), path, &file_size) != 0 || file_size < 32) { return 0 }
     if (data[0] != 207 || data[1] != 250 || data[2] != 237 || data[3] != 254
         || mb_macho_u32(data, 4) != 16777228 || mb_macho_u32(data, 12) != 2) {
         return 0
@@ -122,8 +128,8 @@ pub fn mb_darwin_executable_matches(path *char) int {
             if (size < 16) { return 0 }
             let offset int = mb_macho_u32(data, cursor + 8)
             let signature_size int = mb_macho_u32(data, cursor + 12)
-            if (offset < end || signature_size <= 0 || offset > length
-                || signature_size > length - offset) {
+            if (offset < end || signature_size <= 0 || offset > file_size
+                || signature_size > file_size - offset) {
                 return 0
             }
             signatures += 1
@@ -281,45 +287,49 @@ pub fn mb_macho_link_single(object *char, output *char) int {
 // mb_object_machine_matches：校验对象或程序头与当前目标的文件格式和 machine 一致。
 // Linux 只接受 ELF64 little-endian，Darwin 只接受 Mach-O 64 little-endian。
 pub fn mb_object_machine_matches(path *char) int {
-    if (support.read_source_at(lsession(), path) != 0 || support.src_ctx_at(lsession()).length < 20) { return 0 }
+    // 只读头部：链接产物可能远超源文件 64 MiB 上限，不能走 read_source_at。
+    let head [512]u8
+    let head_len int = 0
+    if (support.read_prefix_at(lsession(), path, &head[0], 512, &head_len) != 0
+        || head_len < 20) { return 0 }
     if (proj.cfg().target.os == support.TARGET_OS_LINUX) {
-        if (support.src_ctx_at(lsession()).data[0] != 127 || support.src_ctx_at(lsession()).data[1] != 'E' || support.src_ctx_at(lsession()).data[2] != 'L'
-            || support.src_ctx_at(lsession()).data[3] != 'F' || support.src_ctx_at(lsession()).data[4] != 2 || support.src_ctx_at(lsession()).data[5] != 1) {
+        if (head[0] != 127 || head[1] != 'E' || head[2] != 'L'
+            || head[3] != 'F' || head[4] != 2 || head[5] != 1) {
             return 0
         }
-        let machine int = support.src_ctx_at(lsession()).data[18].to_type(int) |
-            (support.src_ctx_at(lsession()).data[19].to_type(int) << 8)
+        let machine int = head[18].to_type(int) |
+            (head[19].to_type(int) << 8)
         if (proj.cfg().target.arch == support.TARGET_ARCH_X64) { return machine == 62 ? 1 : 0 }
         if (proj.cfg().target.arch == support.TARGET_ARCH_ARM64) { return machine == 183 ? 1 : 0 }
         return 0
     }
     // COFF 对象：Machine 就是前两个字节（0x8664 = x64），没有 MZ/PE 头。
-    if (proj.cfg().target.os == support.TARGET_OS_WINDOWS && support.src_ctx_at(lsession()).length >= 20
-        && support.src_ctx_at(lsession()).data[0] == 0x64 && support.src_ctx_at(lsession()).data[1] == 0x86) {
+    if (proj.cfg().target.os == support.TARGET_OS_WINDOWS && head_len >= 20
+        && head[0] == 0x64 && head[1] == 0x86) {
         return proj.cfg().target.arch == support.TARGET_ARCH_X64 ? 1 : 0
     }
     // COFF/PE：`MZ` + e_lfanew 处的 `PE 00 00`，Machine 在 COFF 头偏移 4（0x8664 = x64）。
-    if (proj.cfg().target.os == support.TARGET_OS_WINDOWS && support.src_ctx_at(lsession()).length >= 0x40
-        && support.src_ctx_at(lsession()).data[0] == 77 && support.src_ctx_at(lsession()).data[1] == 90) {
-        let lfanew int = support.src_ctx_at(lsession()).data[60].to_type(int) |
-            (support.src_ctx_at(lsession()).data[61].to_type(int) << 8) |
-            (support.src_ctx_at(lsession()).data[62].to_type(int) << 16) |
-            (support.src_ctx_at(lsession()).data[63].to_type(int) << 24)
-        if (lfanew <= 0 || lfanew + 6 > support.src_ctx_at(lsession()).length) { return 0 }
-        if (support.src_ctx_at(lsession()).data[lfanew] != 80 || support.src_ctx_at(lsession()).data[lfanew + 1] != 69
-            || support.src_ctx_at(lsession()).data[lfanew + 2] != 0 || support.src_ctx_at(lsession()).data[lfanew + 3] != 0) { return 0 }
-        let machine int = support.src_ctx_at(lsession()).data[lfanew + 4].to_type(int) |
-            (support.src_ctx_at(lsession()).data[lfanew + 5].to_type(int) << 8)
+    if (proj.cfg().target.os == support.TARGET_OS_WINDOWS && head_len >= 0x40
+        && head[0] == 77 && head[1] == 90) {
+        let lfanew int = head[60].to_type(int) |
+            (head[61].to_type(int) << 8) |
+            (head[62].to_type(int) << 16) |
+            (head[63].to_type(int) << 24)
+        if (lfanew <= 0 || lfanew + 6 > head_len) { return 0 }
+        if (head[lfanew] != 80 || head[lfanew + 1] != 69
+            || head[lfanew + 2] != 0 || head[lfanew + 3] != 0) { return 0 }
+        let machine int = head[lfanew + 4].to_type(int) |
+            (head[lfanew + 5].to_type(int) << 8)
         if (proj.cfg().target.arch == support.TARGET_ARCH_X64) { return machine == 34404 ? 1 : 0 }
         return 0
     }
-    if (proj.cfg().target.os == support.TARGET_OS_DARWIN && support.src_ctx_at(lsession()).length >= 8
-        && support.src_ctx_at(lsession()).data[0] == 207 && support.src_ctx_at(lsession()).data[1] == 250
-        && support.src_ctx_at(lsession()).data[2] == 237 && support.src_ctx_at(lsession()).data[3] == 254) {
-        let cpu int = support.src_ctx_at(lsession()).data[4].to_type(int) |
-            (support.src_ctx_at(lsession()).data[5].to_type(int) << 8) |
-            (support.src_ctx_at(lsession()).data[6].to_type(int) << 16) |
-            (support.src_ctx_at(lsession()).data[7].to_type(int) << 24)
+    if (proj.cfg().target.os == support.TARGET_OS_DARWIN && head_len >= 8
+        && head[0] == 207 && head[1] == 250
+        && head[2] == 237 && head[3] == 254) {
+        let cpu int = head[4].to_type(int) |
+            (head[5].to_type(int) << 8) |
+            (head[6].to_type(int) << 16) |
+            (head[7].to_type(int) << 24)
         if (proj.cfg().target.arch == support.TARGET_ARCH_X64) { return cpu == 16777223 ? 1 : 0 }
         if (proj.cfg().target.arch == support.TARGET_ARCH_ARM64) { return cpu == 16777228 ? 1 : 0 }
     }
