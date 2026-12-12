@@ -133,6 +133,7 @@ def main() -> int:
     project = Path(args.project).resolve()
     output = Path(args.output).resolve()
     darwin = sys.platform == "darwin"
+    win = sys.platform == "win32"
     opt = find_opt()
     clang = find_clang()
     clangxx = find_clangxx()
@@ -148,6 +149,11 @@ def main() -> int:
         ll_dir, manifest = build_llvm(compiler, project)
     objs = instrument(ll_dir, work, opt, clang)
     libs = manifest_libs(manifest)
+    if win:
+        # clang 默认已带 MSVC CRT；清单里的零 CRT 支持库重复链接会 LNK2005。
+        crt = {"libcmt.lib", "libcpmt.lib", "libvcruntime.lib", "oldnames.lib",
+               "comsuppw.lib", "libucrt.lib"}
+        libs = [lib for lib in libs if Path(lib).name not in crt]
     runtime_flags = []
     runtime_file = os.environ.get("YH_LINK_RUNTIME_FLAGS")
     if runtime_file and Path(runtime_file).is_file():
@@ -159,6 +165,8 @@ def main() -> int:
         # Apple clang runtime 的版本校验符号名与上游 LLVM 不同。
         link.append(str(write_asan_stub(clang, work)))
         link += [*libs, "-Wl,-dead_strip", "-Wl,-adhoc_codesign"]
+    elif win:
+        link += [*libs]
     else:
         # LLVM 静态组件互相引用；必须整组解析，顺序来自清单但组内可回环。
         link += ["-Wl,--start-group", *libs, "-Wl,--end-group",
