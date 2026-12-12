@@ -812,6 +812,13 @@ test-windows-corpus: stage-yh windows-sdk
 [private, windows]
 test-windows-asan: stage-yh
     @mkdir -p "{{ tmpdir }}/windows-asan"
+    @runtime="$$(cygpath -u "$$(clang --print-runtime-dir)")"; \
+        clang_dir="$$(dirname "$$(command -v clang)")"; \
+        for dir in "$$runtime" "$$clang_dir"; do \
+            if [ -f "$$dir/clang_rt.asan_dynamic-x86_64.dll" ]; then \
+                cp "$$dir"/clang_rt.asan*.dll "{{ tmpdir }}/windows-asan/"; break; \
+            fi; \
+        done
     YH_CACHE=off "{{ yh_run }}" --sanitize=address "{{ root }}/tests/security/asan-stack-oob.yh" -o "{{ tmpdir }}/windows-asan/oob.exe"
     @if "{{ tmpdir }}/windows-asan/oob.exe" >"{{ tmpdir }}/windows-asan/oob.log" 2>&1; then \
         echo "Windows ASan 未拦截越界"; cat "{{ tmpdir }}/windows-asan/oob.log"; exit 1; \

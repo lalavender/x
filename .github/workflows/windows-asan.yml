@@ -1,0 +1,58 @@
+name: windows-asan
+# 专用 Windows A 路 ASan 验证。复用 ci.yml 的 Windows 闭包缓存，只构编译器并跑
+# 越界探针，不重复四端 ci-gate；用于逐轮定位 Windows 链接/运行期差异。
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/windows-asan.yml'
+      - 'compiler/**'
+      - 'tests/security/**'
+      - 'justfile'
+
+permissions:
+  contents: read
+
+env:
+  PYTHONUTF8: "1"
+  PYTHONIOENCODING: utf-8
+  LLVM_JOBS: "4"
+  YH_ANTLR: "0"
+
+jobs:
+  windows-asan:
+    runs-on: windows-2022
+    timeout-minutes: 180
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: extractions/setup-just@v2
+      - name: 取种子
+        run: python tools/fetch-release-seed.py --platform windows-x64
+      - name: 恢复 Windows 闭包缓存
+        id: windows-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            tmp/llvm-migration/windows-llvm-closure
+            tmp/llvm-migration/llvm-host-windows-x86_64
+            tmp/llvm-migration/windows-sdk
+          key: llvm-windows-${{ hashFiles('tools/llvm-windows-closure.py', 'tools/llvm-windows-host.py', 'compiler/llvm/bridge.c', 'compiler/llvm/bridge.h', 'compiler/llvm/lld_bridge.cpp', 'compiler/llvm/windows_shim.c', 'compiler/project.toml') }}
+          restore-keys: |
+            llvm-windows-
+      - name: 准备闭包
+        run: just llvm-host
+      - name: 构建编译器
+        run: just build
+      - name: Windows ASan 用户程序门
+        shell: bash
+        run: |
+          set -euo pipefail
+          clang_bin="$(command -v clang || true)"
+          if [ -z "$clang_bin" ]; then clang_bin="/c/Program Files/LLVM/bin/clang.exe"; fi
+          export PATH="$(dirname "$clang_bin"):$PATH"
+          runtime="$("$clang_bin" --print-runtime-dir)"
+          export PATH="$(cygpath -u "$runtime"):$PATH"
+          just test-windows-asan
