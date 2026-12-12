@@ -823,7 +823,7 @@ test-windows-asan: stage-yh
         echo "Windows ASan 未拦截越界"; cat "{{ tmpdir }}/windows-asan/oob.log"; exit 1; \
     fi
     @grep -q "AddressSanitizer" "{{ tmpdir }}/windows-asan/oob.log" || { cat "{{ tmpdir }}/windows-asan/oob.log"; exit 1; }
-    @cd "{{ root }}/tests/security/asan-project" && rm -rf .build && if ! YH_CACHE=off "{{ yh_run }}" build --sanitize=address >"{{ tmpdir }}/windows-asan/project-build.log" 2>&1; then cat "{{ tmpdir }}/windows-asan/project-build.log"; exit 1; fi
+    @cd "{{ root }}/tests/security/asan-project" && rm -rf .build && if ! YH_CACHE=off "{{ yh_run }}" build --sanitize=address -o .build/asanproj.exe >"{{ tmpdir }}/windows-asan/project-build.log" 2>&1; then cat "{{ tmpdir }}/windows-asan/project-build.log"; exit 1; fi
     @cp "{{ tmpdir }}/windows-asan"/clang_rt.asan*.dll "{{ root }}/tests/security/asan-project/.build/" || true
     @if "{{ root }}/tests/security/asan-project/.build/asanproj.exe" >"{{ tmpdir }}/windows-asan/project.log" 2>&1; then \
         echo "Windows 项目 ASan 未拦截越界"; cat "{{ tmpdir }}/windows-asan/project.log"; exit 1; \
