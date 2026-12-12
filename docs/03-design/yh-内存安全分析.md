@@ -34,6 +34,7 @@
   `default<O0/O2>,asan`，链接切外部 clang 并带 `-fsanitize=address`；单文件与
   项目构建都已冒烟，`just safety-asan-user` 用栈越界和栈返回后使用程序验证报告。
   Linux arm64 已在 Kiri 容器中验证单文件、项目构建、栈越界和栈返回后使用。
+  Windows/x64 已在 GitHub Actions `windows-asan` 工作流中验证单文件栈越界。
 - UBSan：`just ubsan` 用 `-fsanitize=undefined` 编译 C/C++ 桥并链 runtime；
   `just safety-ubsan` 跑 250 例 fuzz。`tools/ubsan-build.py` 也已支持 Linux
   clang 和复用已有对象目录。Linux arm64 容器冒烟和 54 例 fuzz 通过。
@@ -45,10 +46,24 @@
 `YH_MEMORY_DEBUG=1` 的真实编译。缓存 action 文件读取上限为 4 KiB。`just bounds` 现在是
 `just safety` 的前置门。
 
-仍未完成：A 路在 Windows 的 ASan 链接尚未验证；经变量间接保存的栈地址还没有
-数据流级静态检查，当前依赖 ASan。整数溢出按语言语义回绕，不做 checked 陷阱。
+仍未完成：经变量间接保存的栈地址还没有数据流级静态检查，当前依赖 ASan。
+整数溢出按语言语义回绕，不做 checked 陷阱。
 缓存 action 文件 4 KiB、manifest 128 字节、通用对象读取 64 MiB 的上限已固定。
 UBSan 当前只覆盖 C/C++ 桥。
+## 0.2 2026-12-12 Windows CI 验证
+
+Windows/x64 使用 GitHub Actions `windows-asan` 工作流（`windows-2022`，clang 20）。
+当前提交构出 `yh.exe` 后，`yh --sanitize=address tests/security/asan-stack-oob.yh`
+链接外部 clang，运行越界程序，`AddressSanitizer` 报告被门禁捕获。
+
+Windows 外部链接修正：sanitize 构建不复用内嵌零 CRT lld；跳过
+`__yh_zero_crt_start`，用 `-Wl,/force:multiple` 解决 yh 弱 `memcpy` 与 MSVC CRT
+的重名；测试前把 `clang_rt.asan*.dll` 复制到 exe 同目录。
+
+工作流运行记录：
+`https://github.com/lalavender/x/actions/runs/48945970235`（job
+`windows-asan` 全绿）。
+
 ## 0.1 2026-12-12 Linux 容器验证
 
 宿主为 Darwin arm64，Linux 验证使用 Kiri 的 Ubuntu 26.04 arm64 容器。
