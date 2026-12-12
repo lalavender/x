@@ -260,6 +260,15 @@ pub fn llvm_emit_module(unit *ir.IRModule, target *support.TargetInfo, out *LLVM
 // llvm_runtime_supplies_symbol：声明循环需跳过即将由本模块 helper 满足的裸符号。
 fn llvm_runtime_supplies_symbol(unit *ir.IRModule, name *char) int {
     if (llvm_runtime_defined(unit, name) != 0) { return 0 }
+    // Windows ASan 走 MSVC CRT：memcpy/memset/strlen/memmove/printf 由 CRT 提供，
+    // 不能再发射 yh 同名弱定义，否则链接器报重复符号。
+    let external_crt int = (support.cstr_eq(unit.target.abi, "win64-msvc") != 0
+        && llvm_sanitize_address() != 0) ? 1 : 0
+    if (external_crt != 0 && (support.cstr_eq(name, "memcpy") != 0
+        || support.cstr_eq(name, "memset") != 0 || support.cstr_eq(name, "strlen") != 0
+        || support.cstr_eq(name, "memmove") != 0 || support.cstr_eq(name, "printf") != 0)) {
+        return 0
+    }
     if (support.cstr_eq(name, "memcpy") != 0 || support.cstr_eq(name, "memset") != 0
         || support.cstr_eq(name, "strlen") != 0) { return 1 }
     if (support.cstr_eq(name, "memmove") != 0) { return llvm_runtime_aggregate_copy(unit) }
@@ -295,10 +304,15 @@ fn llvm_runtime_memory_text(unit *ir.IRModule, out *LLVMOutput) void {
     let arm64 int = support.cstr_eq(unit.target.abi, "aapcs64") != 0 ? 1 : 0
     // Windows/x64 不走 syscall：malloc/printf/write 全部经 Win32 API（W1-3）。
     let win64 int = support.cstr_eq(unit.target.abi, "win64-msvc") != 0 ? 1 : 0
-    let emit_memcpy int = (llvm_runtime_defined(unit, "memcpy") == 0).to_type(int)
-    let emit_memset int = (llvm_runtime_defined(unit, "memset") == 0).to_type(int)
-    let emit_strlen int = (llvm_runtime_defined(unit, "strlen") == 0).to_type(int)
-    let emit_move int = llvm_runtime_defined(unit, "memmove") == 0 ?
+    let external_crt int = (win64 != 0 && llvm_sanitize_address() != 0) ? 1 : 0
+    let emit_memcpy int = (external_crt == 0
+        && llvm_runtime_defined(unit, "memcpy") == 0).to_type(int)
+    let emit_memset int = (external_crt == 0
+        && llvm_runtime_defined(unit, "memset") == 0).to_type(int)
+    let emit_strlen int = (external_crt == 0
+        && llvm_runtime_defined(unit, "strlen") == 0).to_type(int)
+    let emit_move int = (external_crt == 0
+        && llvm_runtime_defined(unit, "memmove") == 0) ?
         llvm_runtime_aggregate_copy(unit) : 0
     let emit_malloc int = (llvm_runtime_named(unit, "__yh_runtime_malloc") != 0
         && llvm_runtime_defined(unit, "__yh_runtime_malloc") == 0).to_type(int)
@@ -306,7 +320,7 @@ fn llvm_runtime_memory_text(unit *ir.IRModule, out *LLVMOutput) void {
         && llvm_runtime_defined(unit, "__yh_runtime_free") == 0).to_type(int)
     let emit_bounds int = (llvm_runtime_named(unit, "__yh_runtime_bounds_fail") != 0
         && llvm_runtime_defined(unit, "__yh_runtime_bounds_fail") == 0).to_type(int)
-    let emit_printf int = (llvm_runtime_named(unit, "printf") != 0
+    let emit_printf int = (external_crt == 0 && llvm_runtime_named(unit, "printf") != 0
         && llvm_runtime_defined(unit, "printf") == 0).to_type(int)
     let needs_syscall int = darwin == 0 && win64 == 0 && (emit_printf != 0
         || llvm_runtime_named(unit, "linux_syscall6") != 0) ? 1 : 0

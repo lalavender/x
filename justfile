@@ -492,6 +492,11 @@ bounds: stage-yh
         echo "checked 模式未拦截空指针"; cat "{{ root }}/tmp/checked/null.log"; exit 1; \
     fi
     @grep -q "checked runtime failure" "{{ root }}/tmp/checked/null.log" || { cat "{{ root }}/tmp/checked/null.log"; exit 1; }
+    YH_CACHE=off "{{ yh_run }}" --sanitize=bounds "{{ root }}/tests/security/slice-range-oob.yh" -o "{{ root }}/tmp/checked/range"
+    @if "{{ root }}/tmp/checked/range" >"{{ root }}/tmp/checked/range.log" 2>&1; then \
+        echo "checked 模式未拦截切片区间"; cat "{{ root }}/tmp/checked/range.log"; exit 1; \
+    fi
+    @grep -q "checked runtime failure" "{{ root }}/tmp/checked/range.log" || { cat "{{ root }}/tmp/checked/range.log"; exit 1; }
     YH_CACHE=off "{{ yh_run }}" --sanitize=bounds "{{ root }}/tests/security/bounds-ok.yh" -o "{{ root }}/tmp/checked/ok"
     "{{ root }}/tmp/checked/ok"
     @if YH_CACHE=off "{{ yh_run }}" --sanitize=bounds "{{ root }}/tests/security/stack-escape-reject.yh" -o "{{ root }}/tmp/checked/reject" >"{{ root }}/tmp/checked/reject.log" 2>&1; then \
@@ -818,6 +823,12 @@ test-windows-asan: stage-yh
         echo "Windows ASan 未拦截越界"; cat "{{ tmpdir }}/windows-asan/oob.log"; exit 1; \
     fi
     @grep -q "AddressSanitizer" "{{ tmpdir }}/windows-asan/oob.log" || { cat "{{ tmpdir }}/windows-asan/oob.log"; exit 1; }
+    @cd "{{ root }}/tests/security/asan-project" && rm -rf .build && YH_CACHE=off "{{ yh_run }}" build --sanitize=address >"{{ tmpdir }}/windows-asan/project-build.log" 2>&1
+    @cp "{{ tmpdir }}/windows-asan"/clang_rt.asan*.dll "{{ root }}/tests/security/asan-project/.build/" || true
+    @if "{{ root }}/tests/security/asan-project/.build/asanproj.exe" >"{{ tmpdir }}/windows-asan/project.log" 2>&1; then \
+        echo "Windows 项目 ASan 未拦截越界"; cat "{{ tmpdir }}/windows-asan/project.log"; exit 1; \
+    fi
+    @grep -q "AddressSanitizer" "{{ tmpdir }}/windows-asan/project.log" || { cat "{{ tmpdir }}/windows-asan/project.log"; exit 1; }
     @echo "Windows ASan 用户程序门通过"
 
 # run-windows-corpus：在真实 Windows 上执行上一步的清单（运行侧）。
