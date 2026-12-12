@@ -2,6 +2,8 @@ module lower
 import libs.memory
 import libs.rt
 import table
+import types
+import token
 import ast
 import ir
 
@@ -274,6 +276,62 @@ fn checked_lower_scope_finish(l *CheckedLower, flow *CheckedFlow) int {
     return status
 }
 
+// checked_lower_address_root_local：判断取址/切片基址是否最终落在当前函数局部对象。
+// 指针/切片基址指向外部存储，允许；数组/结构体/标量局部基址按栈地址拒绝。
+fn checked_lower_address_root_local(l *CheckedLower, expr_id int) int {
+    if (expr_id < 0 || expr_id >= l.store.expression_n) { return 0 }
+    let node ast.AstExpr = l.store.expressions[expr_id]
+    if (node.kind == ast.AST_EXPR_PRIMARY && node.child0 >= 0) {
+        return checked_lower_address_root_local(l, node.child0)
+    }
+    if (node.kind == ast.AST_EXPR_PRIMARY) {
+        if ((node.sym_flags & table.F_GLOBAL) != 0 && node.binding_row < 0) { return 0 }
+        if (checked_lower_binding(l, &node) < 0) { return 0 }
+        return 1
+    }
+    if (node.kind == ast.AST_EXPR_INDEX && node.child0 >= 0) {
+        let base_type int = l.store.expressions[node.child0].type_id
+        if (base_type >= 0 && base_type < l.store.type_n) {
+            let kind int = l.store.types[base_type].kind
+            if (kind == types.TY_PTR || kind == types.TY_SLICE) { return 0 }
+        }
+        return checked_lower_address_root_local(l, node.child0)
+    }
+    if ((node.kind == ast.AST_EXPR_MEMBER || node.kind == ast.AST_EXPR_CTFIELD)
+        && node.child0 >= 0) {
+        let base_type int = l.store.expressions[node.child0].type_id
+        if (base_type >= 0 && base_type < l.store.type_n
+            && l.store.types[base_type].kind == types.TY_PTR) { return 0 }
+        return checked_lower_address_root_local(l, node.child0)
+    }
+    return 0
+}
+
+// checked_lower_current_comptime：CT 函数返回切片会复制到调用方帧，不按栈逃逸拒绝。
+fn checked_lower_current_comptime(l *CheckedLower) int {
+    if (l.function.decl_row < 0 || l.function.decl_row >= l.store.declaration_n) { return 0 }
+    let decl ast.AstDecl = l.store.declarations[l.function.decl_row]
+    if (decl.sym_id < 0 || decl.sym_id >= l.store.symbol_n) { return 0 }
+    return ((l.store.symbols[decl.sym_id].flags & table.F_COMPTIME) != 0).to_type(int)
+}
+
+// checked_lower_return_escape：checked 模式拒绝返回局部栈地址或局部数组视图。
+fn checked_lower_return_escape(l *CheckedLower, expr_id int) int {
+    if (expr_id < 0 || expr_id >= l.store.expression_n) { return 0 }
+    let node ast.AstExpr = l.store.expressions[expr_id]
+    if (node.kind == ast.AST_EXPR_UNARY && node.op == token.TK_AMP && node.child0 >= 0) {
+        return checked_lower_address_root_local(l, node.child0)
+    }
+    if (node.kind == ast.AST_EXPR_SLICE && node.child0 >= 0) {
+        let base_type int = l.store.expressions[node.child0].type_id
+        if (base_type >= 0 && base_type < l.store.type_n
+            && l.store.types[base_type].kind == types.TY_ARRAY) {
+            return checked_lower_address_root_local(l, node.child0)
+        }
+    }
+    return 0
+}
+
 // checked_lower_stmt：降低单条语句；1 = 继续、0 = 路径终结、-2 = 首片不支持、-1 = 内部错误。
 fn checked_lower_stmt(l *CheckedLower, flow *CheckedFlow, stmt_id int) int {
     let b *AstIRBuilder = &l.builder
@@ -348,6 +406,11 @@ fn checked_lower_stmt(l *CheckedLower, flow *CheckedFlow, stmt_id int) int {
         if (edge2.next >= 0 || edge2.expr_id < 0 || edge2.expr_id >= l.store.expression_n) { return -2 }
         let return_sig int = l.store.types[l.store.declarations[l.function.decl_row].type_id].sub
         let return_type int = l.store.sig_ret[return_sig]
+        if (checked_lower_current_comptime(l) == 0
+            && checked_lower_return_escape(l, edge2.expr_id) != 0) {
+            l.reason = "拒绝返回局部栈地址或局部数组视图"
+            return -2
+        }
         if (checked_lower_is_aggregate(l.store, return_type) != 0) {
             if (l.return_buffer < 0) { return -2 }
             let copied int = checked_lower_aggregate_store(l, flow, l.return_buffer,

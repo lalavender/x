@@ -172,7 +172,7 @@ fn checked_lower_assign(l *CheckedLower, flow *CheckedFlow, stmt_id int) int {
         && (lhs.sym_flags & table.F_GLOBAL) != 0 && lhs.binding_row < 0) {
         want = checked_lower_type(l, lhs.type_id)
         if (want < 0) { return -2 }
-        target = checked_lower_global_ref(l, &lhs)
+        target = checked_lower_global_ref(l, flow, &lhs)
         if (target < 0) { return target }
     } else if (lhs.kind == ast.AST_EXPR_PRIMARY && lhs.child0 < 0) {
         let row int = checked_lower_binding(l, &lhs)
@@ -332,7 +332,7 @@ fn checked_lower_is_slice(store *check.CheckedStorage, source_type int) int {
 
 // checked_lower_slice_ptr：求切片表达式的运行期数据指针（不透明指针）。
 // 变量取头部 +8 的 ptr 字段；切片表达式按基址 + start×stride 计算。
-fn checked_lower_heap_alloc(l *CheckedLower, size int) int {
+fn checked_lower_heap_alloc(l *CheckedLower, flow *CheckedFlow, size int) int {
     if (size <= 0) { return -2 }
     let symbol_row int = 0
     for symbol_row < l.store.symbol_n {
@@ -375,7 +375,7 @@ fn checked_lower_heap_alloc(l *CheckedLower, size int) int {
         ir.IR_TY_PTR, sig, source.flags, l.function.file_id, l.last_token)
     memory.release(name.to_type(*void))
     if (module_symbol < 0) { l.reason = "返回切片的 malloc 模块符号登记失败"; return module_symbol }
-    let call int = checked_lower_call_append(l, l.flow, source.name_off,
+    let call int = checked_lower_call_append(l, flow, source.name_off,
         source.name_len, source.link_off, source.link_len, source.flags, sig, &arg, 1)
     if (call < 0) { l.reason = "返回切片的 malloc 调用记录失败"; return -1 }
     let result int = ast_ir_b_add_call(&l.builder, call, ir.IR_TY_PTR)
@@ -393,7 +393,7 @@ fn checked_lower_slice_ptr(l *CheckedLower, flow *CheckedFlow, expr_id int) int 
     if (node.kind == ast.AST_EXPR_PRIMARY) {
         let storage int = -1
         if ((node.sym_flags & table.F_GLOBAL) != 0 && node.binding_row < 0) {
-            storage = checked_lower_global_ref(l, &node)
+            storage = checked_lower_global_ref(l, flow, &node)
         } else {
             let row int = checked_lower_binding(l, &node)
             if (row < 0) { return -2 }
@@ -466,7 +466,7 @@ fn checked_lower_slice_len(l *CheckedLower, flow *CheckedFlow, expr_id int) int 
     if (node.kind == ast.AST_EXPR_PRIMARY) {
         let storage int = -1
         if ((node.sym_flags & table.F_GLOBAL) != 0 && node.binding_row < 0) {
-            storage = checked_lower_global_ref(l, &node)
+            storage = checked_lower_global_ref(l, flow, &node)
         } else {
             let row int = checked_lower_binding(l, &node)
             if (row < 0) { return -2 }
@@ -534,7 +534,7 @@ fn checked_lower_slice_header(l *CheckedLower, flow *CheckedFlow, dest int,
         let backing_ptr int = -1
         if (element_count > 0 && backing == -1) {
             if (element_size <= 0 || element_count > 2147483647 / element_size) { return -2 }
-            backing_ptr = checked_lower_heap_alloc(l, element_count * element_size)
+            backing_ptr = checked_lower_heap_alloc(l, flow, element_count * element_size)
         } else if (element_count > 0 && backing > 0) {
             backing_ptr = backing - 1
         } else if (element_count == 0) {
@@ -574,7 +574,7 @@ fn checked_lower_slice_header(l *CheckedLower, flow *CheckedFlow, dest int,
             // 切片到切片复制完整描述符，底层元素仍共享。
             let src_storage int = -1
             if ((node.sym_flags & table.F_GLOBAL) != 0 && node.binding_row < 0) {
-                src_storage = checked_lower_global_ref(l, &node)
+                src_storage = checked_lower_global_ref(l, flow, &node)
             } else {
                 let row int = checked_lower_binding(l, &node)
                 if (row < 0) { return -2 }
@@ -598,6 +598,109 @@ fn checked_lower_slice_header(l *CheckedLower, flow *CheckedFlow, dest int,
     return 0
 }
 
+// checked_lower_bounds_len：为下标基址求运行期长度值。
+// 返回 0 表示得到 bound，1 表示基址无长度（指针下标不做检查），-1/-2 为错误。
+fn checked_lower_bounds_len(l *CheckedLower, flow *CheckedFlow, base_expr int,
+    bound_out *int) int {
+    if (base_expr < 0 || base_expr >= l.store.expression_n) { return -2 }
+    let base_type int = l.store.expressions[base_expr].type_id
+    if (base_type < 0 || base_type >= l.store.type_n) { return -2 }
+    let ty types.CType = l.store.types[base_type]
+    if (ty.kind == types.TY_ARRAY) {
+        let value int = ast_ir_b_add_inst(&l.builder, ir.IR_OP_CONST,
+            ir.IR_TY_U64, -1, -1, ty.len.to_type(i64))
+        if (value < 0) { return -1 }
+        bound_out[0] = value
+        return 0
+    }
+    if (ty.kind == types.TY_SLICE) {
+        let value int = checked_lower_slice_len(l, flow, base_expr)
+        if (value < 0) { return value }
+        bound_out[0] = value
+        return 0
+    }
+    return 1
+}
+
+// checked_lower_bounds_guard：index < bound 通过，否则转到诊断块。
+// 诊断块调用 __yh_runtime_bounds_fail(index, bound) 后终止；当前块切换为通过块。
+fn checked_lower_bounds_guard(l *CheckedLower, flow *CheckedFlow, index int,
+    bound int) int {
+    let b *AstIRBuilder = &l.builder
+    if (index < 0 || bound < 0) { return -1 }
+    let pass_block int = ast_ir_b_alloc_block(b)
+    let fail_block int = ast_ir_b_alloc_block(b)
+    if (pass_block < 0 || fail_block < 0) { return -1 }
+    let cond int = ast_ir_b_add_inst(b, ir.IR_OP_LT, ir.IR_TY_BOOL,
+        index, bound, 0)
+    if (cond < 0) { return -1 }
+    if (ast_ir_b_term_cond(b, cond, pass_block, fail_block) != 0) { return -1 }
+    if (ast_ir_b_enter_block(b, fail_block) != 0) { return -1 }
+    let symbol_row int = 0
+    for symbol_row < l.store.symbol_n {
+        let candidate table.CSym = l.store.symbols[symbol_row]
+        if ((candidate.flags & table.F_RUNTIME_BOUNDS) != 0
+            && candidate.kind == table.SYM_FN
+            && support.cstr_eq((l.store.names + candidate.name_off).to_type(*char),
+                "__yh_runtime_bounds_fail") != 0) {
+            break
+        }
+        symbol_row += 1
+    }
+    if (symbol_row >= l.store.symbol_n) {
+        l.reason = "边界检查缺少运行时诊断入口"
+        return -2
+    }
+    let source table.CSym = l.store.symbols[symbol_row]
+    if (source.type_id < 0 || source.type_id >= l.store.type_n
+        || l.store.types[source.type_id].kind != types.TY_FN) {
+        l.reason = "边界诊断入口签名无效"
+        return -2
+    }
+    let sig int = l.store.types[source.type_id].sub
+    if (sig < 0 || sig >= l.store.sig_n || l.store.sig_np[sig] != 2
+        || l.store.sig_vararg[sig] != 0
+        || l.store.sig_params[l.store.sig_first[sig]] != types.TY_U64
+        || l.store.sig_params[l.store.sig_first[sig] + 1] != types.TY_U64
+        || l.store.sig_ret[sig] != types.TY_VOID) {
+        l.reason = "边界诊断入口签名不是 (u64, u64) -> void"
+        return -2
+    }
+    let name *char = checked_lower_name(l, source.name_off, source.name_len,
+        source.link_off, source.link_len, source.flags, source.type_id)
+    if (name == 0) { l.reason = "边界诊断入口名称无效"; return -1 }
+    let module_symbol int = checked_lower_symbol(l, name, source.type_id,
+        ir.IR_TY_VOID, sig, source.flags, l.function.file_id, l.last_token)
+    memory.release(name.to_type(*void))
+    if (module_symbol < 0) { l.reason = "边界诊断模块符号登记失败"; return module_symbol }
+    let args [2]ir.IRCallArg
+    args[0].value = index; args[0].type_id = ir.IR_TY_U64
+    args[1].value = bound; args[1].type_id = ir.IR_TY_U64
+    let call int = checked_lower_call_append(l, flow, source.name_off,
+        source.name_len, source.link_off, source.link_len, source.flags, sig,
+        &args[0], 2)
+    if (call < 0) { l.reason = "边界诊断调用记录失败"; return -1 }
+    if (ast_ir_b_add_call(b, call, -1) < 0) {
+        l.reason = "边界诊断调用指令生成失败"
+        return -1
+    }
+    if (ast_ir_b_close_term(b, fail_block, ir.IR_TERM_UNREACHABLE, -1, -1, -1) != 0) {
+        return -1
+    }
+    return ast_ir_b_enter_block(b, pass_block)
+}
+
+// checked_lower_null_guard：用 0 < (u64)ptr 复用边界诊断块；null 为假必须失败。
+fn checked_lower_null_guard(l *CheckedLower, flow *CheckedFlow, pointer int) int {
+    if (pointer < 0) { return -1 }
+    let zero int = ast_ir_b_add_inst(&l.builder, ir.IR_OP_CONST, ir.IR_TY_U64,
+        -1, -1, 0)
+    if (zero < 0) { return -1 }
+    let value int = checked_lower_adjust(l, pointer, ir.IR_TY_U64)
+    if (value < 0) { return -2 }
+    return checked_lower_bounds_guard(l, flow, zero, value)
+}
+
 // checked_lower_lvalue_ptr：求表达式作为左值的存储指针；-2 不支持、-1 内部错误。
 // 支持变量（含聚合存储）、指针解引用与数组下标（常量或动态字节偏移）。
 fn checked_lower_lvalue_ptr(l *CheckedLower, flow *CheckedFlow, expr_id int) int {
@@ -611,7 +714,7 @@ fn checked_lower_lvalue_ptr(l *CheckedLower, flow *CheckedFlow, expr_id int) int
             return checked_lower_expr_inner(l, flow, expr_id)
         }
         if ((node.sym_flags & table.F_GLOBAL) != 0 && node.binding_row < 0) {
-            return checked_lower_global_ref(l, &node)
+            return checked_lower_global_ref(l, flow, &node)
         }
         if (node.sym_id < 0) {
             l.reason = "首片：聚合主表达式没有稳定符号身份"
@@ -652,6 +755,7 @@ fn checked_lower_lvalue_ptr(l *CheckedLower, flow *CheckedFlow, expr_id int) int
         if (pointer == -2) { return -2 }
         if (pointer < 0) { return -1 }
         if (b.insts[pointer].result_type < ir.IR_TY_PTR) { return -2 }
+        if (l.bounds != 0 && checked_lower_null_guard(l, flow, pointer) != 0) { return -1 }
         return pointer
     }
     if ((node.kind == ast.AST_EXPR_MEMBER || node.kind == ast.AST_EXPR_CTFIELD)
@@ -669,6 +773,8 @@ fn checked_lower_lvalue_ptr(l *CheckedLower, flow *CheckedFlow, expr_id int) int
         }
         if (base == -2) { return -2 }
         if (base < 0) { return -1 }
+        if (l.bounds != 0 && base_kind >= ir.IR_TY_PTR
+            && checked_lower_null_guard(l, flow, base) != 0) { return -1 }
         if (node.after <= node.first) { return -2 }
         let field int = -1
         if (node.kind == ast.AST_EXPR_CTFIELD) {
@@ -705,6 +811,8 @@ fn checked_lower_lvalue_ptr(l *CheckedLower, flow *CheckedFlow, expr_id int) int
         }
         if (base == -2) { return -2 }
         if (base < 0) { return -1 }
+        if (l.bounds != 0 && base_kind >= ir.IR_TY_PTR
+            && checked_lower_null_guard(l, flow, base) != 0) { return -1 }
         // 步长是所选元素（node.type_id）的字节大小。
         let stride int = l.store.types[node.type_id].size
         if (stride <= 0) { return -2 }
@@ -716,6 +824,15 @@ fn checked_lower_lvalue_ptr(l *CheckedLower, flow *CheckedFlow, expr_id int) int
         if (result_kind < 0) { return -2 }
         let uidx int = checked_lower_adjust(l, index, ir.IR_TY_U64)
         if (uidx < 0) { return -2 }
+        if (l.bounds != 0) {
+            let bound int = -1
+            let check int = checked_lower_bounds_len(l, flow, node.child0, &bound)
+            if (check == -1) { return -1 }
+            if (check == -2) { return -2 }
+            if (check == 0 && checked_lower_bounds_guard(l, flow, uidx, bound) != 0) {
+                return -1
+            }
+        }
         let stride_value int = ast_ir_b_add_inst(b, ir.IR_OP_CONST, ir.IR_TY_U64,
             -1, -1, stride.to_type(i64))
         if (stride_value < 0) { return -1 }

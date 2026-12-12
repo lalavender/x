@@ -23,14 +23,61 @@
   `fail` 之外由 `libs/memory/memory.test.yh` 覆盖，编译器入口支持
   `YH_MEMORY_DEBUG=1`。
 - M6：单个局部/参数对象 8 MiB 栈预算，`fail/229`。
+- 资源上限：源文件 64 MiB、token 16M、表达式 8M、语句 4M、边 16M、绑定 4M、函数 1M、单函数 IR 33M；项目清单、接口文件和链接输入 fuzz 已接入 `just safety`。
+- checked 档：`yh --sanitize=bounds` 在数组/切片下标前发射 `index < len` 检查，在指针解引用前检查非空，越界或空指针调用 `__yh_runtime_bounds_fail` 并退出；checked 模式同时拒绝返回局部栈地址或局部数组视图。`just bounds` 覆盖越界、空指针、合法访问和栈逃逸拒绝。
+- 栈逃逸静态检查：普通构建也拒绝 `return &local` 和 `return local_array[lo..hi]`；`fail/233` 锁定诊断。经变量间接保存的栈地址仍由 ASan 的 `detect_stack_use_after_return=1` 覆盖。
+- B 路：`just asan` 从 `--emit-llvm` 输出经 `opt -passes=asan` 构建独立
+  `tmp/yh-asan`，`just safety-asan` 再跑 250 例 fuzz，并启用
+  `detect_stack_use_after_return=1`。`tools/asan-build.py` 也已支持 Linux
+  clang/opt 和 `--ll-dir` 复用已有 LLVM 文本。
+- A 路：`yh --sanitize=address` 给生成函数加 `sanitize_address`，桥跑
+  `default<O0/O2>,asan`，链接切外部 clang 并带 `-fsanitize=address`；单文件与
+  项目构建都已冒烟，`just safety-asan-user` 用栈越界和栈返回后使用程序验证报告。
+  Linux arm64 已在 Kiri 容器中验证单文件、项目构建、栈越界和栈返回后使用。
+- UBSan：`just ubsan` 用 `-fsanitize=undefined` 编译 C/C++ 桥并链 runtime；
+  `just safety-ubsan` 跑 250 例 fuzz。`tools/ubsan-build.py` 也已支持 Linux
+  clang 和复用已有对象目录。Linux arm64 容器冒烟和 54 例 fuzz 通过。
+  yh 生成模块本身仍不插桩；其整数语义已定义为回绕、除零返回 0、移位掩码，内存类问题由 checked 档和 ASan 覆盖。
 - 分配入口统一：生产代码只经 `memory`，`tools/memory-seam.py` 进入 `just test`。
 
-新增 `just safety` 门：`just test` + 1000 次语法 fuzz + 20 次完整编译 fuzz +
-一次 `YH_MEMORY_DEBUG=1` 的真实编译。
+新增 `just safety` 门：`just test` + `just bounds` + 1000 次语法 fuzz + 20 次完整编译 fuzz +
+100 次 project.toml fuzz + 20 次接口文件 fuzz + 5 次链接输入 fuzz + 一次
+`YH_MEMORY_DEBUG=1` 的真实编译。缓存 action 文件读取上限为 4 KiB。`just bounds` 现在是
+`just safety` 的前置门。
 
-仍未完成：ASan/UBSan 构建、checked 编译档、全量资源预算、栈指针逃逸静态检查、
-清单/缓存/接口的结构化 fuzz。后文 M1 到 M6 的建议保留为历史依据，已完成的项
-不再重复实施。
+仍未完成：A 路在 Windows 的 ASan 链接尚未验证；经变量间接保存的栈地址还没有
+数据流级静态检查，当前依赖 ASan。整数溢出按语言语义回绕，不做 checked 陷阱。
+缓存 action 文件 4 KiB、manifest 128 字节、通用对象读取 64 MiB 的上限已固定。
+UBSan 当前只覆盖 C/C++ 桥。
+## 0.1 2026-12-12 Linux 容器验证
+
+宿主为 Darwin arm64，Linux 验证使用 Kiri 的 Ubuntu 26.04 arm64 容器。
+Linux arm64 种子为 0.0.19，当前编译器由 `tools/seed-build.py` 加
+`--llvm-host linux-aarch64 --llvm-mode require` 构建。
+
+已验证：
+
+- A 路单文件 ASan：栈越界输出 `AddressSanitizer: stack-buffer-overflow`。
+- A 路项目构建 ASan：项目模式同样输出栈越界报告。
+- A 路栈返回后使用：`detect_stack_use_after_return=1` 输出
+  `AddressSanitizer: stack-use-after-return`。
+- checked 档：越界输出 `yh: checked runtime failure`。
+- B 路 ASan：`tools/asan-build.py` 用 Linux `opt-21` 插桩并构建
+  `tmp/yh-asan-linux5`，冒烟和 54 例 fuzz 通过。
+- UBSan 桥：`tools/ubsan-build.py` 在 Linux 重建 C/C++ 桥，冒烟和 54 例 fuzz 通过。
+
+验证日志保存在 `tmp/linux-verify/`（本地未跟踪）。
+
+Linux B 路发现并修复了一个真实问题：字符串静态数据标签原先使用 `.LDn`，
+ASan 全局插桩生成的 comdat 名字以 `.L` 开头，Linux MC 会把它当作汇编临时
+符号并报 `Undefined temporary symbol`。标签已改为 `__yh_ld_n`，普通构建、
+自举和 Mac B 路均通过。
+
+容器环境有两个兼容软链，不属于仓库代码：Ubuntu 26.04 只有
+`libxml2.so.16`，而 0.0.19 种子需要 `libxml2.so.2`；种子链接配置记录的是
+GCC 13 目录，容器只有 GCC 15。验证时分别建立软链后通过。
+
+后文 M1 到 M6 的建议保留为历史依据，已完成的项不再重复实施。
 
 ---
 

@@ -13,6 +13,7 @@ import argparse
 import glob
 import os
 import random
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -21,6 +22,17 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[3]
 MAX_SOURCE = 20000
 MAX_CASES = 20000
+
+PROJECT_SEED = b"""\
+[project]
+os = "host"
+arch = "host"
+name = "fuzzproj"
+source = "src"
+"""
+PROJECT_MAIN = b"module main\nfn main() int { return 0 }\n"
+IFACE_MAIN = b"module main\nimport lib\nfn main() int { return lib.helper() - 7 }\n"
+IFACE_LIB = b"module lib\npub fn helper() int { return 7 }\n"
 
 
 def corpus_files():
@@ -58,12 +70,12 @@ def mutate(data, rng):
     return bytes(out)
 
 
-def run_one(args, timeout):
+def run_one(args, timeout, cwd=None):
     """Return (status, detail). status is 'ok', 'crash', or 'timeout'."""
     try:
         result = subprocess.run(
             args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            timeout=timeout, env={**os.environ, "YH_CACHE": "off"})
+            timeout=timeout, cwd=cwd, env={**os.environ, "YH_CACHE": "off"})
     except subprocess.TimeoutExpired:
         return "timeout", ""
     if result.returncode < 0 or result.returncode >= 128:
@@ -77,11 +89,23 @@ def main():
     parser.add_argument("--cases", type=int, default=200)
     parser.add_argument("--full", type=int, default=0,
                         help="also run N cases through the full compile path")
+    parser.add_argument("--project-cases", type=int, default=0,
+                        help="also mutate N project.toml manifests and run yh check")
+    parser.add_argument("--iface-cases", type=int, default=0,
+                        help="also mutate N generated .s.i interface files and run yh check")
+    parser.add_argument("--link-cases", type=int, default=0,
+                        help="also mutate N prebuilt C objects and run the linker")
     parser.add_argument("--seed", type=int, default=20261208)
     parser.add_argument("--timeout", type=float, default=5.0)
     args = parser.parse_args()
     if args.cases < 1 or args.cases > MAX_CASES:
         parser.error(f"--cases must be 1..{MAX_CASES}")
+    if args.project_cases < 0 or args.project_cases > MAX_CASES:
+        parser.error(f"--project-cases must be 0..{MAX_CASES}")
+    if args.iface_cases < 0 or args.iface_cases > MAX_CASES:
+        parser.error(f"--iface-cases must be 0..{MAX_CASES}")
+    if args.link_cases < 0 or args.link_cases > MAX_CASES:
+        parser.error(f"--link-cases must be 0..{MAX_CASES}")
     compiler = str(Path(args.compiler_path).resolve())
     sources = corpus_files()
     if not sources:
@@ -109,7 +133,65 @@ def main():
             if status != "ok":
                 failures.append((str(case), status, detail))
                 break
-    total = args.cases + args.full
+        for index in range(args.project_cases):
+            project = work / f"project-{index}"
+            (project / "src").mkdir(parents=True)
+            (project / "src" / "main.yh").write_bytes(PROJECT_MAIN)
+            manifest = project / "project.toml"
+            manifest.write_bytes(mutate(PROJECT_SEED, rng))
+            status, detail = run_one(
+                [compiler, "check"], args.timeout, cwd=project)
+            if status != "ok":
+                failures.append((str(manifest), status, detail))
+                break
+        if args.iface_cases > 0:
+            project = work / "iface-project"
+            (project / "src").mkdir(parents=True)
+            (project / "src" / "main.yh").write_bytes(IFACE_MAIN)
+            (project / "src" / "lib").mkdir(parents=True)
+            (project / "src" / "lib" / "api.yh").write_bytes(IFACE_LIB)
+            (project / "project.toml").write_bytes(PROJECT_SEED)
+            status, detail = run_one([compiler, "build"], args.timeout, cwd=project)
+            if status != "ok":
+                failures.append((str(project), status, "iface build " + detail))
+            else:
+                ifaces = sorted(project.glob(".build/targets/*/llvm/*/iface/*.s.i"))
+                if not ifaces:
+                    failures.append((str(project), "missing", "no .s.i"))
+                else:
+                    target = ifaces[0]
+                    original = target.read_bytes()
+                    for _ in range(args.iface_cases):
+                        target.write_bytes(mutate(original, rng))
+                        status, detail = run_one(
+                            [compiler, "check"], args.timeout, cwd=project)
+                        if status != "ok":
+                            failures.append((str(target), status, detail))
+                            break
+                    target.write_bytes(original)
+        if args.link_cases > 0:
+            source_project = ROOT / "tests/modules/projects/cinterop"
+            project = work / "link-project"
+            shutil.copytree(source_project, project)
+            object_path = project / "vendor/prebuilt.o"
+            compiled = subprocess.run(
+                ["cc", "-c", str(project / "vendor/prebuilt.c"),
+                 "-o", str(object_path)], stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL)
+            if compiled.returncode != 0:
+                failures.append((str(object_path), "build", "cc prebuilt"))
+            else:
+                original = object_path.read_bytes()
+                for _ in range(args.link_cases):
+                    shutil.rmtree(project / ".build", ignore_errors=True)
+                    object_path.write_bytes(mutate(original, rng))
+                    status, detail = run_one(
+                        [compiler, "build"], args.timeout * 4, cwd=project)
+                    if status != "ok":
+                        failures.append((str(object_path), status, detail))
+                        break
+                object_path.write_bytes(original)
+    total = args.cases + args.full + args.project_cases + args.iface_cases + args.link_cases
     if failures:
         for path, status, detail in failures:
             print(f"FAIL {status}: {path} {detail}", file=sys.stderr)

@@ -15,6 +15,8 @@
 #   just asan            从 LLVM 文本构建 ASan 插桩编译器（B 路）
 #   just safety-asan     asan + A 路用户程序 ASan 门 + 小规模 fuzz
 #   just safety-asan-user 单独跑 A 路用户程序 ASan 冒烟
+#   just ubsan           UBSan 插桩 C/C++ 桥
+#   just safety-ubsan    UBSan 桥 + 小规模 fuzz
 #   just judge           历史父/修复二进制红绿判据 + 弱者测试审计
 #   just judge-model     缓存状态机 + parser/类型核心的模型检查
 #   just verify          判据、语料结构门、不变量分级、模型与回归（轻量闭环）
@@ -471,12 +473,32 @@ test: stage-yh
     YH_CACHE=off {{ py }} "{{ root }}/tests/tools/front-syntax/check.py" --compiler "{{ yh_run }}"
     YH_CACHE=off {{ py }} "{{ root }}/tests/tools/front-full/check.py" --compiler "{{ yh_run }}"
 
-# 注：当前自举链路还不能给生成代码注入 ASan/UBSan，sanitizer 构建列在后续任务。
-# safety：编译器内存安全门。test 已含 memory-seam；fuzz + debug allocator 真实编译。
-safety: test
-    YH_CACHE=off {{ py }} "{{ root }}/tests/tools/fuzz/check.py" --compiler-path "{{ yh_run }}" --cases 1000 --full 20 --project-cases 100
+# safety：编译器内存安全门。test 已含 memory-seam；bounds + fuzz + debug allocator 真实编译。
+safety: test bounds
+    YH_CACHE=off {{ py }} "{{ root }}/tests/tools/fuzz/check.py" --compiler-path "{{ yh_run }}" --cases 1000 --full 20 --project-cases 100 --iface-cases 20 --link-cases 5
     YH_MEMORY_DEBUG=1 "{{ yh_run }}" --version >/dev/null
     YH_CACHE=off YH_MEMORY_DEBUG=1 "{{ yh_run }}" "{{ root }}/tests/yh-run/run/defer-lifo.yh" -o "{{ root }}/tmp/safety-defer" >/dev/null
+
+# bounds：checked 编译档。数组/切片下标越界必须在运行期转为稳定诊断。
+bounds: stage-yh
+    @mkdir -p "{{ root }}/tmp/checked"
+    YH_CACHE=off "{{ yh_run }}" --sanitize=bounds "{{ root }}/tests/security/bounds-oob.yh" -o "{{ root }}/tmp/checked/oob"
+    @if "{{ root }}/tmp/checked/oob" >"{{ root }}/tmp/checked/oob.log" 2>&1; then \
+        echo "checked 模式未拦截越界"; cat "{{ root }}/tmp/checked/oob.log"; exit 1; \
+    fi
+    @grep -q "checked runtime failure" "{{ root }}/tmp/checked/oob.log" || { cat "{{ root }}/tmp/checked/oob.log"; exit 1; }
+    YH_CACHE=off "{{ yh_run }}" --sanitize=bounds "{{ root }}/tests/security/null-oob.yh" -o "{{ root }}/tmp/checked/null"
+    @if "{{ root }}/tmp/checked/null" >"{{ root }}/tmp/checked/null.log" 2>&1; then \
+        echo "checked 模式未拦截空指针"; cat "{{ root }}/tmp/checked/null.log"; exit 1; \
+    fi
+    @grep -q "checked runtime failure" "{{ root }}/tmp/checked/null.log" || { cat "{{ root }}/tmp/checked/null.log"; exit 1; }
+    YH_CACHE=off "{{ yh_run }}" --sanitize=bounds "{{ root }}/tests/security/bounds-ok.yh" -o "{{ root }}/tmp/checked/ok"
+    "{{ root }}/tmp/checked/ok"
+    @if YH_CACHE=off "{{ yh_run }}" --sanitize=bounds "{{ root }}/tests/security/stack-escape-reject.yh" -o "{{ root }}/tmp/checked/reject" >"{{ root }}/tmp/checked/reject.log" 2>&1; then \
+        echo "checked 模式未拒绝栈逃逸"; exit 1; \
+    fi
+    @grep -q "拒绝返回局部栈地址" "{{ root }}/tmp/checked/reject.log" || { cat "{{ root }}/tmp/checked/reject.log"; exit 1; }
+    @echo "checked 边界门通过"
 
 # asan：B 路。用 --emit-llvm 输出，经 opt 的 asan pass 插桩，再用系统 clang 链接独立 ASan 编译器。
 asan: stage-yh
@@ -490,11 +512,24 @@ safety-asan-user: stage-yh
         echo "ASan 未拦截越界"; exit 1; \
     fi
     @grep -q "AddressSanitizer" "{{ root }}/tmp/asan-user/out.log" || { cat "{{ root }}/tmp/asan-user/out.log"; exit 1; }
+    YH_CACHE=off "{{ yh_run }}" --sanitize=address "{{ root }}/tests/security/asan-stack-escape.yh" -o "{{ root }}/tmp/asan-user/escape"
+    @if ASAN_OPTIONS=detect_leaks=0:detect_stack_use_after_return=1 "{{ root }}/tmp/asan-user/escape" >"{{ root }}/tmp/asan-user/escape.log" 2>&1; then \
+        echo "ASan 未拦截栈逃逸"; exit 1; \
+    fi
+    @grep -q "stack-use-after-return" "{{ root }}/tmp/asan-user/escape.log" || { cat "{{ root }}/tmp/asan-user/escape.log"; exit 1; }
     @echo "ASan 用户程序门通过"
+
+# ubsan：UBSan 插桩 C/C++ 桥和 UBSan runtime；yh 模块本身不插桩。
+ubsan: stage-yh
+    {{ py }} "{{ root }}/tools/ubsan-build.py" --compiler "{{ yh_run }}" --project "{{ root }}/compiler" --output "{{ root }}/tmp/yh-ubsan" --smoke
+
+# safety-ubsan：UBSan 编译器 + 小规模 fuzz，验证 C/C++ 桥的 UBSan 覆盖。
+safety-ubsan: ubsan
+    UBSAN_OPTIONS=halt_on_error=1 YH_CACHE=off {{ py }} "{{ root }}/tests/tools/fuzz/check.py" --compiler-path "{{ root }}/tmp/yh-ubsan" --cases 200 --full 5 --project-cases 20 --iface-cases 20 --link-cases 5
 
 # safety-asan：B 路 ASan 编译器 + A 路单文件冒烟 + 小规模 fuzz。
 safety-asan: asan safety-asan-user
-    ASAN_OPTIONS=detect_leaks=0 YH_CACHE=off {{ py }} "{{ root }}/tests/tools/fuzz/check.py" --compiler-path "{{ root }}/tmp/yh-asan" --cases 200 --full 5 --project-cases 20
+    ASAN_OPTIONS=detect_leaks=0:detect_stack_use_after_return=1 YH_CACHE=off {{ py }} "{{ root }}/tests/tools/fuzz/check.py" --compiler-path "{{ root }}/tmp/yh-asan" --cases 200 --full 5 --project-cases 20 --iface-cases 20 --link-cases 5
 
 # judge：第一次会建 worktree 并各编一次；之后复用 tmp/judge 缓存。
 # judge：历史父/修复二进制红绿判据（缺种子失败）。
@@ -547,7 +582,7 @@ front-shadow: stage-yh
 
 # fuzz：确定性变异门（1000 语法 + 20 完整编译）。
 fuzz:
-    {{ py }} "{{ root }}/tests/tools/fuzz/check.py" --compiler-path "{{ yh }}" --cases 1000 --full 20 --project-cases 100
+    {{ py }} "{{ root }}/tests/tools/fuzz/check.py" --compiler-path "{{ yh }}" --cases 1000 --full 20 --project-cases 100 --iface-cases 20 --link-cases 5
 
 # fuzz-full：nightly 规模（10k 语法 + 100 完整编译）。
 fuzz-full:
@@ -771,6 +806,18 @@ test-windows-target: stage-yh windows-sdk
 # 编译侧只需 LLVM 闭包 + 导入库；运行交给 run-windows-corpus（真 Windows）。
 test-windows-corpus: stage-yh windows-sdk
     YH_WINDOWS_SDK="{{ windows_sdk }}" "{{ py }}" "{{ root }}/tests/yh-run/check.py" --compiler "{{ yh_run }}" --target x86_64-pc-windows-msvc --run-platform windows-x64 --emit-manifest "{{ root }}/tmp/windows-corpus/manifest.json" --workdir "{{ root }}/tmp/windows-corpus" --jobs {{ llvm_jobs }} --quiet
+
+# test-windows-asan：Windows 原生 A 路 ASan 冒烟。链接切外部 clang，
+# 运行期 ASan DLL 由 CI 的 PATH 提供；越界必须产生诊断。
+[private, windows]
+test-windows-asan: stage-yh
+    @mkdir -p "{{ tmpdir }}/windows-asan"
+    YH_CACHE=off "{{ yh_run }}" --sanitize=address "{{ root }}/tests/security/asan-stack-oob.yh" -o "{{ tmpdir }}/windows-asan/oob.exe"
+    @if "{{ tmpdir }}/windows-asan/oob.exe" >"{{ tmpdir }}/windows-asan/oob.log" 2>&1; then \
+        echo "Windows ASan 未拦截越界"; cat "{{ tmpdir }}/windows-asan/oob.log"; exit 1; \
+    fi
+    @grep -q "AddressSanitizer" "{{ tmpdir }}/windows-asan/oob.log" || { cat "{{ tmpdir }}/windows-asan/oob.log"; exit 1; }
+    @echo "Windows ASan 用户程序门通过"
 
 # run-windows-corpus：在真实 Windows 上执行上一步的清单（运行侧）。
 # 平台专属（[windows]）：WSL 里跨解释器调用会撞 UNC cwd 限制，清单是仓库相对路径，

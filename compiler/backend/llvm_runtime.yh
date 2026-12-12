@@ -179,6 +179,29 @@ fn llvm_runtime_write_syscall(out *LLVMOutput, arm64 int) void {
     llvm_text(out, "  ret i64 %result\n}\n\n")
 }
 
+// llvm_runtime_write_bounds_fail：checked 模式越界诊断；写固定消息后 exit(1)。
+// Windows 零 CRT 走 /alternatename 的 exit；不引入 write 依赖。
+fn llvm_runtime_write_bounds_fail(unit *ir.IRModule, out *LLVMOutput, win64 int) void {
+    if (llvm_runtime_named(unit, "exit") == 0) {
+        llvm_text(out, "declare void @exit(i32)\n")
+    }
+    if (win64 == 0) {
+        llvm_text(out, "@.yh_bounds_msg = private unnamed_addr constant [29 x i8] c\"yh: checked runtime failure\\0A\\00\", align 1\n")
+        // Darwin printf 运行时会声明 @write；重复 declare 会被 LLVM 判为重定义。
+        let printf_declares_write int = (support.cstr_eq(unit.target.abi, "darwin-aapcs64") != 0 && llvm_runtime_named(unit, "printf") != 0) ? 1 : 0
+        if (llvm_runtime_named(unit, "write") == 0 && printf_declares_write == 0) {
+            llvm_text(out, "declare i64 @write(i32, ptr, i64)\n")
+        }
+    }
+    llvm_runtime_weak_signature(out, "__yh_runtime_bounds_fail", 0, win64,
+        "void @__yh_runtime_bounds_fail(i64 %index, i64 %len) noinline nounwind optnone nobuiltin")
+    llvm_text(out, "entry:\n")
+    if (win64 == 0) {
+        llvm_text(out, "  %written = call i64 @write(i32 2, ptr @.yh_bounds_msg, i64 28)\n")
+    }
+    llvm_text(out, "  call void @exit(i32 1)\n  unreachable\n}\n\n")
+}
+
 // llvm_runtime_write_malloc：转发 libSystem/glibc malloc；0 字节按 1 字节处理。
 // Linux 与 Darwin 现在都使用平台 libc 分配器，Windows 使用 HeapAlloc。
 fn llvm_runtime_write_malloc(out *LLVMOutput) void {

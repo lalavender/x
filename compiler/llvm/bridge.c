@@ -317,8 +317,13 @@ static int llvm_emit(const char *text, uint64_t length, const char *triple,
     const char *verify_each = getenv("YH_LLVM_VERIFY_EACH");
     LLVMPassBuilderOptionsSetVerifyEach(options,
         verify_each != NULL && verify_each[0] == '1');
-    LLVMErrorRef pass_error = LLVMRunPasses(module,
-        opt_level == 0 ? "default<O0>" : "default<O2>", machine, options);
+    const char *sanitize = getenv("YH_SANITIZE");
+    int asan = sanitize != NULL && strcmp(sanitize, "address") == 0;
+    const char *pipeline = opt_level == 0 ? "default<O0>" : "default<O2>";
+    if (asan) {
+        pipeline = opt_level == 0 ? "default<O0>,asan" : "default<O2>,asan";
+    }
+    LLVMErrorRef pass_error = LLVMRunPasses(module, pipeline, machine, options);
     LLVMDisposePassBuilderOptions(options);
     if (pass_error) {
         char *error_text = LLVMGetErrorMessage(pass_error);

@@ -12,6 +12,15 @@ import ir
 // 因此实现细节仍可留在后续文件。
 // ============================================================================
 
+@[extern] fn getenv(name *char) *char
+
+// llvm_sanitize_address：当前编译是否要求 ASan 函数级插桩属性。
+fn llvm_sanitize_address() int {
+    let value *char = getenv("YH_SANITIZE")
+    if (value == 0) { return 0 }
+    return support.cstr_eq(value, "address")
+}
+
 // LLVMSourceMap：LLVM 文本行区间对应模块自有来源位置；数字索引没有借用指针。
 pub struct LLVMSourceMap {
     line int
@@ -256,6 +265,7 @@ fn llvm_runtime_supplies_symbol(unit *ir.IRModule, name *char) int {
     if (support.cstr_eq(name, "memmove") != 0) { return llvm_runtime_aggregate_copy(unit) }
     if (support.cstr_eq(name, "__yh_runtime_malloc") != 0
         || support.cstr_eq(name, "__yh_runtime_free") != 0
+        || support.cstr_eq(name, "__yh_runtime_bounds_fail") != 0
         || support.cstr_eq(name, "printf") != 0 || support.cstr_eq(name, "linux_syscall6") != 0) {
         return 1
     }
@@ -294,6 +304,8 @@ fn llvm_runtime_memory_text(unit *ir.IRModule, out *LLVMOutput) void {
         && llvm_runtime_defined(unit, "__yh_runtime_malloc") == 0).to_type(int)
     let emit_free int = (llvm_runtime_named(unit, "__yh_runtime_free") != 0
         && llvm_runtime_defined(unit, "__yh_runtime_free") == 0).to_type(int)
+    let emit_bounds int = (llvm_runtime_named(unit, "__yh_runtime_bounds_fail") != 0
+        && llvm_runtime_defined(unit, "__yh_runtime_bounds_fail") == 0).to_type(int)
     let emit_printf int = (llvm_runtime_named(unit, "printf") != 0
         && llvm_runtime_defined(unit, "printf") == 0).to_type(int)
     let needs_syscall int = darwin == 0 && win64 == 0 && (emit_printf != 0
@@ -302,8 +314,16 @@ fn llvm_runtime_memory_text(unit *ir.IRModule, out *LLVMOutput) void {
         && llvm_runtime_defined(unit, "linux_syscall6") == 0).to_type(int)
     let emit_test_assert int = (llvm_runtime_named(unit, "__yh_test_assert") != 0
         && llvm_runtime_defined(unit, "__yh_test_assert") == 0).to_type(int)
-    let emitted int = emit_syscall + emit_malloc + emit_free + emit_printf +
-        emit_memcpy + emit_memset + emit_strlen + emit_move + emit_test_assert
+    // Darwin 的 Apple clang ASan runtime 用 Apple 专用版本校验符号；上游 LLVM
+    // asan pass 发 v8。弱定义让两者在本地 sanitizer 构建中兼容。
+    let sanitize *char = getenv("YH_SANITIZE")
+    let emit_asan_stub int = (darwin != 0 && sanitize != 0
+        && support.cstr_eq(sanitize, "address") != 0) ? 1 : 0
+    if (emit_asan_stub != 0) {
+        llvm_text(out, "define weak void @__asan_version_mismatch_check_v8() {\n  ret void\n}\n\n")
+    }
+    let emitted int = emit_syscall + emit_malloc + emit_free + emit_bounds + emit_printf +
+        emit_memcpy + emit_memset + emit_strlen + emit_move + emit_test_assert + emit_asan_stub
     if (emitted == 0) { return }
     llvm_byte(out, '\n')
     if (darwin != 0) {
@@ -332,6 +352,7 @@ fn llvm_runtime_memory_text(unit *ir.IRModule, out *LLVMOutput) void {
     if (emit_memset != 0) { llvm_runtime_write_memset(out, darwin, win64) }
     if (emit_strlen != 0) { llvm_runtime_write_strlen(out, darwin, win64) }
     if (emit_move != 0) { llvm_runtime_write_memmove(out, darwin, win64) }
+    if (emit_bounds != 0) { llvm_runtime_write_bounds_fail(unit, out, win64) }
     if (emit_test_assert != 0) { llvm_runtime_write_test_assert(unit, out, win64) }
     llvm_text(out, "\n@llvm.used = appending global [")
     llvm_number(out, emitted.to_type(u64))
@@ -345,6 +366,14 @@ fn llvm_runtime_memory_text(unit *ir.IRModule, out *LLVMOutput) void {
     if (emit_free != 0) {
         if (first == 0) { llvm_text(out, ", ") }
         llvm_text(out, "ptr @__yh_runtime_free"); first = 0
+    }
+    if (emit_bounds != 0) {
+        if (first == 0) { llvm_text(out, ", ") }
+        llvm_text(out, "ptr @__yh_runtime_bounds_fail"); first = 0
+    }
+    if (emit_asan_stub != 0) {
+        if (first == 0) { llvm_text(out, ", ") }
+        llvm_text(out, "ptr @__asan_version_mismatch_check_v8"); first = 0
     }
     if (emit_printf != 0) {
         if (first == 0) { llvm_text(out, ", ") }

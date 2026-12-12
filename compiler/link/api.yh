@@ -134,9 +134,28 @@ pub fn mb_darwin_executable_matches(path *char) int {
     return cursor == end && build_versions == 1 && signatures == 1 ? 1 : 0
 }
 
+// getenv：读取进程当前环境。cmd 入口用 setenv 设置 --sanitize，
+// proj.env_fetch 只扫描启动时保存的 envp 快照，看不到后设值。
+@[extern] fn getenv(name *char) *char
+
+// mb_sanitize_address：当前会话是否要求 AddressSanitizer 插桩。
+pub fn mb_sanitize_address() int {
+    let value *char = getenv("YH_SANITIZE")
+    if (value == 0) { return 0 }
+    return support.cstr_eq(value, "address")
+}
+
+// mb_sanitize_bounds：checked 模式要求低层插入边界检查，不是 ASan 插桩。
+pub fn mb_sanitize_bounds() int {
+    let value *char = getenv("YH_SANITIZE")
+    if (value == 0) { return 0 }
+    return support.cstr_eq(value, "bounds")
+}
+
 // mb_lld_darwin_enabled：仅在 Darwin/ARM64 LLVM 目标且内嵌 lld 可用时走生产 Mach-O 链接。
 // 用户显式指定 YH_CC 时保持独立的外部链接路径，不覆盖其工具选择。
 pub fn mb_lld_darwin_enabled() int {
+    if (mb_sanitize_address() != 0) { return 0 }
     if (proj.cfg().target.os != support.TARGET_OS_DARWIN
         || proj.cfg().target.arch != support.TARGET_ARCH_ARM64) {
         return 0
@@ -311,6 +330,7 @@ pub fn mb_object_machine_matches(path *char) int {
 // 目标 ELF 的启动文件、动态加载器与默认库由固定宿主 GCC 的 -### 配置生成；
 // 两架构各自在对应宿主构建，不共享架构专用模板。
 pub fn mb_lld_linux_enabled() int {
+    if (mb_sanitize_address() != 0) { return 0 }
     if (proj.cfg().target.os != support.TARGET_OS_LINUX
         || (proj.cfg().target.arch != support.TARGET_ARCH_X64
             && proj.cfg().target.arch != support.TARGET_ARCH_ARM64)) {
@@ -406,6 +426,7 @@ pub fn mb_link_opts(out_path *char, build_off int, build_len int,
         return -1
     }
     let hit int = mb_link_key(&p)
+    if (mb_sanitize_address() != 0) { hit = 0 }
     if (hit < 0) {
         mb_link_release(&p)
         return -1
@@ -436,8 +457,6 @@ pub fn mb_link_opts(out_path *char, build_off int, build_len int,
 @[extern] fn stat(path *char, buf *u64) int
 
 @[extern] fn setenv(name *char, value *char, overwrite int) int
-
-@[extern] fn getenv(name *char) *char
 
 // li_select_reset：命令开始时清空 --link 选择。
 pub fn li_select_reset(li *LiState) void {
@@ -716,6 +735,7 @@ fn cmd_process_capture(argv **char, capture_path *char,
 
 // mb_lld_windows_enabled：Windows/x64 目标且当前 yh 内嵌 lld 时启用进程内 COFF 链接。
 pub fn mb_lld_windows_enabled() int {
+    if (mb_sanitize_address() != 0) { return 0 }
     if (proj.cfg().target.os != support.TARGET_OS_WINDOWS
         || proj.cfg().target.arch != support.TARGET_ARCH_X64) {
         return 0

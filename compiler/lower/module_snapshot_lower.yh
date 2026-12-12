@@ -313,7 +313,7 @@ fn checked_lower_mark_taken(l *CheckedLower) void {
 }
 
 // checked_lower_function：以快照绑定初始化纯 builder，产物经模块增建接口深拷贝后释放临时表。
-fn checked_lower_function(l *CheckedLower, symbol int, ir_types *ir.IRType) int {
+fn checked_lower_function(l *CheckedLower, flow *CheckedFlow, symbol int, ir_types *ir.IRType) int {
     let ctx *check.CheckedFunction = &l.function
     let decl ast.AstDecl = l.store.declarations[ctx.decl_row]
     let sig int = l.store.types[decl.type_id].sub
@@ -505,7 +505,7 @@ fn checked_lower_function(l *CheckedLower, symbol int, ir_types *ir.IRType) int 
         }
         i += 1
     }
-    let status int = checked_lower_stmts(l, l.flow, l.store.statements[ctx.body_stmt].first_child)
+    let status int = checked_lower_stmts(l, flow, l.store.statements[ctx.body_stmt].first_child)
     if (status < 0) { ast_ir_b_release(b); return status }
     if (status == 1 && (ret != ir.IR_TY_VOID || aggregate_return != 0)) {
         // 落空收尾是源级缺 return，不是「不支持的语句」：定位到函数体右花括号。
@@ -566,7 +566,6 @@ fn checked_lower_declare_functions(l *CheckedLower) int {
     let i int = 0
     for i < l.store.function_n {
         l.function = l.store.functions[i]
-        l.flow.loop_depth = 0
         let node ast.AstDecl = l.store.declarations[l.function.decl_row]
         let symbol table.CSym = l.store.symbols[node.sym_id]
         l.last_token = node.first
@@ -596,11 +595,10 @@ fn checked_lower_declare_functions(l *CheckedLower) int {
 //   * 匿名全局/重定位：static_data 行、按 label 去重的字符串与模块 global reloc；
 //   * 来源：source_map、函数 locs 与 token 偏移，命中后必须按当前源码重建位置。
 // 其他函数体不是每个函数的输入依赖；缓存键不能整模块源码哈希。
-fn checked_lower_build_functions(l *CheckedLower, ir_types *ir.IRType) int {
+fn checked_lower_build_functions(l *CheckedLower, flow *CheckedFlow, ir_types *ir.IRType) int {
     let i int = 0
     for i < l.store.function_n {
         l.function = l.store.functions[i]
-        l.flow.loop_depth = 0
         let node ast.AstDecl = l.store.declarations[l.function.decl_row]
         let symbol table.CSym = l.store.symbols[node.sym_id]
         l.last_token = node.first; l.reason = "首片不支持此语句或表达式"
@@ -626,7 +624,7 @@ fn checked_lower_build_functions(l *CheckedLower, ir_types *ir.IRType) int {
                 l.reason = "内部错误：函数符号缺失"
                 return -1
             }
-            let result int = checked_lower_function(l, found, ir_types)
+            let result int = checked_lower_function(l, flow, found, ir_types)
             if (result != 0) {
                 memory.release(name.to_type(*void))
                 return result
@@ -656,11 +654,6 @@ fn checked_lower_release(l *CheckedLower) void {
     l.deferred_count = 0; l.deferred_cap = 0
     memory.release(l.scope_first.to_type(*void)); l.scope_first = 0.to_type(*int)
     l.scope_depth = 0; l.scope_cap = 0
-    if (l.flow != 0) {
-        memory.release(l.flow.loops.to_type(*void))
-        l.flow.loops = 0.to_type(*CheckedLoop)
-        l.flow.loop_depth = 0
-    }
 }
 
 // lower_module_impl：prepare → declare → build（可查/写函数缓存）→ 模块 verifier。
@@ -679,13 +672,13 @@ fn lower_module_impl(unit *check.CheckedModule, out *ir.IRModule) int {
     l.store = unit.storage.to_type(*check.CheckedStorage); l.output = &candidate
     l.function.decl_row = -1; l.function.file_id = -1
     l.last_token = 0; l.reason = "首片不支持此语句或表达式"
+    l.bounds = checked_bounds_enabled()
     l.function_binding_first = 0; l.function_binding_count = 0
     l.local_count = 0
     let flow CheckedFlow
     flow.builder = &l.builder
     flow.loops = 0
     flow.loop_depth = 0
-    l.flow = &flow
     flow.loops = memory.alloc((CHECKED_LOOP_MAX * sizeof(CheckedLoop)).to_type(u64)).to_type(*CheckedLoop)
     l.source_map = check.checked_zero_rows(l.store.file_n, sizeof(int)).to_type(*int)
     l.source_type_map = check.checked_zero_rows(l.store.type_n, sizeof(int)).to_type(*int)
@@ -716,7 +709,7 @@ fn lower_module_impl(unit *check.CheckedModule, out *ir.IRModule) int {
         result = checked_lower_prepare_tables(&l, &ir_types[0])
         if (result == 0) { result = checked_lower_declare_functions(&l) }
         if (result == 0) {
-            result = checked_lower_build_functions(&l, &ir_types[0])
+            result = checked_lower_build_functions(&l, &flow, &ir_types[0])
         }
         if (result == 0 && ir.ir_module_verify(&candidate) != 0) {
             result = -1; l.reason = "内部错误：模块校验失败"
