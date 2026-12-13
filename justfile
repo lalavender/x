@@ -519,6 +519,10 @@ allocator: stage-yh
     @grep -q "invalid free" "{{ root }}/tmp/allocator-canary.log" || { cat "{{ root }}/tmp/allocator-canary.log"; exit 1; }
     @echo "默认分配器校验门通过"
 
+# benchmark-checked：默认 checked 与 YH_CHECKED=0 的生成程序基准。
+benchmark-checked: stage-yh
+    {{ py }} "{{ root }}/tools/checked-benchmark.py" --compiler "{{ yh_run }}" --runs 9 --opt 0
+
 # asan：B 路。用 --emit-llvm 输出，经 opt 的 asan pass 插桩，再用系统 clang 链接独立 ASan 编译器。
 asan: stage-yh
     {{ py }} "{{ root }}/tools/asan-build.py" --compiler "{{ yh_run }}" --project "{{ root }}/compiler" --output "{{ root }}/tmp/yh-asan" --smoke
