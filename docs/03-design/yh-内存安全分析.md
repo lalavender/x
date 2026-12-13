@@ -37,8 +37,9 @@
   Windows/x64 已在 GitHub Actions `windows-asan` 工作流中验证单文件栈越界、项目
   栈越界、B 路 ASan 编译器和 52 例 fuzz。
 - UBSan：`just ubsan` 用 `-fsanitize=undefined` 编译 C/C++ 桥并链 runtime；
-  `just safety-ubsan` 跑 250 例 fuzz。`tools/ubsan-build.py` 也已支持 Linux
-  clang 和复用已有对象目录。Linux arm64 容器冒烟和 54 例 fuzz 通过。
+  `just safety-ubsan` 跑 250 例 fuzz。`tools/ubsan-build.py` 支持 Linux、
+  Windows 和复用已有对象目录；Windows 用 `tools/llvm-c-headers.py` 生成
+  LLVM C 头，仅插桩 `bridge.c`。Linux arm64 容器冒烟和 54 例 fuzz 通过。
   yh 生成模块本身仍不插桩；其整数语义已定义为回绕、除零返回 0、移位掩码，内存类问题由 checked 档和 ASan 覆盖。
 - 分配入口统一：生产代码只经 `memory`，`tools/memory-seam.py` 进入 `just test`。
 - 资源预算表：
@@ -63,9 +64,9 @@
 `just safety` 的前置门。
 
 仍未完成：经结构体字段、堆对象或参数保存的栈地址还没有数据流级静态检查，
-当前依赖 ASan。Windows UBSan 桥尚未实现，runner 没有 LLVM C 头，步骤显式跳过。
-完整四端 `ci` 的 Windows job 已绿，但 Darwin 闭包未跑完，整次 run 不是四端全绿。
-整数溢出按语言语义回绕，不做 checked 陷阱。UBSan 当前只覆盖 C/C++ 桥。
+当前依赖 ASan。完整四端 `ci` 的 Windows job 已绿，但 Darwin 闭包未跑完，
+整次 run 不是四端全绿。整数溢出按语言语义回绕，不做 checked 陷阱。
+UBSan 当前只覆盖 C/C++ 桥。
 ## 0.2 2026-12-12 Windows CI 验证
 
 Windows/x64 使用 GitHub Actions `windows-asan` 工作流（`windows-2022`，clang 20）。
@@ -75,6 +76,7 @@ Windows/x64 使用 GitHub Actions `windows-asan` 工作流（`windows-2022`，cl
 - 项目构建 A 路 ASan 栈越界。
 - B 路 ASan 编译器构建、冒烟和 fuzz（`tools/asan-build.py --smoke`）。
 - 52 例 fuzz（40 源码、2 完整编译、5 清单、5 接口）。
+- UBSan 桥编译器构建和冒烟。
 
 Windows 外部链接修正：sanitize 构建不复用内嵌零 CRT lld；跳过
 `__yh_zero_crt_start`；sanitize 构建不发射 `_fltused` 和 yh 的 CRT 同名运行时，
@@ -82,10 +84,9 @@ Windows 外部链接修正：sanitize 构建不复用内嵌零 CRT lld；跳过
 `clang_rt.asan*.dll`。链接已不再使用 `/FORCE:MULTIPLE`。
 
 工作流运行记录：
-`https://github.com/lalavender/x/actions/runs/49064247341`（Windows job 全绿，
-包含 A 单文件、A 项目、B 路 ASan 和 fuzz）。完整 `ci` 的 windows-x64 job
-也通过：`https://github.com/lalavender/x/actions/runs/49065259113`；Darwin 闭包
-仍在构建时手动取消了整次 run。
+`https://github.com/lalavender/x/actions/runs/49077747371`（Windows job 全绿，
+包含 A 单文件、A 项目、B 路 ASan、UBSan 桥和 52 例 fuzz）。完整 `ci` 的
+windows-x64 job 也通过；Darwin 闭包仍在构建时手动取消了整次 run。
 
 ## 0.1 2026-12-12 Linux 容器验证
 
