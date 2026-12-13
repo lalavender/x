@@ -136,12 +136,12 @@ pub fn as_temporal(value Value, out *Text) QueryStatus
 字节列。
 
 文件适配按平台分文件：Linux 使用 `os.open_path/read_some/close_file`，保留
-errno 与 EINTR；Darwin 在 OS8 新文件 API 落地前使用
-`os.open_file/read_fd/close_fd`，`native_code` 为 0 且不区分 interrupted。
+errno 与 EINTR；Darwin 复用同一结果接口，缓冲内部裸读走 `rt_os`。所有成功
+打开的 fd 在所有路径关闭，读取错误优先保留。
 
 只报第一个错误，不做多错误恢复。核心不读取全局 errno、不写
-stdout/stderr、不退出进程；`read_file` 的 I/O 错误在 Linux 通过
-`native_code` 给出目标平台错误号，Darwin 兼容路径为 0。
+stdout/stderr、不退出进程；`read_file` 的 I/O 错误通过 `native_code`
+给出目标平台错误号。
 
 ## 资源限制
 

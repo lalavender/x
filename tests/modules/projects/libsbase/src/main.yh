@@ -53,10 +53,11 @@ fn main() int {
     if (error_buffer == 0) {
         return 16;
     }
-    if (os.open_file(".yh-stdlib-missing", 0) != -1
-        || os.read_fd(-1, error_buffer, 1) != -1
-        || os.write_fd(-1, error_buffer, 1) != -1
-        || os.close_fd(-1) != -1
+    let one [1]u8;
+    if (os.open_path(".yh-stdlib-missing", os.read_options()).error.kind == os.error_none
+        || os.read_some(-1, one[0..1]).error.kind == os.error_none
+        || os.write_some(-1, one[0..1]).error.kind == os.error_none
+        || os.close_file(-1).kind == os.error_none
         || os.sleep_us(-1) != -1) {
         memory.release(error_buffer);
         return 16;
@@ -68,48 +69,43 @@ fn main() int {
         return 4;
     }
 
-    // 宿主平台的文件创建标志：Darwin 的 O_WRONLY|O_CREAT|O_TRUNC = 0x601，
-    // Linux 同一组合是 0x241（O_CREAT 位值不同）——按编译期目标常量选（CT0）。
-    let wflags int = 0x241;
-    $if (darwin) {
-        wflags = 0x601;
-    }
-    let first_fd int = os.open_file_mode(".yh-stdlib-a", wflags, 420);
-    if (first_fd < 0) {
+    let first_options os.OpenOptions = os.write_options();
+    first_options.truncate = true;
+    let first_opened os.FdResult = os.open_path(".yh-stdlib-a", first_options);
+    if (first_opened.error.kind != os.error_none) {
         return 5;
     }
-    if (os.write_fd(first_fd, "x", 1) != 1 || os.close_fd(first_fd) != 0) {
+    let first_fd int = first_opened.fd;
+    let x [1]u8 = [120];
+    if (os.write_some(first_fd, x[0..1]).count != 1
+        || os.close_file(first_fd).kind != os.error_none) {
         return 6;
     }
-    if (os.rename_file(".yh-stdlib-a", ".yh-stdlib-b") != 0) {
+    if (os.rename_path(".yh-stdlib-a", ".yh-stdlib-b").kind != os.error_none) {
         return 7;
     }
-    let second_fd int = os.open_file(".yh-stdlib-b", 0);
-    if (second_fd < 0) {
+    let second_opened os.FdResult = os.open_path(".yh-stdlib-b", os.read_options());
+    if (second_opened.error.kind != os.error_none) {
         return 8;
     }
-    let read_buffer *char = memory.alloc(1).to_type(*char);
-    if (read_buffer == 0) {
-        os.close_fd(second_fd);
-        return 9;
-    }
-    if (os.read_fd(second_fd, read_buffer.to_type(*void), 1) != 1
-        || read_buffer[0] != 'x') {
-        memory.release(read_buffer.to_type(*void));
-        os.close_fd(second_fd);
+    let second_fd int = second_opened.fd;
+    let read_buffer [1]u8;
+    let got os.IoResult = os.read_some(second_fd, read_buffer[0..1]);
+    if (got.count != 1 || read_buffer[0] != 120) {
+        let _ignored1 os.Error = os.close_file(second_fd);
         return 10;
     }
-    memory.release(read_buffer.to_type(*void));
-    if (os.close_fd(second_fd) != 0 || os.remove_file(".yh-stdlib-b") != 0) {
+    if (os.close_file(second_fd).kind != os.error_none
+        || os.remove_path(".yh-stdlib-b").kind != os.error_none) {
         return 11;
     }
-    if (os.create_dir(".yh-stdlib-dir", 493) != 0) {
+    if (os.make_dir(".yh-stdlib-dir", 493).kind != os.error_none) {
         return 12;
     }
-    if (os.create_dir(".yh-stdlib-dir", 493) != -1
-        || os.remove_dir(".yh-stdlib-dir") != 0
-        || os.rename_file(".yh-stdlib-missing", ".yh-stdlib-other") != -1
-        || os.remove_file(".yh-stdlib-missing") != -1) {
+    if (os.make_dir(".yh-stdlib-dir", 493).kind != os.error_already_exists
+        || os.remove_dir_path(".yh-stdlib-dir").kind != os.error_none
+        || os.rename_path(".yh-stdlib-missing", ".yh-stdlib-other").kind != os.error_not_found
+        || os.remove_path(".yh-stdlib-missing").kind != os.error_not_found) {
         return 17;
     }
     if (os.process_id() <= 0 || os.sleep_us(0) != 0) {

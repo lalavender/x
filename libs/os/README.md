@@ -175,6 +175,8 @@ pub fn main(argc int, argv **char, envp **char) int {
   close-on-exec 错误管道返回显式错误并回收失败子进程。
 - `wait` 遇 EINTR 内部重试；正常退出码与信号号分开。
 - `exit_now` 立即 exit_group，不做语言清理。
+- `panic` 写 `yh: panic: <msg>` 到 stderr 并以 101 退出；不执行 `defer`，
+  不做栈展开。
 
 ## 平台范围
 
@@ -217,11 +219,11 @@ runner 分两段：
 
 Linux 原生运行仍由 `tests/modules` 的 Linux 专属用例承担。
 
-## 旧接口兼容
+## 宿主查询与进程控制
 
-`open_file/open_file_mode/read_fd/write_fd/close_fd/create_dir/remove_dir/
-remove_file/rename_file/is_terminal/process_id/terminate/platform/arch`
-继续接受宿主 open 标志、失败返回 -1。新代码应优先使用结果结构接口。
+`is_terminal/process_id/terminate/platform/arch` 保留裸返回值，因为它们没有
+可恢复的失败结果。文件、目录、进程创建与等待一律返回 `Error`/`FdResult`/
+`IoResult`/`PidResult`/`WaitResult`，不再公开宿主 open 标志或裸 -1 接口。
 
 ## 实现文件
 

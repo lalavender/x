@@ -94,7 +94,7 @@ libs/json/
   render.yh            builder 状态机、转义、数字输出、缩进、排序
   serialize.yh         值树递归写出、encode/encode_owned
   stream.linux.yh      文件读写适配（结果接口）
-  stream.darwin.yh     文件读写适配（OS8 前的旧接口）
+  stream.darwin.yh     文件读写适配（结果接口 + rt_os 裸读写）
   stream.windows.yh    文件读写适配（Windows）
   surface.yh           parse/parse_text/root/release 与诊断构造
   json.test.yh         语言内 test 块（yh test json，`.test.yh` 恒排最后）
@@ -337,10 +337,10 @@ pub struct WriteOptions {
 语法错误。这些是实现限制，「完整 reader」指预算与数值表示范围内的 RFC 8259。
 
 `read_file` 按平台分文件：Linux 用 `os.open_path/read_some/close_file` 循环
-处理短读与 interrupted；Darwin 在 OS8 新文件 API 落地前用旧
-`os.open_file/read_fd/close_fd`，`native_code` 为 0、不区分 interrupted。
-所有成功打开的 fd 在全部路径关闭，关闭只尝试一次；已有读取错误优先保留。
-文件增长同样受字节预算约束，不只依赖一次文件大小检查。
+处理短读与 interrupted；Darwin 同样用 `os.open_path/close_file`，缓冲内部
+的裸读走 `rt_os.read_fd`。所有成功打开的 fd 在全部路径关闭，关闭只尝试
+一次；已有读取错误优先保留。文件增长同样受字节预算约束，不只依赖一次
+文件大小检查。
 
 ## 7. 与 toml 的关系
 
@@ -400,8 +400,8 @@ libs/json/surface.yh    parse/parse_text/root/release、诊断
 - **写出**：`Builder` 固定 `[256]u8` 容器栈；失败粘滞并 `string.truncate`
   回滚到起始长度；转义统一走 `w_pair` 字节写入，避免在单个函数里堆字符串
   字面量（也绕开当前后端对超长函数体的限制）。
-- **文件**：Linux 用 `os.open_path/read_some/write_fd/close_file`；Darwin 在
-  OS8 前用旧 `open_file/read_fd/write_fd/close_fd`，打开标志 1537、权限 420。
+- **文件**：Linux 用 `os.open_path/read_some/write_some/close_file`；Darwin
+  用同一结果接口，缓冲内部的裸读写走 `rt_os`。写出先 `truncate` 再写。
 - **验收**：六组 API/文件断言已迁入 `libs/json/json.test.yh`（12 test / 127
   断言，`yh test json`），`jsonmodel` 保留为 `build-check.py` 的公开面 smoke；
   原 `tests/json/run.py` 与 `make test-json` 已删除。迁移记录见

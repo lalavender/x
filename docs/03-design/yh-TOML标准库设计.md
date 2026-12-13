@@ -212,12 +212,11 @@ T0 实测后冻结；预算覆盖隐式表路径深度、解析栈、节点、�
 1.1 语法和语义，不能承诺无限文档或无限精度。
 
 `read_file` 按平台分文件：Linux 用 `os.open_path/read_some/close_file`，
-循环处理短读和 interrupted；Darwin 在 OS8 新文件 API 落地前用旧
-`os.open_file/read_fd/close_fd`，`native_code` 为 0、不区分 interrupted。
-两者都在读到 EOF 后解析并释放读取缓冲。所有成功打开的 fd 在全部路径关闭；
-关闭只尝试一次。已有读取错误优先保留；若读取成功而关闭失败，返回 I/O 错误。
-文件增长同样受字节预算约束，不只依赖一次文件大小检查。内存解析用例与文件
-适配用例分别验收。
+循环处理短读和 interrupted；Darwin 用 `os.open_path/close_file`，缓冲内部
+的裸读走 `rt_os.read_fd`。两者都在读到 EOF 后解析并释放读取缓冲。所有成功
+打开的 fd 在全部路径关闭；关闭只尝试一次。已有读取错误优先保留；若读取
+成功而关闭失败，返回 I/O 错误。文件增长同样受字节预算约束，不只依赖一次
+文件大小检查。内存解析用例与文件适配用例分别验收。
 
 ## 7. 编译器迁移与自举
 
@@ -281,7 +280,7 @@ T5 用固定 1.1 decoder 语料无跳过通过作为 reader 的必要门，不�
   测试副本把 `TOML_MAX_BYTES` 降到 2048，`tomlbudget` 验证累计预算返回
   `error_resource_limit`。文件读取缓冲是池外 `malloc`，不在注入范围。
 - 文件入口：`file.linux.yh` 使用 os 结果接口；`file.darwin.yh`
-  在 OS8 前使用旧 os 文件接口，保证提交树不依赖未完成的 Darwin os 迁移。
+  复用 os 结果接口，缓冲内部裸读走 rt_os，与 Linux/Windows 行为一致。
 - 安装（T5.1）：`make install` 安装树含 12 个 toml `.yh` 源，`tomloutside`
   在仓库外、无 `YH_STDLIB` 时通过默认 `../share/yh/libs` 发现运行。
 - 未完成：writer/保真编辑（T7）；编译器清单消费者迁移（T6）。三端 Release

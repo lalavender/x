@@ -188,15 +188,17 @@ pthread，`platform_ready() == 1`；Windows 仍是显式失败的占位实现
 
 | API | 契约 |
 | --- | --- |
-| `open_file(path *char, flags int) int` | 不含创建标志时打开路径，返回文件描述符或 -1 |
-| `open_file_mode(path *char, flags int, mode int) int` | 含创建标志时打开路径并传权限位 |
-| `read_fd(fd int, buffer *void, byte_count u64) i64` | 最多读取指定字节数，返回实际字节数或 -1 |
-| `write_fd(fd int, buffer *void, byte_count u64) i64` | 最多写入指定字节数，返回实际字节数或 -1 |
-| `close_fd(fd int) int` | 关闭文件描述符，返回宿主结果 |
-| `create_dir(path *char, mode int) int` | 创建单层目录，返回宿主结果 |
-| `remove_dir(path *char) int` | 删除空目录，返回宿主结果 |
-| `remove_file(path *char) int` | 删除文件系统路径，返回宿主结果 |
-| `rename_file(old_path *char, new_path *char) int` | 重命名路径，返回宿主结果 |
+| `open_path(path *char, options OpenOptions) FdResult` | 按 os 自有选项打开路径；失败 fd 为 -1 且带 Error |
+| `read_some(fd int, buffer []u8) IoResult` | 一次读取，返回实际字节数与显式错误 |
+| `write_some(fd int, data []u8) IoResult` | 一次写入，允许短写 |
+| `close_file(fd int) Error` | 关闭文件描述符；错误后不自动重试 |
+| `make_dir(path *char, mode u32) Error` | 创建单层目录 |
+| `remove_path(path *char) Error` | 删除文件路径 |
+| `remove_dir_path(path *char) Error` | 删除空目录 |
+| `rename_path(old_path *char, new_path *char) Error` | 重命名路径 |
+| `spawn(path *char, argv **char, envp **char) PidResult` | 精确路径启动子进程 |
+| `wait(pid int) WaitResult` | 等待子进程；正常退出码与信号号分开 |
+| `panic(msg *char) void` | 写 `yh: panic: <msg>` 到 stderr 并以 101 退出 |
 | `process_id() int` | 返回当前进程号 |
 | `sleep_us(duration int) int` | 睡眠微秒数；负值返回 -1，其余返回宿主结果 |
 | `terminate(code int) void` | 用指定状态结束当前进程 |

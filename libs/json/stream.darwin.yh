@@ -1,19 +1,16 @@
 module json
 import memory
 import rt
+import rt_os
 
 import os
 import string
 
-// yh JSON 标准库：Darwin 文件读写适配（OS8 新文件 API 落地前的兼容路径）。
+// yh JSON 标准库：Darwin 文件读写适配。
 //
-// HEAD 的 os 新结果接口只覆盖 Linux；Darwin 使用旧的
-// os.open_file/read_fd/write_fd/close_fd。旧接口不提供 errno，因此诊断的
-// native_code 为 0，也不区分 interrupted；读取按短读循环，所有成功打开的
-// fd 在所有路径关闭，读取错误优先保留。OS8 接入后再迁移到结果接口。
-//
-// 打开标志按 Darwin 的 fcntl 值直接给出：O_WRONLY=1、O_CREAT=512、
-// O_TRUNC=1024，权限位 0666。
+// 打开与关闭复用 os 的显式错误结果接口（open_path/close_file）；缓冲内部
+// 的裸读写走 rt_os。读取按短读循环，所有成功打开的 fd 在所有路径关闭，
+// 读取错误优先保留。
 
 // read_file 读取完整文件并解析；文件增长同样受 JSON_MAX_INPUT 约束。
 fn read_file_impl(path *char) ParseResult {
@@ -22,16 +19,17 @@ fn read_file_impl(path *char) ParseResult {
         return parse_failure(ParseStatus.parse_argument_error,
             ErrorCode.error_argument, "文件路径为空", span, 0)
     }
-    let fd int = os.open_file(path, 0)
-    if (fd < 0) {
+    let opened os.FdResult = os.open_path(path, os.read_options())
+    if (opened.error.kind != os.error_none) {
         let span Span = span_zero()
         return parse_failure(ParseStatus.parse_io_error, ErrorCode.error_io,
-            "打开 JSON 文件失败", span, 0)
+            "打开 JSON 文件失败", span, opened.error.native_code)
     }
+    let fd int = opened.fd
     let capacity u64 = 8192
     let buffer *u8 = memory.alloc(capacity).to_type(*u8)
     if (buffer == 0) {
-        os.close_fd(fd)
+        let _ignored1 os.Error = os.close_file(fd)
         let span Span = span_zero()
         return parse_failure(ParseStatus.parse_resource_error,
             ErrorCode.error_out_of_memory, "读取缓冲内存不足", span, 0)
@@ -42,16 +40,16 @@ fn read_file_impl(path *char) ParseResult {
         if (total >= JSON_MAX_INPUT) {
             // 恰好读满上限时用单字节探测 EOF；还有数据则报超限。
             let probe [1]u8
-            let extra i64 = os.read_fd(fd, &probe[0], 1)
+            let extra i64 = rt_os.read_fd(fd, &probe[0], 1)
             if (extra < 0) {
-                os.close_fd(fd)
+                let _ignored2 os.Error = os.close_file(fd)
                 memory.release(buffer.to_type(*void))
                 let span Span = span_zero()
                 return parse_failure(ParseStatus.parse_io_error,
                     ErrorCode.error_io, "读取 JSON 文件失败", span, 0)
             }
             if (extra > 0) {
-                os.close_fd(fd)
+                let _ignored3 os.Error = os.close_file(fd)
                 memory.release(buffer.to_type(*void))
                 let span Span = span_zero()
                 return parse_failure(ParseStatus.parse_resource_error,
@@ -75,7 +73,7 @@ fn read_file_impl(path *char) ParseResult {
             }
             let grown *u8 = memory.alloc(next_capacity).to_type(*u8)
             if (grown == 0) {
-                os.close_fd(fd)
+                let _ignored4 os.Error = os.close_file(fd)
                 memory.release(buffer.to_type(*void))
                 let span Span = span_zero()
                 return parse_failure(ParseStatus.parse_resource_error,
@@ -86,9 +84,9 @@ fn read_file_impl(path *char) ParseResult {
             buffer = grown
             capacity = next_capacity
         }
-        let step i64 = os.read_fd(fd, (buffer + total).to_type(*void), want)
+        let step i64 = rt_os.read_fd(fd, (buffer + total).to_type(*void), want)
         if (step < 0) {
-            os.close_fd(fd)
+            let _ignored5 os.Error = os.close_file(fd)
             memory.release(buffer.to_type(*void))
             let span Span = span_zero()
             return parse_failure(ParseStatus.parse_io_error, ErrorCode.error_io,
@@ -100,7 +98,7 @@ fn read_file_impl(path *char) ParseResult {
         }
         total += step.to_type(u64)
     }
-    if (os.close_fd(fd) != 0) {
+    if (os.close_file(fd).kind != os.error_none) {
         memory.release(buffer.to_type(*void))
         let span Span = span_zero()
         return parse_failure(ParseStatus.parse_io_error, ErrorCode.error_io,
@@ -121,15 +119,18 @@ fn write_file_impl(path *char, value Value, options WriteOptions) WriteStatus {
         return result.status
     }
     let view string.View = string.as_view(&result.text)
-    let fd int = os.open_file_mode(path, 1537, 420)
-    if (fd < 0) {
+    let open_options os.OpenOptions = os.write_options()
+    open_options.truncate = true
+    let opened os.FdResult = os.open_path(path, open_options)
+    if (opened.error.kind != os.error_none) {
         string.release(&result.text)
         return WriteStatus.write_io_error
     }
+    let fd int = opened.fd
     let total u64 = 0
     let failed int = 0
     for total < view.count {
-        let written i64 = os.write_fd(fd, (view.data + total).to_type(*void),
+        let written i64 = rt_os.write_fd(fd, (view.data + total).to_type(*void),
             view.count - total)
         if (written <= 0) {
             failed = 1
@@ -137,7 +138,7 @@ fn write_file_impl(path *char, value Value, options WriteOptions) WriteStatus {
         }
         total += written.to_type(u64)
     }
-    if (os.close_fd(fd) != 0) {
+    if (os.close_file(fd).kind != os.error_none) {
         failed = 1
     }
     string.release(&result.text)

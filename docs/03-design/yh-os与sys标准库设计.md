@@ -145,7 +145,7 @@ Result<T> 或全局 last_error。
 
 早期图纸中的 `open/read/write/close/mkdir/rmdir/remove/rename` 与编译器 prelude
 同名，模块内定义会被判为顶层符号重定义，因此实际接口改用上表名字。语义与
-所有权不变，旧 `open_file/read_fd/write_fd/close_fd/...` 继续保留在 os.yh。
+所有权不变；宿主标志与裸 -1 的旧入口不再公开，底层调用走 `rt_os` 或 `sys`。
 
 实现落在 `libs/os/base.yh`（结果与选项）和 `libs/os/file.linux.yh`
 （Linux 文件适配）。模块按文件名字节序编译，`base.yh`（类型）在字节序上先于
@@ -229,13 +229,10 @@ write/close/exec/exit，不分配、不格式化、不运行普通退出清理�
 
 ## 7. 兼容与平台交付
 
-旧 `open_file/open_file_mode/read_fd/write_fd/close_fd/create_dir/remove_dir/`
-`remove_file/rename_file/process_id/sleep_us/terminate/platform/arch` 保留原契约。
-尤其 old open 继续接受宿主标志，失败保持 -1；不能把 -errno 静默塞进旧 API。
-兼容函数只做必要转换，不新增每个新接口的第二套 `_checked` 名字。
-
-新接口在 Linux 平台文件中提供；Darwin 未接入前保留旧接口，缺少的新导出应在
-编译时明确报错，不提供成功空桩，也不让公共文件引用该平台不存在的 sys 函数。
+`is_terminal/process_id/sleep_us/terminate/platform/arch` 保留裸返回值，因为它们
+没有可恢复的失败结果。文件、目录、进程创建与等待一律返回结果结构体；宿主
+open 标志与裸 -1 的旧入口不再公开，底层调用走 `rt_os` 或 `sys`。三个平台
+都提供同一套结果接口，缺少的平台导出应在编译时明确报错，不提供成功空桩。
 os 的新 API 是目标语义一致的设计，并非本轮已实现多平台。
 
 本地只验收本宿主的 make test / make selfhost-native；Linux/arm64、Linux/x64
