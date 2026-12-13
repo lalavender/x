@@ -115,7 +115,11 @@ def instrument(ll_dir: Path, out_dir: Path, opt: str, clang: str) -> list[Path]:
         ir = out_dir / f"{src.stem}.asan.ll"
         obj = out_dir / f"{src.stem}.o"
         run([opt, "-passes=asan", "-S", str(src), "-o", str(ir)])
-        run([clang, "-c", "-O2", "-fPIC", str(ir), "-o", str(obj)])
+        compile_args = [clang, "-c", "-O2"]
+        if sys.platform != "win32":
+            compile_args.append("-fPIC")
+        compile_args += [str(ir), "-o", str(obj)]
+        run(compile_args)
         objs.append(obj)
     return objs
 
