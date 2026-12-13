@@ -137,6 +137,47 @@ fn parse_comptime_field_access(res *support.Res) int {
     return 0
 }
 
+// parse_comptime_line：`$line` 求值为当前表达式的源码行号。
+fn parse_comptime_line(res *support.Res, first int) int {
+    let after int = token.ctx().pos + 1
+    let line int = token.ctx().tokens[first].line
+    p_adv()
+    support.res_reset(res, types.TY_I32)
+    res.sym = -1
+    res.is_const = 1
+    res.ival = line.to_type(i64)
+    if (support.session_at(psession()).ast_capture == 0) { return 0 }
+    let id int = ast.ast_expr_add(ast.AST_EXPR_PRIMARY, token.TK_DOLLAR,
+        first, after, types.TY_I32, -1, -1, -1)
+    if (id < 0 || ast.ast_expr_set_semantics(id, res) != 0) { return -1 }
+    res.ast_id = id
+    return 0
+}
+
+// parse_comptime_file：`$file` 求值为当前源文件路径的只读字符串常量。
+fn parse_comptime_file(res *support.Res, first int) int {
+    let after int = token.ctx().pos + 1
+    p_adv()
+    let tid int = table.ty_ptr(types.TY_CHAR)
+    support.res_reset(res, tid)
+    res.sym = -1
+    if (support.session_at(psession()).compile == 0) { return 0 }
+    let path *char = support.src_ctx_at(psession()).path
+    if (path == 0) { path = "" }
+    let len int = support.cstr_len(path)
+    let lbl int = support.data_label_advance_at(psession())
+    let off int = support.tml_intern_str_at(psession(), path.to_type(*u8), 0, len)
+    if (off < 0 || table.data_str_add_pool(lbl, off, len) != 0) { return -1 }
+    res.is_const = 1
+    res.ival = lbl.to_type(i64)
+    if (support.session_at(psession()).ast_capture == 0) { return 0 }
+    let id int = ast.ast_expr_add(ast.AST_EXPR_PRIMARY, token.TOK_STRING,
+        first, after, tid, -1, -1, -1)
+    if (id < 0 || ast.ast_expr_set_semantics(id, res) != 0) { return -1 }
+    res.ast_id = id
+    return 0
+}
+
 // parse_comptime_call：解析 $fn(args) 或 $module.fn(args)，并执行 CT 正文。
 fn parse_comptime_call(res *support.Res) int {
     let call_token int = token.ctx().pos
@@ -144,6 +185,12 @@ fn parse_comptime_call(res *support.Res) int {
     let call_col int = token.ctx().tokens[call_token].col
     p_adv()
     if (p_cur() != token.TOK_IDENT) { return token.err_tok("$ 后需要编译期函数名") }
+    if (p_tok_text_is("line", 4) != 0 && p_peek(1) != token.TK_LPAREN) {
+        return parse_comptime_line(res, call_token)
+    }
+    if (p_tok_text_is("file", 4) != 0 && p_peek(1) != token.TK_LPAREN) {
+        return parse_comptime_file(res, call_token)
+    }
     let diag_kind int = parse_comptime_diag_kind()
     if (diag_kind != 0) {
         return parse_comptime_diag_call(res, diag_kind, call_line, call_col)

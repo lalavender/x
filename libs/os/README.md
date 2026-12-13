@@ -178,6 +178,7 @@ pub fn main(argc int, argv **char, envp **char) int {
 - `exit_now` 立即 exit_group，不做语言清理。
 - `panic` 写 `yh: panic: <msg>` 到 stderr 并以 101 退出；不执行 `defer`，
   不做栈展开。
+- `panic_at($file, $line, msg)` 在消息前追加 `file:line`。
 
 ## 平台范围
 
