@@ -179,7 +179,7 @@ def main() -> int:
     elif win:
         link += [*libs]
         sdk = os.environ.get("YH_WINDOWS_SDK")
-        chkstk = Path(sdk) / "yh_chkstk.obj" if sdk else None
+        chkstk = Path(sdk) / "lib" / "yh_chkstk.obj" if sdk else None
         if chkstk and chkstk.is_file():
             link.append(str(chkstk))
     else:
