@@ -138,6 +138,17 @@ def main() -> int:
         crt = {"libcmt.lib", "libcpmt.lib", "libvcruntime.lib", "oldnames.lib",
                "comsuppw.lib", "libucrt.lib"}
         libs = [lib for lib in libs if Path(lib).name not in crt]
+        # UBSan runtime 的 Windows 符号化依赖 dbghelp，C++ runtime 另在
+        # ubsan_standalone_cxx；clang++ 对纯 .obj 链接不一定自动补齐。
+        for parent in (Path(clang).parent.parent / "lib" / "clang",):
+            for lib in parent.rglob("clang_rt.ubsan_standalone_cxx-x86_64.lib"):
+                libs.append(str(lib)); break
+        kits = Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / "Windows Kits" / "10" / "Lib"
+        for name in ("dbghelp.lib", "psapi.lib", "ole32.lib", "oleaut32.lib",
+                     "uuid.lib", "advapi32.lib", "shell32.lib", "user32.lib"):
+            found = next(kits.glob(f"*/um/x64/{name}"), None)
+            if found:
+                libs.append(str(found))
     output.parent.mkdir(parents=True, exist_ok=True)
     link = [clangxx, "-fsanitize=undefined", "-fno-sanitize-recover=all",
             "-o", str(output), *map(str, sorted(obj_dir.glob("*.o"))),
