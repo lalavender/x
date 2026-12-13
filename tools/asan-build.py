@@ -188,6 +188,10 @@ def main() -> int:
                  *runtime_flags, "-Wl,--gc-sections"]
     run(link)
     print(f"asan compiler: {output}", file=sys.stderr)
+    if win:
+        helper = ROOT / "tools" / "windows-asan-runtime.py"
+        if helper.is_file():
+            run([sys.executable, str(helper), "--dest", str(output.parent)])
 
     if args.smoke:
         env = {**os.environ, "ASAN_OPTIONS": "detect_leaks=0:halt_on_error=1"}
