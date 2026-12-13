@@ -486,17 +486,17 @@ bounds: stage-yh
     @if "{{ root }}/tmp/checked/oob" >"{{ root }}/tmp/checked/oob.log" 2>&1; then \
         echo "checked 模式未拦截越界"; cat "{{ root }}/tmp/checked/oob.log"; exit 1; \
     fi
-    @grep -q "checked runtime failure" "{{ root }}/tmp/checked/oob.log" || { cat "{{ root }}/tmp/checked/oob.log"; exit 1; }
+    @grep -q "bounds-oob.yh:.*错误: 数组或切片下标越界" "{{ root }}/tmp/checked/oob.log" || { cat "{{ root }}/tmp/checked/oob.log"; exit 1; }
     YH_CACHE=off "{{ yh_run }}" --sanitize=bounds "{{ root }}/tests/security/null-oob.yh" -o "{{ root }}/tmp/checked/null"
     @if "{{ root }}/tmp/checked/null" >"{{ root }}/tmp/checked/null.log" 2>&1; then \
         echo "checked 模式未拦截空指针"; cat "{{ root }}/tmp/checked/null.log"; exit 1; \
     fi
-    @grep -q "checked runtime failure" "{{ root }}/tmp/checked/null.log" || { cat "{{ root }}/tmp/checked/null.log"; exit 1; }
+    @grep -q "null-oob.yh:.*错误: 空指针解引用" "{{ root }}/tmp/checked/null.log" || { cat "{{ root }}/tmp/checked/null.log"; exit 1; }
     YH_CACHE=off "{{ yh_run }}" --sanitize=bounds "{{ root }}/tests/security/slice-range-oob.yh" -o "{{ root }}/tmp/checked/range"
     @if "{{ root }}/tmp/checked/range" >"{{ root }}/tmp/checked/range.log" 2>&1; then \
         echo "checked 模式未拦截切片区间"; cat "{{ root }}/tmp/checked/range.log"; exit 1; \
     fi
-    @grep -q "checked runtime failure" "{{ root }}/tmp/checked/range.log" || { cat "{{ root }}/tmp/checked/range.log"; exit 1; }
+    @grep -q "slice-range-oob.yh:.*错误: 切片范围超出长度" "{{ root }}/tmp/checked/range.log" || { cat "{{ root }}/tmp/checked/range.log"; exit 1; }
     YH_CACHE=off "{{ yh_run }}" --sanitize=bounds "{{ root }}/tests/security/bounds-ok.yh" -o "{{ root }}/tmp/checked/ok"
     "{{ root }}/tmp/checked/ok"
     @if YH_CACHE=off "{{ yh_run }}" --sanitize=bounds "{{ root }}/tests/security/stack-escape-reject.yh" -o "{{ root }}/tmp/checked/reject" >"{{ root }}/tmp/checked/reject.log" 2>&1; then \

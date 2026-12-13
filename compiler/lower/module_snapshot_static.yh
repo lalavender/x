@@ -6,6 +6,7 @@ import support
 import table
 import ast
 import ir
+import proj
 
 // checked_lower_static_name：来源符号保留本模块逻辑名，导入副本与匿名 backing
 // 使用不可导出的本地名，避免两个模块的相同私有常量/数据标签冲突。
@@ -120,6 +121,73 @@ fn checked_lower_static_add_string(l *CheckedLower, row int) int {
     if (result < 0) { return -1 }
     l.string_map[row] = added + 1
     return added
+}
+
+// checked_lower_add_message：把 "path:line: 错误: <text>" 生成为私有只读全局。
+// 返回含结尾 NUL 的字节数，symbol_out 写出模块符号下标；失败返回 -1。
+fn checked_lower_add_message(l *CheckedLower, first int, text *char,
+    symbol_out *int) int {
+    symbol_out[0] = -1
+    let file_id int = l.function.file_id
+    if (file_id < 0 || file_id >= l.store.file_n) { return -1 }
+    let file proj.PFile = l.store.files[file_id]
+    let line int = 0
+    if (file.tokens != 0 && first >= 0 && first < file.token_n) {
+        line = file.tokens[first].line
+    }
+    let buf [1200]u8
+    let n int = 0
+    let i int = 0
+    for i < file.path_len && n < 1100 {
+        buf[n] = l.store.names[file.path_off + i]
+        n += 1
+        i += 1
+    }
+    n = support.append_byte(&buf[0], n, ':')
+    n = support.append_int(&buf[0], n, line)
+    n = support.append_str_limit(&buf[0], n, 1199, ": 错误: ")
+    n = support.append_str_limit(&buf[0], n, 1198, text)
+    n = support.append_byte(&buf[0], n, 10)
+    buf[n] = 0
+    let size int = n + 1
+    let data *u8 = check.checked_zero_rows(size, 1).to_type(*u8)
+    if (data == 0) { return -1 }
+    i = 0
+    for i < size {
+        data[i] = buf[i]
+        i += 1
+    }
+    let layout ir.IRModuleType
+    layout.kind = ir.IR_MODULE_TY_ARRAY
+    layout.elem = l.private_type_map[ir.IR_TY_U8]
+    layout.size = size
+    layout.align = 1
+    layout.count = size
+    let mapped int = ir.ir_module_add_type(l.output, "", &layout, 0, 0)
+    let name [64]u8
+    let nm int = support.append_str(name, 0, "__yh_diag_")
+    nm = support.append_int(name, nm, l.output.symbol_count)
+    name[nm] = 0
+    let symbol ir.IRModuleSymbol
+    symbol.kind = ir.IR_MODULE_SYMBOL_GLOBAL
+    symbol.type_id = mapped
+    symbol.linkage = ir.IR_MODULE_LINK_PRIVATE
+    symbol.defined = 1
+    symbol.mutable = 0
+    let source int = -1
+    let offset int = checked_lower_offset(l, file_id, first)
+    if (source < 0 && l.source_map[file_id] >= 0) { source = l.source_map[file_id] }
+    if (offset < 0) { offset = 0 }
+    symbol.source = source
+    symbol.offset = offset
+    let added int = mapped < 0 ? -1 : ir.ir_module_add_symbol(l.output,
+        (&name[0]).to_type(*char), &symbol, 0, 0)
+    let result int = added < 0 ? -1 : ir.ir_module_add_global(l.output,
+        added, data, size, 1, 0, 0)
+    memory.release(data.to_type(*void))
+    if (result < 0) { return -1 }
+    symbol_out[0] = added
+    return n
 }
 
 // checked_lower_static_label：将会话标签解析为本模块数据符号下标。

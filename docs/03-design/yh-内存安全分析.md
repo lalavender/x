@@ -103,7 +103,7 @@ Linux arm64 种子为 0.0.19，当前编译器由 `tools/seed-build.py` 加
 - A 路项目构建 ASan：项目模式同样输出栈越界报告。
 - A 路栈返回后使用：`detect_stack_use_after_return=1` 输出
   `AddressSanitizer: stack-use-after-return`。
-- checked 档：越界输出 `yh: checked runtime failure`。
+- checked 档：越界输出 `path:line: 错误: 数组或切片下标越界`，空指针与切片区间各有独立文案。
 - B 路 ASan：`tools/asan-build.py` 用 Linux `opt-21` 插桩并构建
   `tmp/yh-asan-linux5`，冒烟和 54 例 fuzz 通过。
 - UBSan 桥：`tools/ubsan-build.py` 在 Linux 重建 C/C++ 桥，冒烟和 54 例 fuzz 通过。
