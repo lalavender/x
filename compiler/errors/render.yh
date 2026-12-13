@@ -484,6 +484,83 @@ fn append_kind_at(root_in *SessionRoot, buf *u8, n int, limit int, is_warn int) 
     return append_str_limit(buf, n, limit, ": ")
 }
 
+// append_json_string：把 C 字符串写成 JSON 字符串字面量。
+// 只转义 JSON 必需字符；UTF-8 字节原样输出。
+fn append_json_string(buf *u8, cap int, n int, text *char) int {
+    n = append_byte_cap(buf, cap, n, '"')
+    if (text != 0) {
+        let i int = 0
+        for text[i] != 0 && n < cap - 8 {
+            let b u8 = text[i].to_type(u8)
+            if (b == '"') {
+                n = append_byte_cap(buf, cap, n, '\\')
+                n = append_byte_cap(buf, cap, n, '"')
+            } else if (b == '\\') {
+                n = append_byte_cap(buf, cap, n, '\\')
+                n = append_byte_cap(buf, cap, n, '\\')
+            } else if (b == 10) {
+                n = append_byte_cap(buf, cap, n, '\\')
+                n = append_byte_cap(buf, cap, n, 'n')
+            } else if (b == 13) {
+                n = append_byte_cap(buf, cap, n, '\\')
+                n = append_byte_cap(buf, cap, n, 'r')
+            } else if (b == 9) {
+                n = append_byte_cap(buf, cap, n, '\\')
+                n = append_byte_cap(buf, cap, n, 't')
+            } else if (b < 32) {
+                n = append_str_cap(buf, cap, n, "\\u00")
+                let hi int = (b >> 4) & 15
+                let lo int = b & 15
+                n = append_byte_cap(buf, cap, n,
+                    (hi < 10 ? 48 + hi : 87 + hi).to_type(u8))
+                n = append_byte_cap(buf, cap, n,
+                    (lo < 10 ? 48 + lo : 87 + lo).to_type(u8))
+            } else {
+                n = append_byte_cap(buf, cap, n, b)
+            }
+            i += 1
+        }
+    }
+    return append_byte_cap(buf, cap, n, '"')
+}
+
+// fmt_json_note_at：用当前路径槽渲染一条单行 JSON 诊断。
+fn fmt_json_note_at(root_in *SessionRoot, buf *u8, cap int, is_warn int,
+    line int, col int, width int, msg *char, note *char) int {
+    let path *char = ""
+    if (err_state_at(root_in).path_slot != 0 && *err_state_at(root_in).path_slot != 0) {
+        path = *err_state_at(root_in).path_slot
+    }
+    return fmt_json_path_at(root_in, path, buf, cap, is_warn, line, col, width, msg, note)
+}
+
+// fmt_json_path_at：显式路径版本，供路径级诊断与程序级失败共用。
+fn fmt_json_path_at(root_in *SessionRoot, path *char, buf *u8, cap int,
+    is_warn int, line int, col int, width int, msg *char, note *char) int {
+    let end_col int = col + width
+    if (width <= 0) { end_col = col }
+    let n int = 0
+    n = append_str_cap(buf, cap, n, "{\"type\":\"diagnostic\",\"severity\":\"")
+    n = append_str_cap(buf, cap, n, is_warn != 0 ? "warning" : "error")
+    n = append_str_cap(buf, cap, n, "\",\"file\":")
+    n = append_json_string(buf, cap, n, path)
+    n = append_str_cap(buf, cap, n, ",\"line\":")
+    n = append_int(buf, n, line + diag_at(root_in).line_bias)
+    n = append_str_cap(buf, cap, n, ",\"column\":")
+    n = append_int(buf, n, col)
+    n = append_str_cap(buf, cap, n, ",\"end_column\":")
+    n = append_int(buf, n, end_col)
+    n = append_str_cap(buf, cap, n, ",\"message\":")
+    n = append_json_string(buf, cap, n, msg)
+    if (note != 0 && note[0] != 0) {
+        n = append_str_cap(buf, cap, n, ",\"note\":")
+        n = append_json_string(buf, cap, n, note)
+    }
+    n = append_byte_cap(buf, cap, n, '}')
+    n = append_byte_cap(buf, cap, n, 10)
+    return n
+}
+
 // append_diag_note：追加「说明:」行（缩进 2 空格），note 为 0/空串时不写。
 fn append_diag_note(buf *u8, n int, limit int, note *char) int {
     if (note == 0 || note[0] == 0) { return n }

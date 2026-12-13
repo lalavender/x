@@ -187,3 +187,17 @@ ICE 由 `errors.ice` 给出（纯渲染在 `fmt_ice`，便于逐字节单测）�
 - 语义检查阶段（`check` 与函数体 lowering）：仍**首错即停**（返回 -1 链），未做错误
   恢复。因此同一模块体内有多处错误时只报第一处。
 
+
+## 12. JSON 诊断（2026-12-14）
+
+`--message-format json` 把每条 stderr 诊断改成一行 JSON，字段固定：
+
+```json
+{"type":"diagnostic","severity":"error","file":"src/main.yh","line":3,"column":17,"end_column":20,"message":"不能把指针赋给非指针（用 .to_type）","note":"期望 `int`，得到 `*char`"}
+```
+
+- `severity` 为 `error` 或 `warning`；`note` 只在非空时出现。
+- 程序级失败（`errors.fail`/`fail_path`）与 ICE 同样输出 JSON，此时 `file` 为空串，
+  `line`/`column`/`end_column` 为 0。
+- 每个 JSON 对象独占一行；构建/链接日志不属于诊断，仍按原格式写 stderr。
+  门禁见 `tests/tools/message-format-json/check.py`。

@@ -464,6 +464,7 @@ test: stage-yh
     {{ py }} "{{ root }}/tools/memory-seam.py"
     {{ py }} "{{ root }}/tests/tools/docs-links/check.py"
     {{ py }} "{{ root }}/tests/tools/version-check/check.py"
+    {{ py }} "{{ root }}/tests/tools/message-format-json/check.py" --compiler "{{ yh_run }}"
     {{ py }} "{{ root }}/tests/tools/agent-text-audit/check.py"
     {{ py }} "{{ root }}/tests/tools/doc-comment-check/check.py"
     {{ py }} "{{ root }}/tests/tools/yh-style-check/check.py"

@@ -39,6 +39,7 @@ pub struct DiagCtx {
     ct_values [32]int // 外层到内层的展开值
     plain int // 1 = 只输出单行头（不渲染源码片段）
     color int // 1 = 允许 ANSI 颜色（由驱动按 TTY/环境变量决定）
+    json int // 1 = 每条诊断输出一行 JSON
 }
 
 // ErrState：errors 模块的全部进程级状态，单例 g_err 持有。
@@ -179,6 +180,11 @@ fn source_path_matches_at(root_in *SessionRoot) int {
     return (path[i] == 0).to_type(int)
 }
 
+// set_json_at：开关逐行 JSON 诊断输出。
+pub fn set_json_at(root_in *SessionRoot, on int) void {
+    err_state_at(root_in).diag.json = on
+}
+
 // set_plain：开关源码片段渲染（1 = 只输出单行头）。
 // 由驱动入口按 YH_DIAG_PLAIN 环境变量设置一次，也可被 CT 来源映射
 // （path 与源码不同源）临时打开；0 恢复默认富格式。
@@ -200,6 +206,13 @@ pub fn set_version_at(root_in *SessionRoot, text *char) void {
 // fail：报告一条不带位置的编译器级错误（打开失败、内存不足等），返回 -1。
 // 写 stderr；不分配、不检查 msg 非空（调用方保证是静态/池内 NUL 串）。
 pub fn fail(msg *char) int {
+    if (diag_at(current_root()).json != 0) {
+        let jbuf [1024]u8
+        let jn int = fmt_json_path_at(current_root(), "", jbuf, 1024,
+            0, 0, 0, 0, msg, 0)
+        write_all(2, jbuf, jn)
+        return -1
+    }
     let buf [512]u8
     let n int = 0
     n = append_str_cap(buf, 512, n, "yh: ")
@@ -214,6 +227,17 @@ pub fn fail(msg *char) int {
 // 源码错误明确区分；版本未登记时写「未知」。推测解析期间静默。
 pub fn ice_at(root_in *SessionRoot, msg *char) int {
     if (diag_at(root_in).spec > 0) { return -1 }
+    if (diag_at(root_in).json != 0) {
+        let text [768]u8
+        let tn int = fmt_ice_at(root_in, text, 768, msg)
+        if (tn >= 768) { tn = 767 }
+        text[tn] = 0
+        let jbuf [1024]u8
+        let jn int = fmt_json_path_at(root_in, "", jbuf, 1024,
+            0, 0, 0, 0, (&text[0]).to_type(*char), 0)
+        write_all(2, jbuf, jn)
+        return -1
+    }
     let buf [768]u8
     let n int = fmt_ice_at(root_in, buf, 768, msg)
     write_all(2, buf, n)
@@ -251,6 +275,17 @@ pub fn note(msg *char) int {
 // fail_path：报告与源文件路径相关的错误（如无法打开），返回 -1。
 // 写 stderr；不分配、不检查 path 非空（调用方保证是 NUL 串）。
 pub fn fail_path(msg *char, path *char) int {
+    if (diag_at(current_root()).json != 0) {
+        let text [1024]u8
+        let tn int = 0
+        tn = append_str_cap(text, 1024, tn, msg)
+        tn = append_str_cap(text, 1024, tn, path)
+        let jbuf [1536]u8
+        let jn int = fmt_json_path_at(current_root(), "", jbuf, 1536,
+            0, 0, 0, 0, (&text[0]).to_type(*char), 0)
+        write_all(2, jbuf, jn)
+        return -1
+    }
     let buf [512]u8
     let n int = 0
     n = append_str_cap(buf, 512, n, "yh: ")
@@ -271,6 +306,13 @@ pub fn fail_path(msg *char, path *char) int {
 pub fn err_path_pos_at(root_in *SessionRoot, path *char, line int, col int, msg *char) int {
     if (diag_at(root_in).spec > 0) { return -1 }
     diag_at(root_in).errors += 1
+    if (diag_at(root_in).json != 0) {
+        let jbuf [1024]u8
+        let jn int = fmt_json_path_at(root_in, path, jbuf, 1024,
+            0, line, col, 0, msg, 0)
+        write_all(2, jbuf, jn)
+        return -1
+    }
     let buf [1024]u8
     let limit int = 1022
     let n int = 0
@@ -307,7 +349,12 @@ fn err_emit_at(root_in *SessionRoot, is_warn int, line int, col int, width int, 
     }
     if (is_warn == 0) { diag_at(root_in).errors += 1 }
     let buf [4096]u8
-    let n int = fmt_diag_note_at(root_in, buf, 4096, is_warn, line, col, width, msg, note)
+    let n int = 0
+    if (diag_at(root_in).json != 0) {
+        n = fmt_json_note_at(root_in, buf, 4096, is_warn, line, col, width, msg, note)
+    } else {
+        n = fmt_diag_note_at(root_in, buf, 4096, is_warn, line, col, width, msg, note)
+    }
     let status int = write_all(2, buf, n)
     if (is_warn != 0) { return status }
     return -1
