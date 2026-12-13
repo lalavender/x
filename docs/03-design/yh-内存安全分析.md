@@ -24,7 +24,7 @@
   `YH_MEMORY_DEBUG=1`。
 - M6：单个局部/参数对象 8 MiB 栈预算，`fail/229`。
 - 资源上限：源文件 64 MiB、token 16M、表达式 8M、语句 4M、边 16M、绑定 4M、函数 1M、单函数 IR 33M；项目清单、接口文件和链接输入 fuzz 已接入 `just safety`。
-- checked 档：`yh --sanitize=bounds` 在数组/切片下标前发射 `index < len` 检查，在指针解引用前检查非空，越界或空指针调用 `__yh_runtime_bounds_fail` 并退出；checked 模式同时拒绝返回局部栈地址或局部数组视图。`just bounds` 覆盖越界、空指针、合法访问和栈逃逸拒绝。
+- checked 档：`yh --sanitize=bounds` 在数组/切片下标前发射 `index < len` 检查，在切片表达式上检查 `lo <= hi <= len`，在指针解引用前检查非空，越界或空指针调用 `__yh_runtime_bounds_fail` 并退出；checked 模式同时拒绝返回局部栈地址或局部数组视图。`just bounds` 覆盖越界、空指针、切片区间、合法访问和栈逃逸拒绝。
 - 栈逃逸静态检查：普通构建也拒绝 `return &local` 和 `return local_array[lo..hi]`；`fail/233` 锁定诊断。经变量间接保存的栈地址仍由 ASan 的 `detect_stack_use_after_return=1` 覆盖。
 - B 路：`just asan` 从 `--emit-llvm` 输出经 `opt -passes=asan` 构建独立
   `tmp/yh-asan`，`just safety-asan` 再跑 250 例 fuzz，并启用
@@ -34,7 +34,8 @@
   `default<O0/O2>,asan`，链接切外部 clang 并带 `-fsanitize=address`；单文件与
   项目构建都已冒烟，`just safety-asan-user` 用栈越界和栈返回后使用程序验证报告。
   Linux arm64 已在 Kiri 容器中验证单文件、项目构建、栈越界和栈返回后使用。
-  Windows/x64 已在 GitHub Actions `windows-asan` 工作流中验证单文件栈越界。
+  Windows/x64 已在 GitHub Actions `windows-asan` 工作流中验证单文件栈越界、项目
+  栈越界和 B 路 ASan 编译器。
 - UBSan：`just ubsan` 用 `-fsanitize=undefined` 编译 C/C++ 桥并链 runtime；
   `just safety-ubsan` 跑 250 例 fuzz。`tools/ubsan-build.py` 也已支持 Linux
   clang 和复用已有对象目录。Linux arm64 容器冒烟和 54 例 fuzz 通过。
@@ -46,23 +47,28 @@
 `YH_MEMORY_DEBUG=1` 的真实编译。缓存 action 文件读取上限为 4 KiB。`just bounds` 现在是
 `just safety` 的前置门。
 
-仍未完成：经变量间接保存的栈地址还没有数据流级静态检查，当前依赖 ASan。
-整数溢出按语言语义回绕，不做 checked 陷阱。
+仍未完成：经变量间接保存的栈地址还没有数据流级静态检查，当前依赖 ASan；
+Windows UBSan 桥尚未实现；缓存记录逐字段预算表尚未单列；fuzz 仍主要在本地
+运行，CI 只跑 Windows ASan 探针。整数溢出按语言语义回绕，不做 checked 陷阱。
 缓存 action 文件 4 KiB、manifest 128 字节、通用对象读取 64 MiB 的上限已固定。
 UBSan 当前只覆盖 C/C++ 桥。
 ## 0.2 2026-12-12 Windows CI 验证
 
 Windows/x64 使用 GitHub Actions `windows-asan` 工作流（`windows-2022`，clang 20）。
-当前提交构出 `yh.exe` 后，`yh --sanitize=address tests/security/asan-stack-oob.yh`
-链接外部 clang，运行越界程序，`AddressSanitizer` 报告被门禁捕获。
+当前提交构出 `yh.exe` 后，验证：
+
+- 单文件 A 路 ASan 栈越界。
+- 项目构建 A 路 ASan 栈越界。
+- B 路 ASan 编译器构建、冒烟和 fuzz（`tools/asan-build.py --smoke`）。
 
 Windows 外部链接修正：sanitize 构建不复用内嵌零 CRT lld；跳过
-`__yh_zero_crt_start`，用 `-Wl,/force:multiple` 解决 yh 弱 `memcpy` 与 MSVC CRT
-的重名；测试前把 `clang_rt.asan*.dll` 复制到 exe 同目录。
+`__yh_zero_crt_start`；sanitize 构建不发射 `_fltused` 和 yh 的 CRT 同名运行时，
+改用 MSVC CRT；`-asan-use-odr-indicator=0` 避开 `_fltused` 的 LNK1227；测试前复制
+`clang_rt.asan*.dll`。链接已不再使用 `/FORCE:MULTIPLE`。
 
 工作流运行记录：
-`https://github.com/lalavender/x/actions/runs/48945970235`（job
-`windows-asan` 全绿）。
+`https://github.com/lalavender/x/actions/runs/49053442718`（Windows job 全绿，
+包含 A 单文件、A 项目和 B 路 ASan）。
 
 ## 0.1 2026-12-12 Linux 容器验证
 
