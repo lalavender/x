@@ -71,7 +71,8 @@ def build_llvm(compiler: str, project: Path) -> tuple[Path, Path]:
     candidates = [path for path in candidates if any(path.glob("*.ll"))]
     # 工作树可能同时含宿主与容器目标的 .build；只选当前宿主平台，避免
     # 把 Linux LLVM 文本交给 Mach-O clang。
-    host_marker = "darwin" if sys.platform == "darwin" else "linux"
+    host_marker = ("darwin" if sys.platform == "darwin"
+                   else "windows" if sys.platform == "win32" else "linux")
     candidates = [path for path in candidates
                   if host_marker in "/".join(path.parts)]
     if not candidates:
