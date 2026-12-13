@@ -1,5 +1,8 @@
 module check
 import ast
+import errors
+import libs.memory
+import proj
 import support
 import table
 import token
@@ -158,6 +161,67 @@ fn sem_expr_stmt_must_use(res *support.Res) int {
     if (ty_result_like(res.type_id) == 0) { return 0 }
     return token.err_at(ast.ast_expr_first_of(res.ast_id),
         "返回值被丢弃：必须处理错误，或写 let _ignored T = 表达式 显式丢弃")
+}
+
+// binding_name_ignored：下划线开头的绑定是显式丢弃标记，不参与未使用检查。
+fn binding_name_ignored(binding ast.AstBinding) int {
+    let f *proj.PFile = proj.file(binding.file_id)
+    if (f.source == 0 || binding.name_token < 0 || binding.name_token >= f.token_n) {
+        return 0
+    }
+    let tok token.Tok = f.tokens[binding.name_token]
+    if (tok.start < 0 || tok.start >= f.source_len || tok.len <= 0) { return 0 }
+    return (f.source[tok.start] == '_').to_type(int)
+}
+
+// sem_check_unused_results：函数结束后检查未读取的 Result/Error 局部绑定。
+// 读取事实来自表达式节点的 binding_row；参数与下划线绑定不检查。
+pub fn sem_check_unused_results(file_id int) int {
+    if (support.session_at(psession()).compile == 0
+        || support.session_at(psession()).pass != 2
+        || support.session_at(psession()).iface_load != 0) {
+        return 0
+    }
+    let view ast.AstView
+    ast.ast_view(&view)
+    let fi int = 0
+    for fi < view.function_count {
+        let ctx ast.AstFunctionContext = view.function_nodes[fi]
+        if (ctx.file_id != file_id || ctx.binding_after <= ctx.binding_first) {
+            fi += 1
+            continue
+        }
+        let count int = ctx.binding_after - ctx.binding_first
+        let used *u8 = support.alloc_zero(count.to_type(u64))
+        if (used == 0) { return errors.fail("内存分配失败") }
+        let e int = ctx.expr_first
+        for e < ctx.expr_after {
+            let row int = view.expr_nodes[e].binding_row
+            if (row >= ctx.binding_first && row < ctx.binding_after) {
+                used[row - ctx.binding_first] = 1
+            }
+            e += 1
+        }
+        let b int = ctx.binding_first
+        for b < ctx.binding_after {
+            let binding ast.AstBinding = view.bindings[b]
+            if (binding.is_param == 0 && used[b - ctx.binding_first] == 0
+                && ty_result_like(binding.sym_type_id) != 0
+                && binding_name_ignored(binding) == 0) {
+                let status int = file_span(binding.file_id, binding.name_token,
+                    binding.name_token + 1,
+                    "返回值被丢弃：必须处理错误，或用下划线绑定显式丢弃")
+                if (status != 0) {
+                    memory.release(used.to_type(*void))
+                    return -1
+                }
+            }
+            b += 1
+        }
+        memory.release(used.to_type(*void))
+        fi += 1
+    }
+    return 0
 }
 
 // sem_eval_stmt_diag：语句位置的编译期诊断收尾——**仅算子模式**：`ct_diag_*`
