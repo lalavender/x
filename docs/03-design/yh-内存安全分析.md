@@ -62,13 +62,10 @@
 `YH_MEMORY_DEBUG=1` 的真实编译。缓存 action 文件读取上限为 4 KiB。`just bounds` 现在是
 `just safety` 的前置门。
 
-仍未完成：经变量间接保存的栈地址还没有数据流级静态检查，当前依赖 ASan；
-Windows UBSan 桥尚未实现：runner 没有 LLVM C 头，`bridge.c` 不能插桩；步骤显式
-跳过。经结构体字段、堆对象或参数保存的栈地址仍没有数据流级静态检查。完整四端
-`ci` 的 Windows job 已绿，但 Darwin 闭包未跑完，整次 run 不是四端全绿。整数溢出
-按语言语义回绕，不做 checked 陷阱。
-缓存 action 文件 4 KiB、manifest 128 字节、通用对象读取 64 MiB 的上限已固定。
-UBSan 当前只覆盖 C/C++ 桥。
+仍未完成：经结构体字段、堆对象或参数保存的栈地址还没有数据流级静态检查，
+当前依赖 ASan。Windows UBSan 桥尚未实现，runner 没有 LLVM C 头，步骤显式跳过。
+完整四端 `ci` 的 Windows job 已绿，但 Darwin 闭包未跑完，整次 run 不是四端全绿。
+整数溢出按语言语义回绕，不做 checked 陷阱。UBSan 当前只覆盖 C/C++ 桥。
 ## 0.2 2026-12-12 Windows CI 验证
 
 Windows/x64 使用 GitHub Actions `windows-asan` 工作流（`windows-2022`，clang 20）。
