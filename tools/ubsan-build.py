@@ -157,6 +157,17 @@ def main() -> int:
         link += [*libs, "-Wl,-dead_strip", "-Wl,-adhoc_codesign"]
     elif sys.platform == "win32":
         link += [*libs]
+        # 固定 LLVM 的 Windows UBSan runtime 引用 __coe_win 的 COE 接口，
+        # 但该接口在 standalone 库里没有定义；提供最小桩。
+        stub_src = work / "ubsan_coe_stub.cpp"
+        stub_src.write_text(
+            "namespace __coe_win {\n"
+            "bool ContinueOnError() { return false; }\n"
+            "void RawWrite(const char *) {}\n"
+            "}\n", encoding="utf-8")
+        stub_obj = work / "ubsan_coe_stub.obj"
+        run([clangxx, "-c", str(stub_src), "-o", str(stub_obj)])
+        link.append(str(stub_obj))
         sdk = os.environ.get("YH_WINDOWS_SDK")
         chkstk = Path(sdk) / "lib" / "yh_chkstk.obj" if sdk else None
         if chkstk and chkstk.is_file():
