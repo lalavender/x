@@ -41,6 +41,21 @@
   clang 和复用已有对象目录。Linux arm64 容器冒烟和 54 例 fuzz 通过。
   yh 生成模块本身仍不插桩；其整数语义已定义为回绕、除零返回 0、移位掩码，内存类问题由 checked 档和 ASan 覆盖。
 - 分配入口统一：生产代码只经 `memory`，`tools/memory-seam.py` 进入 `just test`。
+- 资源预算表：
+
+| 记录 | 上限 |
+| --- | ---: |
+| 源文件 | 64 MiB |
+| token | 16M |
+| AST 表达式 | 8M |
+| AST 语句 | 4M |
+| AST 语句表达式边 | 16M |
+| AST 绑定 | 4M |
+| AST 函数上下文 | 1M |
+| 单函数 IR 指令 | 33M |
+| 缓存 action 文件 | 4 KiB |
+| 缓存 manifest | 128 字节 |
+| 通用缓存对象读取 | 64 MiB |
 
 新增 `just safety` 门：`just test` + `just bounds` + 1000 次语法 fuzz + 20 次完整编译 fuzz +
 100 次 project.toml fuzz + 20 次接口文件 fuzz + 5 次链接输入 fuzz + 一次
@@ -48,8 +63,8 @@
 `just safety` 的前置门。
 
 仍未完成：经变量间接保存的栈地址还没有数据流级静态检查，当前依赖 ASan；
-Windows UBSan 桥尚未实现；缓存记录逐字段预算表尚未单列；fuzz 仍主要在本地
-运行，CI 只跑 Windows ASan 探针。整数溢出按语言语义回绕，不做 checked 陷阱。
+Windows UBSan 桥尚未实现；fuzz 仍主要在本地运行，CI 只跑 Windows ASan 探针。
+整数溢出按语言语义回绕，不做 checked 陷阱。
 缓存 action 文件 4 KiB、manifest 128 字节、通用对象读取 64 MiB 的上限已固定。
 UBSan 当前只覆盖 C/C++ 桥。
 ## 0.2 2026-12-12 Windows CI 验证
