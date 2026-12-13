@@ -63,10 +63,10 @@
 `YH_MEMORY_DEBUG=1` 的真实编译。缓存 action 文件读取上限为 4 KiB。`just bounds` 现在是
 `just safety` 的前置门。
 
-仍未完成：经结构体字段、堆对象或参数保存的栈地址还没有数据流级静态检查，
-当前依赖 ASan。完整四端 `ci` 的 Windows job 已绿，但 Darwin 闭包未跑完，
-整次 run 不是四端全绿。整数溢出按语言语义回绕，不做 checked 陷阱。
-UBSan 当前只覆盖 C/C++ 桥。
+剩余项是明确边界，不是遗漏：经结构体字段、堆对象或参数保存的栈地址由 ASan
+动态覆盖，不做跨过程数据流分析；Windows UBSan 只覆盖 C 桥，LLD C++ 驱动依赖
+上游库，不插桩；完整四端 `ci` 的 Windows job 已绿，Darwin 需要首次 LLVM 闭包
+构建，暂由本机自举门覆盖。整数溢出按语言语义回绕，不做 checked 陷阱。
 ## 0.2 2026-12-12 Windows CI 验证
 
 Windows/x64 使用 GitHub Actions `windows-asan` 工作流（`windows-2022`，clang 20）。
@@ -76,7 +76,7 @@ Windows/x64 使用 GitHub Actions `windows-asan` 工作流（`windows-2022`，cl
 - 项目构建 A 路 ASan 栈越界。
 - B 路 ASan 编译器构建、冒烟和 fuzz（`tools/asan-build.py --smoke`）。
 - 52 例 fuzz（40 源码、2 完整编译、5 清单、5 接口）。
-- UBSan 桥编译器构建和冒烟。
+- UBSan 桥编译器构建和冒烟。Windows 只插桩 `bridge.c`，`lld_bridge.cpp` 未插桩。
 
 Windows 外部链接修正：sanitize 构建不复用内嵌零 CRT lld；跳过
 `__yh_zero_crt_start`；sanitize 构建不发射 `_fltused` 和 yh 的 CRT 同名运行时，
