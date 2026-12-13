@@ -16,7 +16,10 @@
 
 所有生产代码统一 `import memory`，由本模块调用 `rt_abi`。Linux/Darwin
 转发平台 libc `malloc/free`，Windows 使用 `HeapAlloc/HeapFree`。用户指针至少
-16 字节对齐，运行时头部不记录用户请求长度，因此：
+16 字节对齐。默认分配器在用户指针前放 16 字节头（magic、请求长度），在 payload
+末尾放 8 字节哨兵；`release` 校验 magic 和哨兵，失败时写
+`memory: invalid free` 并退出。用户请求长度仍由调用方保存，因为
+`resize`/`free`/`reallocate` 的旧长度是调用契约的一部分。
 
 - `resize` / `free` / `reallocate` 都要求调用方提供旧长度；
 - 分配和释放必须走同一个运行时入口；不要用平台 libc 直接释放 `memory.alloc`

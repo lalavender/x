@@ -24,7 +24,7 @@
   `YH_MEMORY_DEBUG=1`。
 - M6：单个局部/参数对象 8 MiB 栈预算，`fail/229`。
 - 资源上限：源文件 64 MiB、token 16M、表达式 8M、语句 4M、边 16M、绑定 4M、函数 1M、单函数 IR 33M；项目清单、接口文件和链接输入 fuzz 已接入 `just safety`。
-- checked 档：`yh --sanitize=bounds` 在数组/切片下标前发射 `index < len` 检查，在切片表达式上检查 `lo <= hi <= len`，在指针解引用前检查非空，越界或空指针调用 `__yh_runtime_bounds_fail` 并退出；checked 模式同时拒绝返回局部栈地址或局部数组视图。`just bounds` 覆盖越界、空指针、切片区间、合法访问和栈逃逸拒绝。
+- checked 档：默认构建在数组/切片下标前发射 `index < len` 检查，在切片表达式上检查 `lo <= hi <= len`，在指针解引用前检查非空，越界或空指针调用 `__yh_runtime_bounds_fail` 并退出；ASan 构建由 sanitizer 接管，不重复插 checked。checked 模式同时拒绝返回局部栈地址或局部数组视图。`just bounds` 覆盖越界、空指针、切片区间、合法访问和栈逃逸拒绝。
 - 栈逃逸静态检查：普通构建拒绝 `return &local`、`return local_array[lo..hi]` 和把局部地址直接写入全局；`fail/233`、`fail/234` 锁定诊断。经结构体字段、堆对象或参数间接保存的栈地址仍由 ASan 的 `detect_stack_use_after_return=1` 覆盖。
 - B 路：`just asan` 从 `--emit-llvm` 输出经 `opt -passes=asan` 构建独立
   `tmp/yh-asan`，`just safety-asan` 再跑 250 例 fuzz，并启用
@@ -41,7 +41,8 @@
   Windows 和复用已有对象目录；Windows 用 `tools/llvm-c-headers.py` 生成
   LLVM C 头，仅插桩 `bridge.c`。Linux arm64 容器冒烟和 54 例 fuzz 通过。
   yh 生成模块本身仍不插桩；其整数语义已定义为回绕、除零返回 0、移位掩码，内存类问题由 checked 档和 ASan 覆盖。
-- 分配入口统一：生产代码只经 `memory`，`tools/memory-seam.py` 进入 `just test`。
+- 分配入口统一：生产代码只经 `memory`，`tools/memory-seam.py` 进入 `just test`。默认分配器现在带 16 字节头 magic 和尾部哨兵；`release` 校验失败写
+  `memory: invalid free` 后退出。`just allocator` 覆盖 double free 和越界写。
 - 资源预算表：
 
 | 记录 | 上限 |

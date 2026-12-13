@@ -182,16 +182,8 @@ fn llvm_runtime_write_syscall(out *LLVMOutput, arm64 int) void {
 // llvm_runtime_write_bounds_fail：checked 模式越界诊断；写固定消息后 exit(1)。
 // Windows 零 CRT 走 /alternatename 的 exit；不引入 write 依赖。
 fn llvm_runtime_write_bounds_fail(unit *ir.IRModule, out *LLVMOutput, win64 int) void {
-    if (llvm_runtime_named(unit, "exit") == 0) {
-        llvm_text(out, "declare void @exit(i32)\n")
-    }
     if (win64 == 0) {
         llvm_text(out, "@.yh_bounds_msg = private unnamed_addr constant [29 x i8] c\"yh: checked runtime failure\\0A\\00\", align 1\n")
-        // Darwin printf 运行时会声明 @write；重复 declare 会被 LLVM 判为重定义。
-        let printf_declares_write int = (support.cstr_eq(unit.target.abi, "darwin-aapcs64") != 0 && llvm_runtime_named(unit, "printf") != 0) ? 1 : 0
-        if (llvm_runtime_named(unit, "write") == 0 && printf_declares_write == 0) {
-            llvm_text(out, "declare i64 @write(i32, ptr, i64)\n")
-        }
     }
     llvm_runtime_weak_signature(out, "__yh_runtime_bounds_fail", 0, win64,
         "void @__yh_runtime_bounds_fail(i64 %index, i64 %len) noinline nounwind optnone nobuiltin")
@@ -384,21 +376,6 @@ fn llvm_runtime_write_printf(out *LLVMOutput, hidden int, arm64 int, win64 int) 
 // 父进程据此同时得到失败位置与「未被断言捕获的退出」的区别。
 fn llvm_runtime_write_test_assert(unit *ir.IRModule, out *LLVMOutput,
     win64 int) void {
-    // 模块里可能已引用 write/exit（用户测试体调用它们）。Darwin 的 printf 运行时
-    // 支持本身会声明 @write；Windows 运行时由 support 发射 write 定义；Linux 版
-    // printf 走 syscall、不声明它，因此仅在「三边都没有」时补声明，避免
-    // declare + define 同名冲突。
-    let darwin_write int = 0
-    if (support.cstr_eq(unit.target.abi, "darwin-aapcs64") != 0
-        && llvm_runtime_named(unit, "printf") != 0) {
-        darwin_write = 1
-    }
-    if (llvm_runtime_named(unit, "write") == 0 && darwin_write == 0 && win64 == 0) {
-        llvm_text(out, "declare i64 @write(i32, ptr, i64)\n")
-    }
-    if (llvm_runtime_named(unit, "exit") == 0) {
-        llvm_text(out, "declare void @exit(i32)\n")
-    }
     // 记录布局（72 字节）：0..3 magic，4..7 line，8..11 col，12..71 消息
     // （NUL 填充，最长 60 字节）。条件为假时写记录并 exit(1)。
     llvm_runtime_weak_signature(out, "__yh_test_assert", 0, win64,

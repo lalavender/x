@@ -474,7 +474,7 @@ test: stage-yh
     YH_CACHE=off {{ py }} "{{ root }}/tests/tools/front-full/check.py" --compiler "{{ yh_run }}"
 
 # safety：编译器内存安全门。test 已含 memory-seam；bounds + fuzz + debug allocator 真实编译。
-safety: test bounds
+safety: test bounds allocator
     YH_CACHE=off {{ py }} "{{ root }}/tests/tools/fuzz/check.py" --compiler-path "{{ yh_run }}" --cases 1000 --full 20 --project-cases 100 --iface-cases 20 --link-cases 5
     YH_MEMORY_DEBUG=1 "{{ yh_run }}" --version >/dev/null
     YH_CACHE=off YH_MEMORY_DEBUG=1 "{{ yh_run }}" "{{ root }}/tests/yh-run/run/defer-lifo.yh" -o "{{ root }}/tmp/safety-defer" >/dev/null
@@ -504,6 +504,20 @@ bounds: stage-yh
     fi
     @grep -q "拒绝返回局部栈地址" "{{ root }}/tmp/checked/reject.log" || { cat "{{ root }}/tmp/checked/reject.log"; exit 1; }
     @echo "checked 边界门通过"
+
+# allocator：默认分配器校验 double free 与尾部越界写。
+allocator: stage-yh
+    @cd "{{ root }}/tests/security/allocator-double-free" && rm -rf .build && YH_CACHE=off YH_STDLIB="{{ root }}/libs" "{{ yh_run }}" build >/dev/null
+    @if "{{ root }}/tests/security/allocator-double-free/.build/allocator_double_free" >"{{ root }}/tmp/allocator-double-free.log" 2>&1; then \
+        echo "默认分配器未拒绝 double free"; cat "{{ root }}/tmp/allocator-double-free.log"; exit 1; \
+    fi
+    @grep -q "invalid free" "{{ root }}/tmp/allocator-double-free.log" || { cat "{{ root }}/tmp/allocator-double-free.log"; exit 1; }
+    @cd "{{ root }}/tests/security/allocator-canary" && rm -rf .build && YH_CACHE=off YH_STDLIB="{{ root }}/libs" "{{ yh_run }}" build >/dev/null
+    @if "{{ root }}/tests/security/allocator-canary/.build/allocator_canary" >"{{ root }}/tmp/allocator-canary.log" 2>&1; then \
+        echo "默认分配器未发现越界写"; cat "{{ root }}/tmp/allocator-canary.log"; exit 1; \
+    fi
+    @grep -q "invalid free" "{{ root }}/tmp/allocator-canary.log" || { cat "{{ root }}/tmp/allocator-canary.log"; exit 1; }
+    @echo "默认分配器校验门通过"
 
 # asan：B 路。用 --emit-llvm 输出，经 opt 的 asan pass 插桩，再用系统 clang 链接独立 ASan 编译器。
 asan: stage-yh
