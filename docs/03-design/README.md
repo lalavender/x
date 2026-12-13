@@ -35,6 +35,7 @@
 - [project.toml 清单设计](yh-project.toml-清单设计.md)
 - [CLI 与 argparse 差异](yh-cli与argparse差异.md)
 - [性能回归判定与噪声校准](yh-性能回归判定与噪声校准.md)
+- [checked 默认档性能与体积基准](yh-checked性能基准.md)
 
 ## 标准库
 
