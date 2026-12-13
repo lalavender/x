@@ -41,8 +41,9 @@
   Windows 和复用已有对象目录；Windows 用 `tools/llvm-c-headers.py` 生成
   LLVM C 头，仅插桩 `bridge.c`。Linux arm64 容器冒烟和 54 例 fuzz 通过。
   yh 生成模块本身仍不插桩；其整数语义已定义为回绕、除零返回 0、移位掩码，内存类问题由 checked 档和 ASan 覆盖。
-- 分配入口统一：生产代码只经 `memory`，`tools/memory-seam.py` 进入 `just test`。默认分配器现在带 16 字节头 magic 和尾部哨兵；`release` 校验失败写
-  `memory: invalid free` 后退出。`just allocator` 覆盖 double free 和越界写。
+- 分配入口统一：生产代码只经 `memory`，`tools/memory-seam.py` 进入 `just test`。默认分配器带 16 字节头 magic 和尾部哨兵；`release` 校验失败写
+  `memory: invalid free` 后退出。`just allocator` 覆盖 double free 和越界写，并作为
+  `just safety` 的前置门。
 - 资源预算表：
 
 | 记录 | 上限 |
@@ -59,7 +60,7 @@
 | 缓存 manifest | 128 字节 |
 | 通用缓存对象读取 | 64 MiB |
 
-新增 `just safety` 门：`just test` + `just bounds` + 1000 次语法 fuzz + 20 次完整编译 fuzz +
+新增 `just safety` 门：`just test` + `just bounds` + `just allocator` + 1000 次语法 fuzz + 20 次完整编译 fuzz +
 100 次 project.toml fuzz + 20 次接口文件 fuzz + 5 次链接输入 fuzz + 一次
 `YH_MEMORY_DEBUG=1` 的真实编译。缓存 action 文件读取上限为 4 KiB。`just bounds` 现在是
 `just safety` 的前置门。
@@ -68,6 +69,7 @@
 动态覆盖，不做跨过程数据流分析；Windows UBSan 只覆盖 C 桥，LLD C++ 驱动依赖
 上游库，不插桩；完整四端 `ci` 的 Windows job 已绿，Darwin 需要首次 LLVM 闭包
 构建，暂由本机自举门覆盖。整数溢出按语言语义回绕，不做 checked 陷阱。
+默认 checked 和默认分配器校验已经开启；安全检查不再是必须显式打开的开关。
 ## 0.2 2026-12-12 Windows CI 验证
 
 Windows/x64 使用 GitHub Actions `windows-asan` 工作流（`windows-2022`，clang 20）。
@@ -85,9 +87,9 @@ Windows 外部链接修正：sanitize 构建不复用内嵌零 CRT lld；跳过
 `clang_rt.asan*.dll`。链接已不再使用 `/FORCE:MULTIPLE`。
 
 工作流运行记录：
-`https://github.com/lalavender/x/actions/runs/49077747371`（Windows job 全绿，
-包含 A 单文件、A 项目、B 路 ASan、UBSan 桥和 52 例 fuzz）。完整 `ci` 的
-windows-x64 job 也通过；Darwin 闭包仍在构建时手动取消了整次 run。
+`https://github.com/lalavender/x/actions/runs/49149969540`（Windows job 全绿，
+包含默认 checked、A 单文件、A 项目、B 路 ASan、UBSan 桥和 52 例 fuzz）。
+完整 `ci` 的 windows-x64 job 也通过；Darwin 闭包仍在构建时手动取消了整次 run。
 
 ## 0.1 2026-12-12 Linux 容器验证
 
