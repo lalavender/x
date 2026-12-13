@@ -64,7 +64,8 @@
 
 仍未完成：经变量间接保存的栈地址还没有数据流级静态检查，当前依赖 ASan；
 Windows UBSan 桥尚未实现：runner 没有 LLVM C 头，`bridge.c` 不能插桩；步骤显式
-跳过。经结构体字段、堆对象或参数保存的栈地址仍没有数据流级静态检查。整数溢出
+跳过。经结构体字段、堆对象或参数保存的栈地址仍没有数据流级静态检查。完整四端
+`ci` 的 Windows job 已绿，但 Darwin 闭包未跑完，整次 run 不是四端全绿。整数溢出
 按语言语义回绕，不做 checked 陷阱。
 缓存 action 文件 4 KiB、manifest 128 字节、通用对象读取 64 MiB 的上限已固定。
 UBSan 当前只覆盖 C/C++ 桥。
@@ -85,7 +86,9 @@ Windows 外部链接修正：sanitize 构建不复用内嵌零 CRT lld；跳过
 
 工作流运行记录：
 `https://github.com/lalavender/x/actions/runs/49064247341`（Windows job 全绿，
-包含 A 单文件、A 项目、B 路 ASan 和 fuzz）。
+包含 A 单文件、A 项目、B 路 ASan 和 fuzz）。完整 `ci` 的 windows-x64 job
+也通过：`https://github.com/lalavender/x/actions/runs/49065259113`；Darwin 闭包
+仍在构建时手动取消了整次 run。
 
 ## 0.1 2026-12-12 Linux 容器验证
 
