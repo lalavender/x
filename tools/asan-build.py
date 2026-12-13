@@ -114,7 +114,13 @@ def instrument(ll_dir: Path, out_dir: Path, opt: str, clang: str) -> list[Path]:
     for src in srcs:
         ir = out_dir / f"{src.stem}.asan.ll"
         obj = out_dir / f"{src.stem}.o"
-        run([opt, "-passes=asan", "-S", str(src), "-o", str(ir)])
+        opt_args = [opt, "-passes=asan", "-S"]
+        if sys.platform == "win32":
+            # COFF 的 _fltused 在每个模块都是 weak；ASan ODR 指示符会生成
+            # 不同的 __odr_asan_gen__fltused default，链接器报 LNK1227。
+            opt_args.append("-asan-use-odr-indicator=0")
+        opt_args += [str(src), "-o", str(ir)]
+        run(opt_args)
         compile_args = [clang, "-c", "-O2"]
         if sys.platform != "win32":
             compile_args.append("-fPIC")
