@@ -178,6 +178,10 @@ def main() -> int:
         link += [*libs, "-Wl,-dead_strip", "-Wl,-adhoc_codesign"]
     elif win:
         link += [*libs]
+        sdk = os.environ.get("YH_WINDOWS_SDK")
+        chkstk = Path(sdk) / "yh_chkstk.obj" if sdk else None
+        if chkstk and chkstk.is_file():
+            link.append(str(chkstk))
     else:
         # LLVM 静态组件互相引用；必须整组解析，顺序来自清单但组内可回环。
         link += ["-Wl,--start-group", *libs, "-Wl,--end-group",
