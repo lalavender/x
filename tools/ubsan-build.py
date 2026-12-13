@@ -43,7 +43,8 @@ def run(cmd: list[str], cwd: Path | None = None, env: dict | None = None) -> Non
 def build_compiler(compiler: str, project: Path) -> tuple[Path, Path]:
     run([compiler, "build", "--emit-llvm"], cwd=project)
     dirs = sorted((project / ".build" / "targets").glob("*/llvm/*"))
-    host_marker = "darwin" if sys.platform == "darwin" else "linux"
+    host_marker = ("darwin" if sys.platform == "darwin"
+                   else "windows" if sys.platform == "win32" else "linux")
     dirs = [path for path in dirs if host_marker in "/".join(path.parts)]
     for base in dirs:
         obj_dir = base / "obj"
@@ -64,6 +65,16 @@ def manifest_libs(manifest: Path) -> list[str]:
 
 def compile_bridge(work: Path, clang: str, clangxx: str) -> Path:
     cache = cache_root()
+    if sys.platform == "win32":
+        include = Path(os.environ.get("YH_LLVM_INCLUDE", r"C:\Program Files\LLVM\include"))
+        bridge_o = work / "bridge_ubsan.obj"
+        run([clang, "-std=c11", "-O1", "-g", "-fsanitize=undefined",
+             "-fno-sanitize-recover=all", "-I" + str(include),
+             "-I" + str(ROOT / "compiler/llvm"),
+             "-c", str(ROOT / "compiler/llvm/bridge.c"), "-o", str(bridge_o)])
+        # lld_bridge.cpp 仍用闭包里的未插桩对象：Windows LLVM 安装不一定带 lld 头，
+        # 且桥 C 文件已覆盖编译器与 C ABI 的主要 UB 面。
+        return bridge_o
     if sys.platform == "darwin":
         config_dir = cache / "llvm-host-darwin-aarch64"
         record = config_dir / "host.json"
@@ -123,12 +134,22 @@ def main() -> int:
     bridge = compile_bridge(work, clang, clangxx)
     libs = [lib for lib in manifest_libs(manifest)
             if Path(lib).name not in ("libyh-llvm-bridge.a", "libyh_llvm.a")]
+    if sys.platform == "win32":
+        crt = {"libcmt.lib", "libcpmt.lib", "libvcruntime.lib", "oldnames.lib",
+               "comsuppw.lib", "libucrt.lib"}
+        libs = [lib for lib in libs if Path(lib).name not in crt]
     output.parent.mkdir(parents=True, exist_ok=True)
     link = [clangxx, "-fsanitize=undefined", "-fno-sanitize-recover=all",
             "-o", str(output), *map(str, sorted(obj_dir.glob("*.o"))),
             str(bridge)]
     if sys.platform == "darwin":
         link += [*libs, "-Wl,-dead_strip", "-Wl,-adhoc_codesign"]
+    elif sys.platform == "win32":
+        link += [*libs]
+        sdk = os.environ.get("YH_WINDOWS_SDK")
+        chkstk = Path(sdk) / "lib" / "yh_chkstk.obj" if sdk else None
+        if chkstk and chkstk.is_file():
+            link.append(str(chkstk))
     else:
         runtime_flags = []
         runtime_file = os.environ.get("YH_LINK_RUNTIME_FLAGS")
@@ -138,6 +159,11 @@ def main() -> int:
                  *runtime_flags, "-Wl,--gc-sections"]
     run(link)
     print(f"ubsan compiler: {output}", file=sys.stderr)
+    if sys.platform == "win32":
+        import shutil as _shutil
+        for directory in (Path(clang).parent, Path(clang).parent.parent / "lib" / "clang"):
+            for dll in directory.rglob("clang_rt.ubsan*.dll"):
+                _shutil.copy2(dll, output.parent / dll.name)
     if args.smoke:
         env = {**os.environ, "UBSAN_OPTIONS": "halt_on_error=1:print_stacktrace=1"}
         run([str(output), "--version"], env=env)
