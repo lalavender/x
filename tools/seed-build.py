@@ -163,8 +163,20 @@ def main() -> int:
     if args.emit_llvm:
         command.append("--emit-llvm")
     command += ["-o", str(output)]
-    result = subprocess.run(command, cwd=project, check=False, env=environment)
-    return result.returncode
+    # 旧种子 0.0.19 不认识 @[must_use]；只在该次种子冷编期间移除库注解，
+    # 构建结束恢复源码。新种子支持该属性后这段是惰性的。
+    compat = ROOT / "libs" / "sys" / "api.yh"
+    original = compat.read_text(encoding="utf-8") if compat.is_file() else None
+    if original is not None and "@[must_use]" in original:
+        stripped = "\n".join(line for line in original.splitlines()
+                             if line.strip() != "@[must_use]") + "\n"
+        compat.write_text(stripped, encoding="utf-8")
+    try:
+        result = subprocess.run(command, cwd=project, check=False, env=environment)
+        return result.returncode
+    finally:
+        if original is not None:
+            compat.write_text(original, encoding="utf-8")
 
 
 if __name__ == "__main__":
