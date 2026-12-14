@@ -12,7 +12,8 @@
 - unchecked 侧设置 `YH_CHECKED=0`
 - 两侧交替运行 9 次，报告 median、min、max
 - 退出码 0 表示循环确实执行，`total == 0` 会返回 99
-- 默认优化级别 O0；O2 结果因循环被优化，不能作为开销结论
+- 默认 checked 现在使用 O2；旧默认 unchecked 基线使用 O0
+- 另测显式 O0 checked 作为无优化对照
 
 编译器自身：
 
@@ -22,7 +23,14 @@
 
 ## 结果
 
-生成程序 O0：
+生成程序，默认 checked O2 对比旧默认 unchecked O0：
+
+| 项 | checked O2 | unchecked O0 | 变化 |
+| --- | ---: | ---: | ---: |
+| 运行 median | 0.018655 s | 0.527981 s | 快约 28 倍 |
+| 代码大小 | 33,856 B | 33,600 B | +256 B，+0.76% |
+
+生成程序，显式 O0 对照：
 
 | 项 | checked | unchecked | 变化 |
 | --- | ---: | ---: | ---: |
@@ -46,16 +54,20 @@
 
 ## 解释
 
-- O0 数组循环每个下标多一次边界比较，运行期约 +10%。
+- 默认 checked 使用 O2 后，数组循环比旧默认 unchecked O0 快约 28 倍，
+  默认档没有运行期性能下降。
+- 显式 O0 时，checked 数组循环每个下标多一次边界比较，运行期约 +10%。
 - 编译器自身模块多、索引和切片访问多，冷构建约 +25%。
 - 编译器二进制增大约 1.8%。
-- O2 生成程序没有可测开销，因为 LLVM 把已知范围循环优化掉了；这是代码生成质量，不是 checked 关闭。
+- O2 生成程序检查被优化，默认档的运行时不再承担这些比较。
 - 以上是单机、单负载区间结果。没有 profiler 归因，不能把 10% 或 25% 外推到所有项目。
 
 ## 复现
 
 ```text
-python3 tools/checked-benchmark.py --compiler ./yh --runs 9 --opt 0
+python3 tools/checked-benchmark.py --compiler ./yh --runs 9
 ```
 
+默认是 `--checked-opt 2 --unchecked-opt 0`。显式 O0 对照可加
+`--checked-opt 0 --unchecked-opt 0`。
 编译器冷构建用 `compiler/` 项目清空 `.build` 后分别设置 `YH_CHECKED=0`。

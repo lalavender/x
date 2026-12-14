@@ -60,33 +60,34 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--compiler", default=str(ROOT / "yh"))
     parser.add_argument("--runs", type=int, default=7)
-    parser.add_argument("--opt", choices=("0", "2"), default="0")
+    parser.add_argument("--checked-opt", choices=("0", "2"), default="2")
+    parser.add_argument("--unchecked-opt", choices=("0", "2"), default="0")
     args = parser.parse_args()
     compiler = str(Path(args.compiler).resolve())
     work = Path(tempfile.mkdtemp(prefix="yh-checked-bench-"))
     source = work / "bench.yh"
     source.write_bytes(SOURCE)
     base_env = {**os.environ, "YH_CACHE": "off"}
-    modes = [("checked", {**base_env}),
-             ("unchecked", {**base_env, "YH_CHECKED": "0"})]
+    modes = [("checked", {**base_env}, args.checked_opt),
+             ("unchecked", {**base_env, "YH_CHECKED": "0"}, args.unchecked_opt)]
     binaries = {}
     compile_times = {}
-    for name, env in modes:
+    for name, env, opt in modes:
         output = work / f"bench-{name}"
         start = time.perf_counter()
-        result = run([compiler, "-O" + args.opt, str(source), "-o", str(output)], env)
+        result = run([compiler, "-O" + opt, str(source), "-o", str(output)], env)
         compile_times[name] = time.perf_counter() - start
         if result.returncode != 0:
             raise SystemExit(f"编译失败: {name}")
         binaries[name] = output
-    print(f"opt=O{args.opt} runs={args.runs}")
+    print(f"checked=O{args.checked_opt} unchecked=O{args.unchecked_opt} runs={args.runs}")
     for name in binaries:
         print(f"{name}: compile={compile_times[name]:.3f}s size={binaries[name].stat().st_size} bytes")
     results = {}
     codes = {}
     for index in range(args.runs):
         order = modes if index % 2 == 0 else list(reversed(modes))
-        for name, env in order:
+        for name, env, opt in order:
             times, code = measure_runs(binaries[name], 1, env)
             results.setdefault(name, []).extend(times)
             codes.setdefault(name, set()).add(code)
