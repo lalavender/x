@@ -40,6 +40,7 @@ source = "src"
 DEP_MAIN = """module main
 
 import fmt
+import os
 import string
 
 // view_of 把已知有效的 NUL 结尾文本转成视图。
@@ -50,7 +51,7 @@ fn view_of(text *char) string.View {
 
 // main 打印一行后返回 0。
 fn main() int {
-    fmt.print([fmt.of_cstr("n="), fmt.of_int(42),
+    let _ignored os.IoResult = fmt.print([fmt.of_cstr("n="), fmt.of_int(42),
         fmt.of_cstr(" s="), fmt.of_str(view_of("hi")), fmt.of_cstr("\\n")])
     return 0
 }
