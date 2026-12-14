@@ -43,6 +43,7 @@ os.close_file(opened.fd);
 - `Error.kind` 是稳定分类；`native_code` 是目标平台正错误号。
 - 成功时 `kind = os.error_none`，`native_code = 0`；不能只看 native_code。
 - `os.error_kind_name(err.kind)` 给稳定短名，`os.error_message(err)` 给中文文案。
+- `os.format_error_context(op, err, buffer)` 输出「操作: 文案 (native_code)」。
 - `read_options()`：只读、不创建、不截断，mode 0666。
 - `write_options()`：只写、创建、不截断，mode 0666。
 - `exclusive` 只能与 `create` 一起用；只读 + truncate/append 返回
