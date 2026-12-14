@@ -32,6 +32,7 @@ pub struct CHandle {
 | `extern` | fn / struct / union / enum | 函数选择 C ABI；无体函数引用 C 符号，有体函数以 C ABI 定义；`extern "name"` 可指定链接名；数据类型共享 C 布局或是不透明类型 |
 | `inline` | fn | 内联提示；未满足内联条件时保留普通调用 |
 | `noreturn` | fn | 声明函数正常执行不会返回；语义和后端须落实终止控制流 |
+| `must_use` | fn | 非 void 返回值必须被读取或显式丢弃；`let _ignored T = f()` 是显式丢弃写法 |
 
 `heap` 已删除，未知属性报错。yh 的 `printf` 继续使用现有运行时格式化入口；
 本阶段不声明 libc `printf` 的裸 C 变参。

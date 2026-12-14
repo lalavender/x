@@ -152,13 +152,36 @@ fn ty_result_like(tid int) int {
     return 0
 }
 
-// sem_expr_stmt_must_use：表达式语句丢弃 Result/Error 返回值时诊断。
+// ast_callee_symbol：从调用节点向前解包到直接函数符号；找不到返回 -1。
+fn ast_callee_symbol(id int) int {
+    let callee int = ast.ast_expr_child_of(id, 0)
+    let hops int = 0
+    for hops < 8 && callee >= 0 {
+        let sym int = ast.ast_expr_sym_of(callee)
+        if (sym >= 0 && sym < table.ms().sym_n
+            && table.ms().syms[sym].kind == table.SYM_FN) {
+            return sym
+        }
+        let kind int = ast.ast_expr_kind(callee)
+        if (kind != ast.AST_EXPR_PRIMARY && kind != ast.AST_EXPR_MEMBER) { break }
+        callee = ast.ast_expr_child_of(callee, 0)
+        hops += 1
+    }
+    return -1
+}
+
+// sem_expr_stmt_must_use：表达式语句丢弃 Result/Error 或 must_use 返回值时诊断。
 // 显式丢弃写 `let _ignored T = 表达式`，编译器不为下划线绑定报未使用。
 fn sem_expr_stmt_must_use(res *support.Res) int {
     if (support.session_at(psession()).compile == 0 || res.ct_diag != 0) { return 0 }
     if (res.ast_id < 0 || res.type_id < 0) { return 0 }
     if (ast.ast_expr_kind(res.ast_id) != ast.AST_EXPR_CALL) { return 0 }
-    if (ty_result_like(res.type_id) == 0) { return 0 }
+    let must_use int = 0
+    let sym int = ast_callee_symbol(res.ast_id)
+    if (sym >= 0 && (table.ms().syms[sym].flags & table.F_MUST_USE) != 0) {
+        must_use = 1
+    }
+    if (ty_result_like(res.type_id) == 0 && must_use == 0) { return 0 }
     return token.err_at(ast.ast_expr_first_of(res.ast_id),
         "返回值被丢弃：必须处理错误，或写 let _ignored T = 表达式 显式丢弃")
 }
